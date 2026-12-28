@@ -1,0 +1,28 @@
+{
+  "name": "c29-finops-guard-lwc-cicd",
+  "version": "2.0.0",
+  "private": true,
+  "description": "C29 v2 Agentforce & Data 360 FinOps Guard - SLDS 2 / Cosmos LWC Suite, Jest Tests, Security Review CI/CD & Pre-Deploy Credit-Diff Gate (100% On-Platform Zero-Egress)",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "sfdx-lwc-jest",
+    "test:unit": "sfdx-lwc-jest",
+    "test:unit:coverage": "sfdx-lwc-jest --coverage",
+    "test:unit:watch": "sfdx-lwc-jest --watch",
+    "lint": "eslint force-app/main/default/lwc",
+    "lint:slds": "slds-linter lint force-app/main/default/lwc",
+    "finops:diff": "node scripts/cicd-credit-diff.mjs --dir force-app",
+    "finops:diff:samples": "node scripts/cicd-credit-diff.mjs --dir samples --output SAMPLE_PR_CREDIT_DIFF_REPORT.md"
+  },
+  "devDependencies": {
+    "@lwc/eslint-plugin-lwc": "^3.0.1",
+    "@salesforce-ux/slds-linter": "^0.10.2",
+    "@salesforce/eslint-config-lwc": "^4.0.0",
+    "@salesforce/eslint-plugin-aura": "^3.0.0",
+    "@salesforce/eslint-plugin-lightning": "^2.0.0",
+    "@salesforce/sfdx-lwc-jest": "^7.0.1",
+    "eslint": "^9.18.0"
+  }
+}

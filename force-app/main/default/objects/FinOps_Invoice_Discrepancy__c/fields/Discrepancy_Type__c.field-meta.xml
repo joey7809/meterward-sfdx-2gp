@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Discrepancy_Type__c</fullName>
+    <label>Discrepancy Type</label>
+    <required>false</required>
+    <trackTrending>false</trackTrending>
+    <type>Picklist</type>
+    <valueSet>
+        <restricted>true</restricted>
+        <valueSetDefinition>
+            <sorted>false</sorted>
+            <value>
+                <fullName>CXI_DOUBLE_BILLING</fullName>
+                <default>false</default>
+                <label>CXI / Data 360 Double Billing</label>
+            </value>
+            <value>
+                <fullName>DATA360_REGRESSION</fullName>
+                <default>false</default>
+                <label>Data 360 Billing Regression</label>
+            </value>
+            <value>
+                <fullName>RATE_CARD_MISMATCH</fullName>
+                <default>false</default>
+                <label>Order Form Rate Card Mismatch</label>
+            </value>
+            <value>
+                <fullName>TRIGGER_10X_OVERCHARGE</fullName>
+                <default>false</default>
+                <label>Trigger / Flow 10x Overcharge</label>
+            </value>
+            <value>
+                <fullName>SANDBOX_BILLED_AS_PROD</fullName>
+                <default>false</default>
+                <label>Sandbox Billed as Production</label>
+            </value>
+            <value>
+                <fullName>ORPHAN_USAGE_SPIKE</fullName>
+                <default>false</default>
+                <label>Orphan / Unattributed Usage Spike</label>
+            </value>
+        </valueSetDefinition>
+    </valueSet>
+</CustomField>

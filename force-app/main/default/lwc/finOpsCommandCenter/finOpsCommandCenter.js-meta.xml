@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<LightningComponentBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>65.0</apiVersion>
+    <isExposed>true</isExposed>
+    <masterLabel>FinOps Guard Command Center</masterLabel>
+    <description>Executive SLDS 2 / Cosmos dashboard showing live Agentforce &amp; Data 360 burn rate, 3-layer circuit-breaker status, timeframe filter, and active alerts.</description>
+    <targets>
+        <target>lightning__AppPage</target>
+        <target>lightning__HomePage</target>
+        <target>lightning__Tab</target>
+    </targets>
+    <targetConfigs>
+        <targetConfig targets="lightning__AppPage,lightning__HomePage">
+            <property
+                name="defaultTimeframe"
+                type="String"
+                default="24H"
+                datasource="24H,7D,30D,QTD"
+                label="Default Timeframe"
+                description="Initial telemetry timeframe window (24H, 7D, 30D, or QTD)."
+            />
+        </targetConfig>
+    </targetConfigs>
+</LightningComponentBundle>

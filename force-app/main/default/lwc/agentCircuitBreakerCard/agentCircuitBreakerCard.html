@@ -1,0 +1,201 @@
+<template>
+    <article class={cardContainerClass} data-testid="agent-breaker-card">
+        <template lwc:if={effectiveAgent}>
+            <!-- Card Header -->
+            <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-start slds-m-bottom_small">
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_8-of-12">
+                    <div class="slds-grid slds-grid_vertical-align-center">
+                        <lightning-icon
+                            icon-name="standard:bot"
+                            size="small"
+                            alternative-text="Agentforce Bot"
+                            class="slds-m-right_x-small"
+                        ></lightning-icon>
+                        <h3 class="slds-text-heading_small fgd-bot-name" data-testid="bot-api-name">
+                            {effectiveAgent.botApiName}
+                        </h3>
+                    </div>
+                    <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                        Cost Center: {departmentLabel} &bull; Mode: {actionModeLabel} &bull;
+                        Policy: {effectiveAgent.policyDeveloperName}
+                    </p>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-text-align_right">
+                    <lightning-badge
+                        label={statusBadgeLabel}
+                        class={statusBadgeClass}
+                        data-testid="status-badge"
+                    ></lightning-badge>
+                </div>
+            </div>
+
+            <!-- Honest Latency Badges (Anti-Hype Engineering Standard) -->
+            <div class="fgd-latency-strip slds-m-bottom_small" data-testid="latency-badges">
+                <span class="fgd-chip fgd-chip-inline" data-testid="inline-latency-badge">
+                    <lightning-icon
+                        icon-name="utility:routing_offline"
+                        size="xx-small"
+                        alternative-text="Inline latency"
+                        class="slds-m-right_xx-small"
+                    ></lightning-icon>
+                    {inlineLatencyText}
+                </span>
+                <span class="fgd-chip fgd-chip-async" data-testid="deactivation-latency-badge">
+                    <lightning-icon
+                        icon-name="utility:clock"
+                        size="xx-small"
+                        alternative-text="Bot deactivation latency"
+                        class="slds-m-right_xx-small"
+                    ></lightning-icon>
+                    {deactivationLatencyText}
+                </span>
+                <span class="fgd-chip fgd-chip-cache">
+                    Cache: {cacheSourceLabel}
+                </span>
+            </div>
+
+            <!-- Tripped Banner if Circuit Open -->
+            <template lwc:if={effectiveAgent.isTripped}>
+                <div
+                    class="fgd-tripped-notice slds-p-around_x-small slds-m-bottom_small"
+                    role="status"
+                    data-testid="tripped-notice"
+                >
+                    <strong>Circuit Tripped:</strong> {trippedReasonText}
+                    <template lwc:if={effectiveAgent.trippedAt}>
+                        <span> ({effectiveAgent.trippedAt})</span>
+                    </template>
+                </div>
+            </template>
+
+            <!-- Quota Progress Bars -->
+            <div class="slds-m-bottom_small">
+                <div class="slds-grid slds-grid_align-spread slds-text-body_small slds-m-bottom_xx-small">
+                    <span>Hourly Actions Quota</span>
+                    <strong data-testid="hourly-quota-text">{hourlyQuotaSummary}</strong>
+                </div>
+                <lightning-progress-bar
+                    value={clampedHourlyPct}
+                    size="medium"
+                    variant="circular"
+                ></lightning-progress-bar>
+            </div>
+
+            <div class="slds-m-bottom_medium">
+                <div class="slds-grid slds-grid_align-spread slds-text-body_small slds-m-bottom_xx-small">
+                    <span>Daily Flex Credit Cap</span>
+                    <strong data-testid="daily-quota-text">{dailyQuotaSummary}</strong>
+                </div>
+                <lightning-progress-bar
+                    value={clampedDailyPct}
+                    size="medium"
+                    variant="circular"
+                ></lightning-progress-bar>
+            </div>
+
+            <!-- Inline Error State -->
+            <template lwc:if={errorMessage}>
+                <div
+                    class="fgd-inline-error slds-p-around_x-small slds-m-bottom_small"
+                    role="alert"
+                    data-testid="card-error"
+                >
+                    {errorMessage}
+                </div>
+            </template>
+
+            <!-- Action Controls -->
+            <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center fgd-footer">
+                <span class="slds-text-body_small fgd-muted">
+                    Auto-Kill: {autoKillLabel}
+                </span>
+                <div class="fgd-action-group">
+                    <template lwc:if={effectiveAgent.isTripped}>
+                        <lightning-button
+                            label="Re-Arm Circuit"
+                            variant="neutral"
+                            icon-name="utility:undo"
+                            onclick={openResetModal}
+                            disabled={isSubmitting}
+                            data-testid="open-reset-btn"
+                        ></lightning-button>
+                    </template>
+                    <template lwc:else>
+                        <lightning-button
+                            label="Emergency Kill-Switch"
+                            variant="destructive"
+                            icon-name="utility:stop"
+                            onclick={openKillModal}
+                            disabled={killButtonDisabled}
+                            data-testid="open-kill-btn"
+                        ></lightning-button>
+                    </template>
+                </div>
+            </div>
+        </template>
+
+        <template lwc:else>
+            <div class="slds-p-around_small fgd-muted">
+                No BotDefinition policy bound to this Circuit Breaker card.
+            </div>
+        </template>
+
+        <!-- Accessible Confirmation Modal (Kill-Switch or Re-Arm) -->
+        <template lwc:if={isModalOpen}>
+            <section
+                role="dialog"
+                tabindex="-1"
+                aria-modal="true"
+                aria-labelledby="fgd-modal-heading"
+                class="slds-modal slds-fade-in-open"
+                onkeydown={handleModalKeyDown}
+                data-testid="confirmation-modal"
+            >
+                <div class="slds-modal__container">
+                    <header class="slds-modal__header">
+                        <h2 id="fgd-modal-heading" class="slds-modal__title slds-hyphenate">
+                            {modalTitle}
+                        </h2>
+                    </header>
+                    <div class="slds-modal__content slds-p-around_medium">
+                        <p class="slds-m-bottom_small">{modalDescription}</p>
+                        <div class="fgd-modal-latency-box slds-p-around_small slds-m-bottom_small">
+                            <strong>Execution Guarantees:</strong>
+                            <ul class="slds-list_dotted slds-m-top_xx-small">
+                                <li>Layer 1 Inline Wrapper blocks guarded actions in &lt;50ms (0 extra Flex Credits).</li>
+                                <li>Layer 2 BotVersionActivation Queueable sets BotVersion InActive in ~1-3s.</li>
+                            </ul>
+                        </div>
+                        <lightning-textarea
+                            name="actionReason"
+                            label={modalReasonLabel}
+                            value={actionReason}
+                            required
+                            onchange={handleReasonChange}
+                            placeholder="Document incident ticket or FinOps justification for audit trail..."
+                            data-testid="reason-input"
+                        ></lightning-textarea>
+                    </div>
+                    <footer class="slds-modal__footer">
+                        <lightning-button
+                            label="Cancel"
+                            variant="neutral"
+                            onclick={closeModal}
+                            disabled={isSubmitting}
+                            data-testid="modal-cancel-btn"
+                        ></lightning-button>
+                        <lightning-button
+                            label={modalConfirmLabel}
+                            variant={modalConfirmVariant}
+                            onclick={handleConfirmAction}
+                            disabled={isSubmitting}
+                            class="slds-m-left_x-small"
+                            data-testid="modal-confirm-btn"
+                        ></lightning-button>
+                    </footer>
+                </div>
+            </section>
+            <div class="slds-backdrop slds-backdrop_open" role="presentation"></div>
+        </template>
+    </article>
+</template>

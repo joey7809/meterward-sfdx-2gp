@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Is_Sandbox_Rate__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description>Identifies sandbox metering tiers (e.g., 16 credits vs 20 production credits).</description>
+    <fieldManageability>SubscriberControlled</fieldManageability>
+    <label>Is Sandbox Rate</label>
+    <type>Checkbox</type>
+</CustomField>

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Event_Type__c</fullName>
+    <label>Event Type</label>
+    <required>false</required>
+    <trackTrending>false</trackTrending>
+    <type>Picklist</type>
+    <valueSet>
+        <restricted>true</restricted>
+        <valueSetDefinition>
+            <sorted>false</sorted>
+            <value>
+                <fullName>GUARDRAIL_ALLOW</fullName>
+                <default>false</default>
+                <label>Guardrail Allow</label>
+            </value>
+            <value>
+                <fullName>GUARDRAIL_THROTTLE</fullName>
+                <default>false</default>
+                <label>Guardrail Throttle</label>
+            </value>
+            <value>
+                <fullName>GUARDRAIL_BLOCK</fullName>
+                <default>false</default>
+                <label>Guardrail Block</label>
+            </value>
+            <value>
+                <fullName>CIRCUIT_TRIPPED</fullName>
+                <default>false</default>
+                <label>Circuit Tripped</label>
+            </value>
+            <value>
+                <fullName>BOT_DEACTIVATED</fullName>
+                <default>false</default>
+                <label>Bot Deactivated</label>
+            </value>
+            <value>
+                <fullName>BOT_DEACTIVATION_SKIPPED</fullName>
+                <default>false</default>
+                <label>Bot Deactivation Skipped</label>
+            </value>
+            <value>
+                <fullName>BOT_DEACTIVATION_FAILED</fullName>
+                <default>false</default>
+                <label>Bot Deactivation Failed</label>
+            </value>
+            <value>
+                <fullName>CIRCUIT_RESET</fullName>
+                <default>false</default>
+                <label>Circuit Reset</label>
+            </value>
+            <value>
+                <fullName>MANUAL_EMERGENCY_KILL</fullName>
+                <default>false</default>
+                <label>Manual Emergency Kill</label>
+            </value>
+            <value>
+                <fullName>TELEMETRY_SYNC</fullName>
+                <default>false</default>
+                <label>Telemetry Sync</label>
+            </value>
+            <value>
+                <fullName>DISPUTE_EXPORT</fullName>
+                <default>false</default>
+                <label>Dispute Export</label>
+            </value>
+        </valueSetDefinition>
+    </valueSet>
+</CustomField>

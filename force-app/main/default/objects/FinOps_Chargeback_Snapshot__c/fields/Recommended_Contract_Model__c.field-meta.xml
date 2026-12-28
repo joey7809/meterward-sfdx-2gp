@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Recommended_Contract_Model__c</fullName>
+    <label>Recommended Contract Model</label>
+    <required>false</required>
+    <trackTrending>false</trackTrending>
+    <type>Picklist</type>
+    <valueSet>
+        <restricted>true</restricted>
+        <valueSetDefinition>
+            <sorted>false</sorted>
+            <value>
+                <fullName>FLEX_CREDITS_PAYGO</fullName>
+                <default>true</default>
+                <label>Flex Credits PayGo</label>
+            </value>
+            <value>
+                <fullName>FLEX_COMMIT_PACK</fullName>
+                <default>false</default>
+                <label>Flex Commit Pack</label>
+            </value>
+            <value>
+                <fullName>PROFILE_PRICING_UE</fullName>
+                <default>false</default>
+                <label>Profile Pricing (UE+)</label>
+            </value>
+            <value>
+                <fullName>AELA_ENTERPRISE</fullName>
+                <default>false</default>
+                <label>AELA Enterprise</label>
+            </value>
+        </valueSetDefinition>
+    </valueSet>
+</CustomField>

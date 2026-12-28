@@ -1,0 +1,228 @@
+<template>
+    <section class="fgd-shell" aria-label="CFO Chargeback Matrix and Contract Optimizer">
+        <!-- Header -->
+        <header class="fgd-header slds-p-around_medium slds-m-bottom_medium">
+            <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12">
+                    <div class="slds-grid slds-grid_vertical-align-center">
+                        <lightning-icon
+                            icon-name="standard:currency"
+                            size="medium"
+                            alternative-text="CFO Chargeback"
+                            class="slds-m-right_small"
+                        ></lightning-icon>
+                        <div>
+                            <h1 class="slds-text-heading_medium fgd-title">
+                                CFO Chargeback Matrix &amp; Contract Optimizer
+                            </h1>
+                            <p class="slds-text-body_small fgd-muted">
+                                Department Cost Allocation &bull; Flex vs Profile Pricing vs AELA &bull; NetSuite / SAP FOCUS Export
+                            </p>
+                        </div>
+                    </div>
+                </div>
+                <div
+                    class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-grid slds-wrap slds-grid_align-end slds-grid_vertical-align-center fgd-controls"
+                >
+                    <div class="fgd-period-select">
+                        <lightning-combobox
+                            name="billingPeriod"
+                            label="Billing Period"
+                            variant="label-hidden"
+                            value={selectedBillingPeriod}
+                            options={periodOptions}
+                            onchange={handlePeriodChange}
+                            data-testid="period-select"
+                        ></lightning-combobox>
+                    </div>
+                    <lightning-button
+                        label="Recalculate"
+                        icon-name="utility:refresh"
+                        variant="neutral"
+                        onclick={handleRecalculate}
+                        disabled={isBusy}
+                        data-testid="recalculate-btn"
+                    ></lightning-button>
+                    <lightning-button
+                        label="Export NetSuite / SAP CSV"
+                        icon-name="utility:download"
+                        variant="brand"
+                        onclick={handleExportCsv}
+                        disabled={exportDisabled}
+                        data-testid="export-csv-btn"
+                    ></lightning-button>
+                </div>
+            </div>
+        </header>
+
+        <!-- Error Banner -->
+        <template lwc:if={errorMessage}>
+            <div
+                class="fgd-error-banner slds-p-around_small slds-m-bottom_medium"
+                role="alert"
+                data-testid="chargeback-error"
+            >
+                {errorMessage}
+            </div>
+        </template>
+
+        <!-- Loading -->
+        <template lwc:if={isLoading}>
+            <div class="fgd-spinner-region" data-testid="chargeback-spinner">
+                <lightning-spinner alternative-text="Loading chargeback data" size="medium"></lightning-spinner>
+            </div>
+        </template>
+
+        <template lwc:if={matrix}>
+            <!-- Summary Totals -->
+            <div class="slds-grid slds-wrap slds-gutters_small slds-m-bottom_medium">
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-metric-tile slds-p-around_medium">
+                        <div class="slds-text-title_caps fgd-muted">Total Allocated Cost</div>
+                        <div class="fgd-metric-value slds-m-top_x-small" data-testid="total-allocated-usd">
+                            {formattedTotalAllocatedUsd}
+                        </div>
+                        <div class="slds-text-body_small fgd-muted">
+                            {formattedTotalCredits} Flex Credits ({formattedTotalActions} actions)
+                        </div>
+                    </article>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-metric-tile slds-p-around_medium">
+                        <div class="slds-text-title_caps fgd-muted">Total Period Budget</div>
+                        <div class="fgd-metric-value slds-m-top_x-small">
+                            {formattedTotalBudgetUsd}
+                        </div>
+                        <div class="slds-text-body_small fgd-muted">
+                            Period: {matrix.billingPeriod}
+                        </div>
+                    </article>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-metric-tile slds-p-around_medium">
+                        <div class="slds-text-title_caps fgd-muted">Budget Variance</div>
+                        <div class={totalVarianceClass} data-testid="total-variance-usd">
+                            {formattedTotalVarianceUsd}
+                        </div>
+                        <div class="slds-text-body_small fgd-muted">
+                            {varianceStatusCaption}
+                        </div>
+                    </article>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-metric-tile slds-p-around_medium">
+                        <div class="slds-text-title_caps fgd-muted">Est. Annual Savings</div>
+                        <div class="fgd-metric-value fgd-tone-healthy slds-m-top_x-small" data-testid="annual-savings-usd">
+                            {formattedEstimatedSavingsUsd}
+                        </div>
+                        <div class="slds-text-body_small fgd-muted">
+                            Recommended: {recommendedModelLabel}
+                        </div>
+                    </article>
+                </div>
+            </div>
+
+            <!-- Contractual Pricing Comparator: Flex vs Profile Pricing vs AELA -->
+            <section
+                class="fgd-section slds-p-around_medium slds-m-bottom_medium"
+                aria-label="Salesforce Contractual Pricing Model Comparator"
+                data-testid="pricing-comparator"
+            >
+                <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
+                    <h2 class="slds-text-heading_small fgd-title">
+                        Annualized Contract Optimizer: Flex Credits vs Profile Pricing vs AELA
+                    </h2>
+                    <lightning-badge
+                        label={recommendedBadgeText}
+                        data-testid="recommended-model-badge"
+                    ></lightning-badge>
+                </div>
+                <div class="slds-grid slds-wrap slds-gutters_small">
+                    <template for:each={pricingModels} for:item="model">
+                        <div
+                            key={model.id}
+                            class="slds-col slds-size_1-of-1 slds-large-size_4-of-12 slds-m-bottom_x-small"
+                        >
+                            <article class={model.cardClass} data-testid={model.testId}>
+                                <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center">
+                                    <span class="slds-text-title_caps fgd-model-name">{model.name}</span>
+                                    <template lwc:if={model.isRecommended}>
+                                        <span class="fgd-recommended-pill">OPTIMAL</span>
+                                    </template>
+                                </div>
+                                <div class="fgd-model-price slds-m-top_x-small">{model.formattedAnnualUsd}</div>
+                                <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                                    {model.notes}
+                                </p>
+                            </article>
+                        </div>
+                    </template>
+                </div>
+            </section>
+
+            <!-- Department / BU Allocation Table -->
+            <section class="fgd-section slds-p-around_medium" aria-label="Department Chargeback Breakdown">
+                <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
+                    <h2 class="slds-text-heading_small fgd-title">
+                        Department &amp; Business Unit Allocation ({filteredRows.length})
+                    </h2>
+                    <div class="fgd-filter-input">
+                        <lightning-input
+                            type="search"
+                            label="Filter Department"
+                            variant="label-hidden"
+                            placeholder="Filter department or cost center..."
+                            value={searchTerm}
+                            onchange={handleSearchChange}
+                            data-testid="department-filter"
+                        ></lightning-input>
+                    </div>
+                </div>
+
+                <template lwc:if={hasRows}>
+                    <div class="fgd-table-scroll">
+                        <table
+                            class="slds-table slds-table_cell-buffer slds-table_bordered"
+                            aria-label="CFO Chargeback Matrix Table"
+                            data-testid="chargeback-table"
+                        >
+                            <thead>
+                                <tr class="slds-line-height_reset">
+                                    <th scope="col">Department / Cost Center</th>
+                                    <th scope="col">Actions</th>
+                                    <th scope="col">Flex Credits</th>
+                                    <th scope="col">Allocated Cost (USD)</th>
+                                    <th scope="col">Budget (USD)</th>
+                                    <th scope="col">Variance (USD)</th>
+                                    <th scope="col">Share (%)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <template for:each={filteredRows} for:item="row">
+                                    <tr key={row.key} data-testid="chargeback-row">
+                                        <th scope="row">
+                                            <div class="fgd-dept-name">{row.department}</div>
+                                        </th>
+                                        <td>{row.formattedActions}</td>
+                                        <td>{row.formattedCredits}</td>
+                                        <td><strong>{row.formattedCostUsd}</strong></td>
+                                        <td>{row.formattedBudgetUsd}</td>
+                                        <td>
+                                            <span class={row.varianceClass}>{row.formattedVarianceUsd}</span>
+                                        </td>
+                                        <td>{row.formattedSharePct}</td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </template>
+                <template lwc:else>
+                    <div class="fgd-empty-state slds-p-around_small" data-testid="empty-rows-state">
+                        No department chargeback rows match the current filter.
+                    </div>
+                </template>
+            </section>
+        </template>
+    </section>
+</template>

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Status__c</fullName>
+    <label>Status</label>
+    <required>false</required>
+    <trackTrending>false</trackTrending>
+    <type>Picklist</type>
+    <valueSet>
+        <restricted>true</restricted>
+        <valueSetDefinition>
+            <sorted>false</sorted>
+            <value>
+                <fullName>DETECTED</fullName>
+                <default>true</default>
+                <label>Detected</label>
+            </value>
+            <value>
+                <fullName>UNDER_REVIEW</fullName>
+                <default>false</default>
+                <label>Under Review</label>
+            </value>
+            <value>
+                <fullName>DISPUTE_PACK_READY</fullName>
+                <default>false</default>
+                <label>Dispute Pack Ready</label>
+            </value>
+            <value>
+                <fullName>SUBMITTED_TO_VENDOR</fullName>
+                <default>false</default>
+                <label>Submitted to Vendor</label>
+            </value>
+            <value>
+                <fullName>RESOLVED_CREDITED</fullName>
+                <default>false</default>
+                <label>Resolved - Credited</label>
+            </value>
+            <value>
+                <fullName>CLOSED_VALID</fullName>
+                <default>false</default>
+                <label>Closed - Valid Charge</label>
+            </value>
+        </valueSetDefinition>
+    </valueSet>
+</CustomField>

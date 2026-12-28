@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PlatformCachePartition xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Provider Free AppExchange Org Cache partition (3 MB) powering Layer 1 sub-50ms inline guardrail counters with zero extra Flex Credits.</description>
+    <isDefaultPartition>false</isDefaultPartition>
+    <masterLabel>FinOps Guard Circuit Cache</masterLabel>
+    <platformCachePartitionTypes>
+        <allocatedCapacity>3</allocatedCapacity>
+        <allocatedPartnerCapacity>3</allocatedPartnerCapacity>
+        <allocatedPurchasedCapacity>0</allocatedPurchasedCapacity>
+        <allocatedTrialCapacity>0</allocatedTrialCapacity>
+        <cacheType>Organization</cacheType>
+    </platformCachePartitionTypes>
+    <platformCachePartitionTypes>
+        <allocatedCapacity>0</allocatedCapacity>
+        <allocatedPartnerCapacity>0</allocatedPartnerCapacity>
+        <allocatedPurchasedCapacity>0</allocatedPurchasedCapacity>
+        <allocatedTrialCapacity>0</allocatedTrialCapacity>
+        <cacheType>Session</cacheType>
+    </platformCachePartitionTypes>
+</PlatformCachePartition>

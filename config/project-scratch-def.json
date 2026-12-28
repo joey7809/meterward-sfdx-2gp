@@ -1,0 +1,23 @@
+{
+  "orgName": "C29 FinOps Guard 2GP Packaging Org",
+  "edition": "Developer",
+  "namespace": "fgd",
+  "features": [
+    "EnableSetPasswordInApi",
+    "PlatformCache",
+    "DebugApex"
+  ],
+  "settings": {
+    "lightningExperienceSettings": {
+      "enableS1DesktopEnabled": true
+    },
+    "securitySettings": {
+      "passwordPolicies": {
+        "enableSetPasswordInApi": true
+      }
+    },
+    "apexSettings": {
+      "enableDisableParallelApexTesting": false
+    }
+  }
+}

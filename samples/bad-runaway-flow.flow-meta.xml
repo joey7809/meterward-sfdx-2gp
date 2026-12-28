@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>65.0</apiVersion>
+    <description>ANTI-PATTERN FIXTURE: Record-triggered Flow running Prompt Builder inside a Loop and writing back Case updates with NO FinOpsGuardrailService check.</description>
+    <label>Nightly Case Summarizer Runaway Flow</label>
+    <processType>AutoLaunchedFlow</processType>
+    <status>Active</status>
+    <start>
+        <locationX>50</locationX>
+        <locationY>0</locationY>
+        <object>Case</object>
+        <recordTriggerType>CreateAndUpdate</recordTriggerType>
+        <triggerType>RecordAfterSave</triggerType>
+        <connector>
+            <targetReference>Loop_Open_Related_Cases</targetReference>
+        </connector>
+    </start>
+    <loops>
+        <name>Loop_Open_Related_Cases</name>
+        <label>Loop Open Related Cases</label>
+        <locationX>176</locationX>
+        <locationY>240</locationY>
+        <collectionReference>Get_Related_Cases</collectionReference>
+        <iterationOrder>Asc</iterationOrder>
+        <nextValueConnector>
+            <targetReference>Invoke_Case_Summary_Prompt</targetReference>
+        </nextValueConnector>
+    </loops>
+    <actionCalls>
+        <name>Invoke_Case_Summary_Prompt</name>
+        <label>Invoke Case Summary Prompt</label>
+        <locationX>264</locationX>
+        <locationY>360</locationY>
+        <actionName>Case_Executive_Summary_Prompt</actionName>
+        <actionType>generatePromptResponse</actionType>
+        <connector>
+            <targetReference>Update_Case_AI_Summary</targetReference>
+        </connector>
+    </actionCalls>
+    <recordUpdates>
+        <name>Update_Case_AI_Summary</name>
+        <label>Update Case AI Summary</label>
+        <locationX>264</locationX>
+        <locationY>480</locationY>
+        <inputReference>Loop_Open_Related_Cases</inputReference>
+        <connector>
+            <targetReference>Loop_Open_Related_Cases</targetReference>
+        </connector>
+    </recordUpdates>
+</Flow>

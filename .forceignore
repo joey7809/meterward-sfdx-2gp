@@ -1,0 +1,9 @@
+package.xml
+**/jsconfig.json
+**/.eslintrc.json
+**/__tests__/**
+.sfdx
+.sf
+.vscode
+README_APEX_2GP.md
+CHECKMARX_FALSE_POSITIVE_GUIDE.md

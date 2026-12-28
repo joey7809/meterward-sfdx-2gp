@@ -1,0 +1,286 @@
+<template>
+    <section class="fgd-shell" aria-label="FinOps Guard Command Center">
+        <!-- Executive Header Bar -->
+        <header class="fgd-header slds-p-around_medium slds-m-bottom_medium">
+            <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_7-of-12">
+                    <div class="slds-grid slds-grid_vertical-align-center">
+                        <lightning-icon
+                            icon-name="standard:shield"
+                            size="medium"
+                            alternative-text="FinOps Guard Shield"
+                            class="slds-m-right_small"
+                        ></lightning-icon>
+                        <div>
+                            <h1 class="slds-text-heading_medium fgd-title">
+                                Agentforce &amp; Data 360 FinOps Command Center
+                            </h1>
+                            <p class="slds-text-body_small fgd-subtitle">
+                                100% On-Platform 2GP Firewall &bull; Zero-Egress (0 External Callouts) &bull;
+                                3-Layer Circuit Breaker
+                            </p>
+                        </div>
+                    </div>
+                </div>
+                <div
+                    class="slds-col slds-size_1-of-1 slds-medium-size_5-of-12 slds-grid slds-grid_align-end slds-grid_vertical-align-center fgd-header-controls"
+                >
+                    <lightning-badge
+                        label="ZERO-EGRESS VERIFIED"
+                        icon-name="utility:lock"
+                        class="slds-m-right_small"
+                    ></lightning-badge>
+                    <div class="fgd-timeframe-box slds-m-right_small">
+                        <lightning-combobox
+                            name="timeframe"
+                            label="Timeframe"
+                            variant="label-hidden"
+                            value={selectedTimeframe}
+                            options={timeframeOptions}
+                            onchange={handleTimeframeChange}
+                            data-testid="timeframe-select"
+                        ></lightning-combobox>
+                    </div>
+                    <lightning-button-icon
+                        icon-name="utility:refresh"
+                        alternative-text="Refresh Telemetry"
+                        title="Refresh Telemetry"
+                        onclick={handleRefresh}
+                        disabled={isLoading}
+                        data-testid="refresh-button"
+                    ></lightning-button-icon>
+                </div>
+            </div>
+        </header>
+
+        <!-- Error Banner -->
+        <template lwc:if={errorMessage}>
+            <div
+                class="fgd-error-banner slds-p-around_small slds-m-bottom_medium"
+                role="alert"
+                data-testid="error-banner"
+            >
+                <div class="slds-grid slds-grid_vertical-align-center">
+                    <lightning-icon
+                        icon-name="utility:error"
+                        variant="error"
+                        size="small"
+                        alternative-text="Error"
+                        class="slds-m-right_x-small"
+                    ></lightning-icon>
+                    <span class="slds-text-body_regular">{errorMessage}</span>
+                </div>
+            </div>
+        </template>
+
+        <!-- Loading Spinner -->
+        <template lwc:if={isLoading}>
+            <div class="fgd-spinner-region" data-testid="loading-spinner">
+                <lightning-spinner
+                    alternative-text="Loading FinOps telemetry"
+                    size="medium"
+                ></lightning-spinner>
+            </div>
+        </template>
+
+        <template lwc:if={summary}>
+            <!-- Executive KPI Grid -->
+            <div
+                class="slds-grid slds-wrap slds-gutters_small slds-m-bottom_medium"
+                data-testid="kpi-grid"
+            >
+                <!-- KPI 1: Live Burn Rate -->
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-kpi-tile slds-p-around_medium">
+                        <div class="slds-text-title_caps fgd-kpi-label">Live Burn Rate</div>
+                        <div class="fgd-kpi-value slds-m-top_x-small" data-testid="kpi-burn-usd">
+                            {formattedBurnUsdPerHour}
+                        </div>
+                        <div class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                            {formattedBurnCreditsPerHour} Flex Credits / hr ({selectedTimeframe})
+                        </div>
+                    </article>
+                </div>
+
+                <!-- KPI 2: Daily Budget Utilization -->
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-kpi-tile slds-p-around_medium">
+                        <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center">
+                            <span class="slds-text-title_caps fgd-kpi-label">Daily Cap Usage</span>
+                            <span class={dailyUtilizationToneClass} data-testid="kpi-daily-pct">
+                                {formattedDailyUtilizationPct}
+                            </span>
+                        </div>
+                        <div class="fgd-kpi-value slds-m-top_x-small">
+                            {formattedDailyCreditsConsumed}
+                        </div>
+                        <div class="slds-m-top_x-small">
+                            <lightning-progress-bar
+                                value={clampedDailyUtilizationPct}
+                                size="medium"
+                                variant="circular"
+                            ></lightning-progress-bar>
+                        </div>
+                        <div class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                            Cap: {formattedDailyCreditCap} credits/day
+                        </div>
+                    </article>
+                </div>
+
+                <!-- KPI 3: Projected Monthly Spend & Wallet Balance -->
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-kpi-tile slds-p-around_medium">
+                        <div class="slds-text-title_caps fgd-kpi-label">Projected Monthly Run-Rate</div>
+                        <div class="fgd-kpi-value slds-m-top_x-small" data-testid="kpi-projected-usd">
+                            {formattedProjectedMonthlyUsd}
+                        </div>
+                        <div class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                            Wallet Remaining: {formattedWalletRemaining} / {formattedWalletEntitled} credits
+                        </div>
+                    </article>
+                </div>
+
+                <!-- KPI 4: Protection & Open Invoice Disputes -->
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
+                    <article class="fgd-kpi-tile slds-p-around_medium">
+                        <div class="slds-text-title_caps fgd-kpi-label">Circuit State &amp; Disputes</div>
+                        <div class="fgd-kpi-value slds-m-top_x-small" data-testid="kpi-tripped-count">
+                            {trippedSummaryText}
+                        </div>
+                        <div class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                            Open Billing Disputes: {openDiscrepanciesCount} ({formattedDisputedUsd})
+                        </div>
+                    </article>
+                </div>
+            </div>
+
+            <!-- 3-Layer Circuit-Breaker Architecture Strip -->
+            <section
+                class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
+                aria-label="3-Layer Circuit Breaker Architecture"
+                data-testid="circuit-layers-section"
+            >
+                <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
+                    <h2 class="slds-text-heading_small fgd-section-title">
+                        3-Layer Autonomous Circuit-Breaker Health
+                    </h2>
+                    <span class="slds-text-body_small fgd-muted">
+                        Honest Latency Telemetry (No Digital Wallet Hours-Long Blind Spot)
+                    </span>
+                </div>
+                <div class="slds-grid slds-wrap slds-gutters_small">
+                    <template for:each={circuitLayers} for:item="layer">
+                        <div
+                            key={layer.id}
+                            class="slds-col slds-size_1-of-1 slds-large-size_4-of-12 slds-m-bottom_x-small"
+                        >
+                            <div class={layer.cardClass} data-testid={layer.testId}>
+                                <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center">
+                                    <span class="slds-text-title_caps fgd-layer-name">{layer.title}</span>
+                                    <lightning-badge label={layer.statusLabel}></lightning-badge>
+                                </div>
+                                <div class="slds-text-body_regular fgd-layer-latency slds-m-top_x-small">
+                                    {layer.latencyText}
+                                </div>
+                                <div class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                                    {layer.mechanism}
+                                </div>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </section>
+
+            <!-- Active Alerts Panel -->
+            <section
+                class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
+                aria-label="Active FinOps Alerts"
+                data-testid="alerts-section"
+            >
+                <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
+                    <h2 class="slds-text-heading_small fgd-section-title">
+                        Active Guardrail &amp; Anomaly Alerts ({alertCount})
+                    </h2>
+                </div>
+                <template lwc:if={hasActiveAlerts}>
+                    <ul class="fgd-alert-list">
+                        <template for:each={normalizedAlerts} for:item="alertItem">
+                            <li
+                                key={alertItem.key}
+                                class={alertItem.rowClass}
+                                data-testid="alert-row"
+                            >
+                                <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
+                                    <div class="slds-col slds-size_1-of-1 slds-medium-size_9-of-12">
+                                        <span class="fgd-alert-severity slds-m-right_x-small">
+                                            {alertItem.severity}
+                                        </span>
+                                        <span class="fgd-alert-title">{alertItem.title}</span>
+                                        <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                                            {alertItem.detail}
+                                        </p>
+                                    </div>
+                                    <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12 slds-text-align_right">
+                                        <span class="slds-text-body_small fgd-muted">
+                                            {alertItem.resourceLabel}
+                                        </span>
+                                    </div>
+                                </div>
+                            </li>
+                        </template>
+                    </ul>
+                </template>
+                <template lwc:else>
+                    <div class="fgd-empty-state slds-p-around_small" data-testid="no-alerts-state">
+                        <lightning-icon
+                            icon-name="utility:success"
+                            variant="success"
+                            size="x-small"
+                            alternative-text="All clear"
+                            class="slds-m-right_x-small"
+                        ></lightning-icon>
+                        <span class="slds-text-body_regular">
+                            No active burn-rate spikes or circuit trips detected for timeframe {selectedTimeframe}.
+                        </span>
+                    </div>
+                </template>
+            </section>
+
+            <!-- Protected Agentforce Fleet -->
+            <section
+                class="fgd-section-card slds-p-around_medium"
+                aria-label="Protected Agentforce Bot Fleet"
+                data-testid="agent-fleet-section"
+            >
+                <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
+                    <h2 class="slds-text-heading_small fgd-section-title">
+                        Protected Agentforce Agents ({agentCards.length})
+                    </h2>
+                    <span class="slds-text-body_small fgd-muted">
+                        1-Click Emergency Kill-Switch &bull; Real-Time Hourly &amp; Daily Quotas
+                    </span>
+                </div>
+                <template lwc:if={hasAgentCards}>
+                    <div class="slds-grid slds-wrap slds-gutters_small">
+                        <template for:each={agentCards} for:item="agent">
+                            <div
+                                key={agent.policyDeveloperName}
+                                class="slds-col slds-size_1-of-1 slds-large-size_6-of-12 slds-m-bottom_small"
+                            >
+                                <c-agent-circuit-breaker-card
+                                    agent={agent}
+                                    oncircuitaction={handleChildCircuitAction}
+                                ></c-agent-circuit-breaker-card>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+                <template lwc:else>
+                    <div class="fgd-empty-state slds-p-around_small">
+                        No FinOps_Budget_Policy__mdt records configured yet. Add a Custom Metadata policy to arm an agent.
+                    </div>
+                </template>
+            </section>
+        </template>
+    </section>
+</template>

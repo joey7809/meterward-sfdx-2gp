@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PromptTemplate xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>Account 360 Unbounded Briefing</masterLabel>
+    <type>einstein_gpt__recordSummary</type>
+    <templateVersions>
+        <content>Summarize all open deals and cases for {!$Input:Account.Name} using {!$Flow:Fetch_All_Account_History_Flow} and related cases {!$Input:Account.Cases}.</content>
+        <status>Published</status>
+    </templateVersions>
+</PromptTemplate>

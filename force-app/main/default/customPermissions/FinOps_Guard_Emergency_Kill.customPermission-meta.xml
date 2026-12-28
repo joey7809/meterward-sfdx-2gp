@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomPermission xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Grants authorization to trip or reset Agentforce FinOps Guard circuit breakers and trigger Layer 2 bot deactivation (in addition to native Manage Bots permission).</description>
+    <isLicensed>false</isLicensed>
+    <label>FinOps Guard Emergency Kill Switch</label>
+</CustomPermission>

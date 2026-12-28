@@ -1,0 +1,19 @@
+{
+  "packageDirectories": [
+    {
+      "path": "force-app",
+      "default": true,
+      "package": "C29 FinOps Guard Core",
+      "versionName": "Spring 26 GA — Anti-Sherlocking v2",
+      "versionNumber": "2.0.0.NEXT",
+      "versionDescription": "100% On-Platform Zero-Egress Zero-ECA Agentforce and Data 360 FinOps Guardrail, 3-Layer Circuit Breaker, CFO Chargeback, and Forensic Invoice Dispute 2GP Core Package (No Data Kit)."
+    }
+  ],
+  "name": "c29-sfdx-2gp-apex-core",
+  "namespace": "fgd",
+  "sfdcLoginUrl": "https://login.salesforce.com",
+  "sourceApiVersion": "65.0",
+  "packageAliases": {
+    "C29 FinOps Guard Core": "0Ho000000000000AAA"
+  }
+}

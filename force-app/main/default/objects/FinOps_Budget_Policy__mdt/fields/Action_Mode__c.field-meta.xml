@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Action_Mode__c</fullName>
+    <description>Enforcement posture when hourly or daily cap is exceeded.</description>
+    <fieldManageability>SubscriberControlled</fieldManageability>
+    <label>Action Mode</label>
+    <required>true</required>
+    <type>Picklist</type>
+    <valueSet>
+        <restricted>true</restricted>
+        <valueSetDefinition>
+            <sorted>false</sorted>
+            <value>
+                <fullName>MONITOR_ONLY</fullName>
+                <default>true</default>
+                <label>Monitor Only</label>
+            </value>
+            <value>
+                <fullName>SOFT_THROTTLE</fullName>
+                <default>false</default>
+                <label>Soft Throttle</label>
+            </value>
+            <value>
+                <fullName>HARD_STOP</fullName>
+                <default>false</default>
+                <label>Hard Stop (Layer 1 Inline)</label>
+            </value>
+            <value>
+                <fullName>HARD_STOP_AND_KILL</fullName>
+                <default>false</default>
+                <label>Hard Stop + Auto Kill (Layer 1 + Layer 2)</label>
+            </value>
+        </valueSetDefinition>
+    </valueSet>
+</CustomField>

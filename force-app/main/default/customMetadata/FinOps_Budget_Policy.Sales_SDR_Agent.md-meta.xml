@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomMetadata xmlns="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+    <label>Sales SDR Agent</label>
+    <protected>false</protected>
+    <values>
+        <field>Target_Bot_Api_Name__c</field>
+        <value xsi:type="xsd:string">Agentforce_SDR_Outbound</value>
+    </values>
+    <values>
+        <field>Department_Cost_Center__c</field>
+        <value xsi:type="xsd:string">CC-1100-SALES</value>
+    </values>
+    <values>
+        <field>Daily_Credit_Cap__c</field>
+        <value xsi:type="xsd:double">30000</value>
+    </values>
+    <values>
+        <field>Hourly_Action_Cap__c</field>
+        <value xsi:type="xsd:double">300</value>
+    </values>
+    <values>
+        <field>Auto_Kill_Enabled__c</field>
+        <value xsi:type="xsd:boolean">false</value>
+    </values>
+    <values>
+        <field>Action_Mode__c</field>
+        <value xsi:type="xsd:string">HARD_STOP</value>
+    </values>
+    <values>
+        <field>Is_Active__c</field>
+        <value xsi:type="xsd:boolean">true</value>
+    </values>
+    <values>
+        <field>Monthly_Budget_USD__c</field>
+        <value xsi:type="xsd:double">4500.00</value>
+    </values>
+    <values>
+        <field>Warning_Threshold_Pct__c</field>
+        <value xsi:type="xsd:double">75.00</value>
+    </values>
+</CustomMetadata>
