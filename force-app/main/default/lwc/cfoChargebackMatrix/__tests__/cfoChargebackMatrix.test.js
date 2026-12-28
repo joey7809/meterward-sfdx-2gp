@@ -188,7 +188,7 @@ describe('c-cfo-chargeback-matrix', () => {
         });
         document.body.appendChild(element);
 
-        getChargebackMatrix.error({ body: { message: 'Chargeback snapshot read denied' } });
+        getChargebackMatrix.error({ message: 'Chargeback snapshot read denied' });
         await flushPromises();
 
         const errorBanner = element.shadowRoot.querySelector('[data-testid="chargeback-error"]');

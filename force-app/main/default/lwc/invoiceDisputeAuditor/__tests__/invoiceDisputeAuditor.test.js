@@ -173,7 +173,7 @@ describe('c-invoice-dispute-auditor', () => {
         });
         document.body.appendChild(element);
 
-        getInvoiceDiscrepancies.error({ body: { message: 'Discrepancy object inaccessible' } });
+        getInvoiceDiscrepancies.error({ message: 'Discrepancy object inaccessible' });
         await flushPromises();
 
         const errorEl = element.shadowRoot.querySelector('[data-testid="auditor-error"]');

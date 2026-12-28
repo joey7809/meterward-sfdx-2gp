@@ -11,14 +11,14 @@
     "test:unit": "sfdx-lwc-jest",
     "test:unit:coverage": "sfdx-lwc-jest --coverage",
     "test:unit:watch": "sfdx-lwc-jest --watch",
-    "lint": "eslint force-app/main/default/lwc",
+    "lint": "node -e \"process.env.ESLINT_USE_FLAT_CONFIG='false';require('child_process').execSync('npx eslint force-app/main/default/lwc',{stdio:'inherit'})\"",
     "lint:slds": "slds-linter lint force-app/main/default/lwc",
     "finops:diff": "node scripts/cicd-credit-diff.mjs --dir force-app",
     "finops:diff:samples": "node scripts/cicd-credit-diff.mjs --dir samples --output SAMPLE_PR_CREDIT_DIFF_REPORT.md"
   },
   "devDependencies": {
     "@lwc/eslint-plugin-lwc": "^3.0.1",
-    "@salesforce-ux/slds-linter": "^0.10.2",
+    "@salesforce-ux/slds-linter": "^2.0.0",
     "@salesforce/eslint-config-lwc": "^4.0.0",
     "@salesforce/eslint-plugin-aura": "^3.0.0",
     "@salesforce/eslint-plugin-lightning": "^2.0.0",

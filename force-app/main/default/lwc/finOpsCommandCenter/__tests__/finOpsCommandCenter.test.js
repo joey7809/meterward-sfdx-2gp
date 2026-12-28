@@ -185,7 +185,7 @@ describe('c-fin-ops-command-center', () => {
         });
         document.body.appendChild(element);
 
-        getCommandCenterSummary.error({ body: { message: 'Insufficient FLS on FinOps_Audit_Log__c' } });
+        getCommandCenterSummary.error({ message: 'Insufficient FLS on FinOps_Audit_Log__c' });
         await flushPromises();
 
         const errorBanner = element.shadowRoot.querySelector('[data-testid="error-banner"]');
