@@ -4,5 +4,5 @@ coverage/
 out/
 .sfdx/
 .sf/
-*.log
+/*.log
 .DS_Store

@@ -1,0 +1,261 @@
+#!/usr/bin/env node
+/**
+ * MeterWard FinOps Guard — Deterministic Linux Container Audit Evidence Runner
+ * Computes OS-independent LF git-blob SHA-1 + SHA-256 provenance across 100% of
+ * workspace source files and executes MW-01, MW-16, and MW-17 matrix proofs.
+ * Zero-Egress (strictly local filesystem & child Node executions; 0 network calls).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+
+const IGNORE_DIRS = new Set(['.git', 'node_modules', 'coverage', 'out', '.sfdx', '.sf']);
+
+function parseCliArgs(argv) {
+    const out = { buildId: 'LOCAL', commitSha: 'UNSET', outDir: 'out' };
+    for (let i = 0; i < argv.length; i += 1) {
+        if (argv[i] === '--build-id' && argv[i + 1]) {
+            out.buildId = argv[++i];
+        } else if (argv[i] === '--commit-sha' && argv[i + 1]) {
+            out.commitSha = argv[++i];
+        } else if (argv[i] === '--out-dir' && argv[i + 1]) {
+            out.outDir = argv[++i];
+        }
+    }
+    return out;
+}
+
+function collectSourceTreeFiles(dir, acc) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (IGNORE_DIRS.has(entry.name)) {
+            continue;
+        }
+        const full = dir === '.' ? entry.name : path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            collectSourceTreeFiles(full, acc);
+        } else if (entry.isFile() && entry.name !== '.DS_Store') {
+            acc.push(full.replace(/\\/g, '/'));
+        }
+    }
+}
+
+function writeSourceTreeProvenance(outDir) {
+    const files = [];
+    collectSourceTreeFiles('.', files);
+    files.sort();
+    const lines = files.map((filePath) => {
+        const raw = fs.readFileSync(filePath);
+        const lf = Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+        const header = Buffer.from(`blob ${lf.length}\0`);
+        const gitBlobSha1 = crypto.createHash('sha1').update(Buffer.concat([header, lf])).digest('hex');
+        const lfSha256 = crypto.createHash('sha256').update(lf).digest('hex');
+        return `${gitBlobSha1}  ${lfSha256}  ${filePath}`;
+    });
+    const body = `${lines.join('\n')}\n`;
+    fs.writeFileSync(path.join(outDir, 'source-tree-git-blobs.txt'), body, 'utf8');
+    const rootSha256 = crypto.createHash('sha256').update(body, 'utf8').digest('hex');
+    fs.writeFileSync(path.join(outDir, 'source-tree-root-sha256.txt'), `${rootSha256}\n`, 'utf8');
+    console.log(`SOURCE_TREE_FILES=${files.length} SOURCE_TREE_ROOT_SHA256=${rootSha256}`);
+    return { fileCount: files.length, rootSha256 };
+}
+
+function runNodeScript(scriptPath, args, consoleOutPath, expectExitCode = 0) {
+    let stdout = '';
+    let exitCode = 0;
+    try {
+        stdout = execFileSync(process.execPath, [scriptPath, ...args], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe']
+        });
+    } catch (err) {
+        exitCode = typeof err.status === 'number' ? err.status : 1;
+        stdout = `${err.stdout || ''}${err.stderr || ''}`;
+    }
+    if (consoleOutPath) {
+        fs.writeFileSync(consoleOutPath, stdout, 'utf8');
+    }
+    if (exitCode !== expectExitCode) {
+        throw new Error(
+            `Expected exit ${expectExitCode} for ${scriptPath} ${args.join(' ')}, got ${exitCode}\n${stdout}`
+        );
+    }
+    return { exitCode, stdout };
+}
+
+function ensureDir(dirPath) {
+    fs.mkdirSync(dirPath, { recursive: true });
+    return dirPath;
+}
+
+function writeFlow(dirPath, fileName, xmlContent) {
+    const flowsDir = ensureDir(path.join(dirPath, 'flows'));
+    fs.writeFileSync(path.join(flowsDir, fileName), xmlContent, 'utf8');
+}
+
+function main() {
+    const opts = parseCliArgs(process.argv.slice(2));
+    ensureDir(opts.outDir);
+    const provenance = writeSourceTreeProvenance(opts.outDir);
+
+    const sampleXml = fs.readFileSync(path.join('samples', 'bad-runaway-flow.flow-meta.xml'), 'utf8');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-linux-ev-'));
+
+    try {
+        const dirs = {
+            empty: ensureDir(path.join(tmpRoot, 'empty')),
+            badAmp: ensureDir(path.join(tmpRoot, 'bad_amp')),
+            badAttr: ensureDir(path.join(tmpRoot, 'bad_attr')),
+            badDecl: ensureDir(path.join(tmpRoot, 'bad_decl')),
+            badRefNull: ensureDir(path.join(tmpRoot, 'bad_ref_null')),
+            badRefX1: ensureDir(path.join(tmpRoot, 'bad_ref_x1')),
+            validRef: ensureDir(path.join(tmpRoot, 'valid_ref')),
+            validDummy: ensureDir(path.join(tmpRoot, 'valid_dummy')),
+            validCopy: ensureDir(path.join(tmpRoot, 'valid_copy')),
+            beforeEmpty: ensureDir(path.join(tmpRoot, 'before_empty')),
+            beforeLeak: ensureDir(path.join(tmpRoot, 'before_leak')),
+            afterLeak: ensureDir(path.join(tmpRoot, 'after_leak')),
+            rcDir: ensureDir(path.join(tmpRoot, 'rc'))
+        };
+
+        writeFlow(dirs.badAmp, 'BadAmp.flow-meta.xml', sampleXml.replace('Case Summarizer', 'Case & Summarizer'));
+        writeFlow(
+            dirs.badAttr,
+            'Unquoted.flow-meta.xml',
+            '<Flow attr=unquoted><processType>AutoLaunchedFlow</processType></Flow>\n'
+        );
+        writeFlow(
+            dirs.badDecl,
+            'BadDecl.flow-meta.xml',
+            '<?xml version=1.0?>\n<Flow xmlns="http://soap.sforce.com/2006/04/metadata"><processType>AutoLaunchedFlow</processType></Flow>\n'
+        );
+        writeFlow(dirs.badRefNull, 'BadRefNull.flow-meta.xml', sampleXml.replace('Case Summarizer', 'Case &#0; Summarizer'));
+        writeFlow(dirs.badRefX1, 'BadRefX1.flow-meta.xml', sampleXml.replace('Case Summarizer', 'Case &#x1; Summarizer'));
+        writeFlow(dirs.validRef, 'ValidRef.flow-meta.xml', sampleXml.replace('Case Summarizer', 'Case &#x26; Summarizer'));
+        writeFlow(dirs.validDummy, 'ValidDummy.flow-meta.xml', sampleXml.replace('<start>', '<dummy attr="a"/><start>'));
+        writeFlow(dirs.validCopy, 'ValidSample.flow-meta.xml', sampleXml);
+
+        // MW-01 Linux scanner proofs
+        const mw01Cases = [
+            ['empty', dirs.empty],
+            ['bad_amp', dirs.badAmp],
+            ['bad_attr', dirs.badAttr],
+            ['bad_decl', dirs.badDecl],
+            ['bad_ref_null', dirs.badRefNull],
+            ['bad_ref_x1', dirs.badRefX1],
+            ['valid_ref', dirs.validRef],
+            ['valid_dummy', dirs.validDummy],
+            ['valid_copy', dirs.validCopy],
+            ['samples', 'samples']
+        ];
+        for (const [label, targetDir] of mw01Cases) {
+            runNodeScript(
+                'scripts/sf-credit-leak-scanner.mjs',
+                [
+                    '--project-dir', targetDir,
+                    '--no-delay',
+                    '--json', path.join(opts.outDir, `linux_mw01_${label}.json`),
+                    '--out', path.join(opts.outDir, `linux_mw01_${label}.html`)
+                ],
+                path.join(opts.outDir, `linux_mw01_${label}_console.txt`)
+            );
+        }
+
+        // MW-16 Linux CI/CD diff proofs
+        writeFlow(dirs.beforeLeak, 'Legacy.flow-meta.xml', sampleXml);
+        writeFlow(dirs.afterLeak, 'NewLeak.flow-meta.xml', sampleXml);
+
+        runNodeScript(
+            'scripts/cicd-credit-diff.mjs',
+            [
+                '--before-dir', dirs.beforeEmpty,
+                '--after-dir', dirs.afterLeak,
+                '--output', path.join(opts.outDir, 'linux_mw16_add_leak_advisory.md'),
+                '--json', path.join(opts.outDir, 'linux_mw16_add_leak_advisory.json')
+            ],
+            path.join(opts.outDir, 'linux_mw16_add_leak_advisory_console.txt'),
+            0
+        );
+        runNodeScript(
+            'scripts/cicd-credit-diff.mjs',
+            [
+                '--before-dir', dirs.beforeEmpty,
+                '--after-dir', dirs.afterLeak,
+                '--mode', 'enforce',
+                '--output', path.join(opts.outDir, 'linux_mw16_add_leak_enforce.md'),
+                '--json', path.join(opts.outDir, 'linux_mw16_add_leak_enforce.json')
+            ],
+            path.join(opts.outDir, 'linux_mw16_add_leak_enforce_console.txt'),
+            1
+        );
+        fs.unlinkSync(path.join(dirs.afterLeak, 'flows', 'NewLeak.flow-meta.xml'));
+        runNodeScript(
+            'scripts/cicd-credit-diff.mjs',
+            [
+                '--before-dir', dirs.beforeLeak,
+                '--after-dir', dirs.afterLeak,
+                '--output', path.join(opts.outDir, 'linux_mw16_delete_negative.md'),
+                '--json', path.join(opts.outDir, 'linux_mw16_delete_negative.json')
+            ],
+            path.join(opts.outDir, 'linux_mw16_delete_negative_console.txt'),
+            0
+        );
+
+        // MW-17 Linux rate-card proofs (bad date, price mismatch, PREPAID_UNUSED, HYBRID omitted/null/0.2/1.5)
+        const baseCard = {
+            usdPerCredit: 0.005,
+            packSizeCredits: 100000,
+            packPriceUsd: 500,
+            effectiveDate: '2026-01-15',
+            expiresAt: '2027-12-31',
+            standardActionCredits: 20,
+            voiceActionCredits: 30,
+            sandboxActionCredits: 16,
+            registeredExternalSimpleActionCredits: 2,
+            data360TierModel: 'TIER_A'
+        };
+        const rateCardCases = {
+            bad_date: { ...baseCard, effectiveDate: '2026-02-30', commitmentBasis: 'MARGINAL_OVERAGE' },
+            mismatch: { ...baseCard, packPriceUsd: 100, commitmentBasis: 'MARGINAL_OVERAGE' },
+            prepaid: { ...baseCard, commitmentBasis: 'PREPAID_UNUSED' },
+            hybrid_omitted: { ...baseCard, commitmentBasis: 'HYBRID' },
+            hybrid_null: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: null },
+            hybrid_02: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: 0.2 },
+            hybrid_bad: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: 1.5 }
+        };
+        for (const [rcName, rcObj] of Object.entries(rateCardCases)) {
+            const rcPath = path.join(dirs.rcDir, `${rcName}.json`);
+            fs.writeFileSync(rcPath, `${JSON.stringify(rcObj)}\n`, 'utf8');
+            runNodeScript('scripts/sf-credit-leak-scanner.mjs', [
+                '--project-dir', dirs.validCopy,
+                '--rate-card', rcPath,
+                '--no-delay',
+                '--json', path.join(opts.outDir, `linux_mw17_scan_${rcName}.json`),
+                '--out', path.join(opts.outDir, `linux_mw17_scan_${rcName}.html`)
+            ]);
+            runNodeScript('scripts/cicd-credit-diff.mjs', [
+                '--dir', dirs.validCopy,
+                '--rate-card', rcPath,
+                '--json', path.join(opts.outDir, `linux_mw17_diff_${rcName}.json`),
+                '--output', path.join(opts.outDir, `linux_mw17_diff_${rcName}.md`)
+            ]);
+        }
+
+        const buildMeta = {
+            buildId: opts.buildId,
+            commitSha: opts.commitSha,
+            sourceTreeFileCount: provenance.fileCount,
+            sourceTreeRootSha256: provenance.rootSha256,
+            nodeVersion: process.version,
+            platform: `${os.type()} ${os.release()} ${os.arch()}`,
+            timestampUtc: new Date().toISOString()
+        };
+        fs.writeFileSync(path.join(opts.outDir, 'build-provenance.json'), `${JSON.stringify(buildMeta, null, 2)}\n`, 'utf8');
+        console.log(`LINUX_AUDIT_EVIDENCE_OK=TRUE FILES=${provenance.fileCount}`);
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+}
+
+main();

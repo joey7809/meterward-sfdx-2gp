@@ -91,30 +91,38 @@ function parseStrictIsoDate(raw) {
 
 function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
     const upper = String(commitmentBasis || '').trim().toUpperCase();
+    const isMissingFactor =
+        rawFactor === undefined || rawFactor === null || (typeof rawFactor === 'string' && rawFactor.trim() === '');
     if (!upper) return 1.0;
     if (!VALID_COMMITMENT_BASIS.has(upper)) {
         missingFields.push(
             `commitmentBasis (unsupported value "${upper}"; expected MARGINAL_OVERAGE, PREPAID_UNUSED, AELA_FLAT, or HYBRID)`
         );
-        return 1.0;
+        return null;
     }
     if (upper === 'MARGINAL_OVERAGE') {
-        if (rawFactor !== undefined && Number(rawFactor) !== 1) {
+        if (!isMissingFactor && Number(rawFactor) !== 1) {
             missingFields.push('marginalCashFactor (must be 1 when commitmentBasis is MARGINAL_OVERAGE)');
+            return null;
         }
         return 1.0;
     }
     if (upper === 'PREPAID_UNUSED' || upper === 'PREPAID_POOL' || upper === 'AELA_FLAT' || upper === 'INCLUDED_ENTITLEMENT') {
-        if (rawFactor !== undefined && Number(rawFactor) !== 0) {
+        if (!isMissingFactor && Number(rawFactor) !== 0) {
             missingFields.push(`marginalCashFactor (must be 0 when commitmentBasis is ${upper})`);
+            return null;
         }
         return 0.0;
     }
-    if (rawFactor === undefined) return 0.5;
+    // HYBRID / PARTIAL_OVERAGE (MW-17): NEVER invent 0.5! Require explicit numeric factor in [0, 1] or mark null/uncertain.
+    if (isMissingFactor) {
+        missingFields.push('marginalCashFactor (required explicit numeric factor in [0, 1] for HYBRID commitmentBasis)');
+        return null;
+    }
     const f = Number(rawFactor);
     if (!Number.isFinite(f) || f < 0 || f > 1) {
-        missingFields.push('marginalCashFactor (must be between 0 and 1 for HYBRID commitmentBasis)');
-        return 0.5;
+        missingFields.push('marginalCashFactor (out of range; must be numeric between 0 and 1 for HYBRID commitmentBasis)');
+        return null;
     }
     return f;
 }
@@ -221,7 +229,9 @@ function formatUsd(amount) {
 }
 
 function formatSignedUsd(amount) {
-    if (amount === null || amount === undefined || Number.isNaN(Number(amount))) return 'N/A (volume unknown)';
+    if (amount === null || amount === undefined || Number.isNaN(Number(amount))) {
+        return 'N/A (volume or marginal factor unknown)';
+    }
     const n = Number(amount);
     if (n > 0) return `+USD ${formatNumber(n, 2)}`;
     if (n < 0) return `-USD ${formatNumber(Math.abs(n), 2)}`;
@@ -764,19 +774,22 @@ function scaleCreditsForVolume(per1kCredits, monthlyVolume) {
 function buildFinding(rateCard, monthlyVolume, fields) {
     const unitRate =
         fields.unitUsdRate !== undefined ? fields.unitUsdRate : rateCard.USD_PER_CREDIT;
-    const marginalFactor = Number.isFinite(Number(rateCard.MARGINAL_CASH_FACTOR))
-        ? Number(rateCard.MARGINAL_CASH_FACTOR)
-        : 1.0;
+    const marginalFactor =
+        typeof rateCard.MARGINAL_CASH_FACTOR === 'number' && Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
+            ? rateCard.MARGINAL_CASH_FACTOR
+            : null;
     const per1kCredits = Math.round(fields.per1kInvocationsCredits || 0);
     const per1kConsumptionUsd = per1kCredits * unitRate;
-    const per1kMarginalCashUsd = per1kConsumptionUsd * marginalFactor;
+    const per1kMarginalCashUsd = marginalFactor !== null ? per1kConsumptionUsd * marginalFactor : null;
     const monthlyCredits =
         fields.fixedMonthlyCredits !== undefined
             ? fields.fixedMonthlyCredits
             : scaleCreditsForVolume(per1kCredits, monthlyVolume);
     const monthlyConsumptionValueUsd = monthlyCredits !== null ? monthlyCredits * unitRate : null;
     const monthlyMarginalCashUsd =
-        monthlyConsumptionValueUsd !== null ? monthlyConsumptionValueUsd * marginalFactor : null;
+        monthlyConsumptionValueUsd !== null && marginalFactor !== null
+            ? monthlyConsumptionValueUsd * marginalFactor
+            : null;
 
     return {
         ruleId: fields.ruleId,
@@ -1313,7 +1326,11 @@ function analyzeDataStream(content, relPath, options, rateCard) {
         const baselineCredits = 30 * rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN;
         const deltaCredits = Math.max(0, runsPerMonth * creditsPerRun - baselineCredits);
         const d360Rate = rateCard.DATA_360_USD_PER_CREDIT ?? rateCard.USD_PER_CREDIT;
-        const deltaUsd = deltaCredits * d360Rate * (rateCard.MARGINAL_CASH_FACTOR ?? 1.0);
+        const mf =
+            typeof rateCard.MARGINAL_CASH_FACTOR === 'number' && Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
+                ? rateCard.MARGINAL_CASH_FACTOR
+                : null;
+        const deltaUsd = mf !== null ? deltaCredits * d360Rate * mf : deltaCredits * d360Rate;
 
         findings.push(
             buildFinding(rateCard, options.monthlyVolume, {
@@ -1378,13 +1395,17 @@ function summarizeSingleAnalysis(
         kind === 'DataStream'
             ? (rateCard.DATA_360_USD_PER_CREDIT ?? rateCard.USD_PER_CREDIT)
             : rateCard.USD_PER_CREDIT;
-    const marginalFactor = Number.isFinite(Number(rateCard.MARGINAL_CASH_FACTOR))
-        ? Number(rateCard.MARGINAL_CASH_FACTOR)
-        : 1.0;
+    const marginalFactor =
+        typeof rateCard.MARGINAL_CASH_FACTOR === 'number' && Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
+            ? rateCard.MARGINAL_CASH_FACTOR
+            : null;
     const per1kConsumptionUsd = per1kCredits * unitRate;
-    const per1kUsd = per1kConsumptionUsd * marginalFactor;
+    const per1kUsd = marginalFactor !== null ? per1kConsumptionUsd * marginalFactor : null;
     const monthlyConsumptionValueUsd = monthlyCredits !== null ? monthlyCredits * unitRate : null;
-    const monthlyUsd = monthlyConsumptionValueUsd !== null ? monthlyConsumptionValueUsd * marginalFactor : null;
+    const monthlyUsd =
+        monthlyConsumptionValueUsd !== null && marginalFactor !== null
+            ? monthlyConsumptionValueUsd * marginalFactor
+            : null;
     const sandboxTestRunCredits = severity !== 'PASS' && isActionBearing ? 1000 * rateCard.SANDBOX_ACTION_CREDITS : 0;
 
     return {
@@ -1403,7 +1424,8 @@ function summarizeSingleAnalysis(
         monthlyMarginalCashUsd: monthlyUsd,
         monthlyDeltaUsd: monthlyUsd,
         sandboxTestRunCredits,
-        sandboxTestRunUsd: sandboxTestRunCredits * rateCard.USD_PER_CREDIT * marginalFactor,
+        sandboxTestRunUsd:
+            marginalFactor !== null ? sandboxTestRunCredits * rateCard.USD_PER_CREDIT * marginalFactor : null,
         severity
     };
 }
@@ -1463,20 +1485,23 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
     const effectiveUnitRate =
         (entry.changeType === 'DELETED' ? beforeAnalysis.unitUsdRate : afterAnalysis.unitUsdRate) ??
         rateCard.USD_PER_CREDIT;
-    const marginalFactor = Number.isFinite(Number(rateCard.MARGINAL_CASH_FACTOR))
-        ? Number(rateCard.MARGINAL_CASH_FACTOR)
-        : 1.0;
+    const marginalFactor =
+        typeof rateCard.MARGINAL_CASH_FACTOR === 'number' && Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
+            ? rateCard.MARGINAL_CASH_FACTOR
+            : null;
     const netMonthlyConsumptionValueDeltaUsd =
         netMonthlyDeltaCredits !== null ? netMonthlyDeltaCredits * effectiveUnitRate : null;
     const netMonthlyMarginalCashDeltaUsd =
-        netMonthlyConsumptionValueDeltaUsd !== null ? netMonthlyConsumptionValueDeltaUsd * marginalFactor : null;
+        netMonthlyConsumptionValueDeltaUsd !== null && marginalFactor !== null
+            ? netMonthlyConsumptionValueDeltaUsd * marginalFactor
+            : null;
     const netMonthlyDeltaUsd = netMonthlyMarginalCashDeltaUsd;
 
     const per1kBefore = beforeAnalysis.per1kInvocationsCredits;
     const per1kAfter = afterAnalysis.per1kInvocationsCredits;
     const per1kNet = per1kAfter - per1kBefore;
     const per1kNetConsumptionUsd = per1kNet * effectiveUnitRate;
-    const per1kNetUsd = per1kNetConsumptionUsd * marginalFactor;
+    const per1kNetUsd = marginalFactor !== null ? per1kNetConsumptionUsd * marginalFactor : null;
 
     const beforeRuleIds = new Set(beforeAnalysis.findings.map((f) => f.ruleId));
     const afterRuleIds = new Set(afterAnalysis.findings.map((f) => f.ruleId));
@@ -1540,7 +1565,7 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
         afterFindings: afterAnalysis.findings,
         resolvedFindings,
         sandboxTestRunCredits: sandboxCredits,
-        sandboxTestRunUsd: sandboxCredits * rateCard.USD_PER_CREDIT * marginalFactor,
+        sandboxTestRunUsd: marginalFactor !== null ? sandboxCredits * rateCard.USD_PER_CREDIT * marginalFactor : null,
         severity
     };
 }
@@ -1556,12 +1581,15 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
     const netMonthlyDeltaCredits = unknownVol
         ? null
         : results.reduce((sum, r) => sum + (Number(r.netMonthlyDeltaCredits) || 0), 0);
+    const hasMarginalFactor =
+        typeof rateCard.MARGINAL_CASH_FACTOR === 'number' && Number.isFinite(rateCard.MARGINAL_CASH_FACTOR);
     const netMonthlyConsumptionValueDeltaUsd = unknownVol
         ? null
         : results.reduce((sum, r) => sum + (Number(r.netMonthlyConsumptionValueDeltaUsd) || 0), 0);
-    const netMonthlyMarginalCashDeltaUsd = unknownVol
-        ? null
-        : results.reduce((sum, r) => sum + (Number(r.netMonthlyMarginalCashDeltaUsd) || 0), 0);
+    const netMonthlyMarginalCashDeltaUsd =
+        unknownVol || !hasMarginalFactor
+            ? null
+            : results.reduce((sum, r) => sum + (Number(r.netMonthlyMarginalCashDeltaUsd) || 0), 0);
     const netMonthlyDeltaUsd = netMonthlyMarginalCashDeltaUsd;
 
     const totalPer1kInvocationsNetDeltaCredits = results.reduce(
@@ -1572,13 +1600,14 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
         (sum, r) => sum + (Number(r.per1kInvocationsNetConsumptionValueDeltaUsd) || 0),
         0
     );
-    const totalPer1kInvocationsNetDeltaUsd = results.reduce(
-        (sum, r) => sum + (Number(r.per1kInvocationsNetDeltaUsd) || 0),
-        0
-    );
+    const totalPer1kInvocationsNetDeltaUsd = !hasMarginalFactor
+        ? null
+        : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaUsd) || 0), 0);
 
     const totalSandboxCredits = results.reduce((sum, r) => sum + (Number(r.sandboxTestRunCredits) || 0), 0);
-    const totalSandboxUsd = results.reduce((sum, r) => sum + (Number(r.sandboxTestRunUsd) || 0), 0);
+    const totalSandboxUsd = !hasMarginalFactor
+        ? null
+        : results.reduce((sum, r) => sum + (Number(r.sandboxTestRunUsd) || 0), 0);
 
     let maxSeverity = 'PASS';
     let blockCount = 0;
@@ -1620,7 +1649,7 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
         rateCardExpiresAt: rateCard.EXPIRES_AT ?? null,
         rateCardValidityStatus: rateCard.VALIDITY_STATUS ?? 'UNVERIFIED_DEFAULT',
         commitmentBasis: rateCard.COMMITMENT_BASIS ?? 'UNSPECIFIED_ILLUSTRATIVE',
-        marginalCashFactor: rateCard.MARGINAL_CASH_FACTOR ?? 1.0,
+        marginalCashFactor: hasMarginalFactor ? rateCard.MARGINAL_CASH_FACTOR : null,
         data360TierModel: rateCard.DATA_360_TIER_MODEL ?? 'UNSPECIFIED_ILLUSTRATIVE',
         rateCardSource: rateCard.SOURCE,
         usdPerCredit: rateCard.USD_PER_CREDIT,
@@ -1675,8 +1704,10 @@ function renderMarkdownReport(summary, results, options, rateCard) {
         `> **Verdict:** \`${summary.verdict}\` | **Mode:** \`${summary.mode}\` | **CI Exit Code:** \`${summary.exitCode}\` | ` +
             `**Diff Basis:** \`${summary.diffMode}\``
     );
+    const factorText =
+        summary.marginalCashFactor === null ? 'UNSPECIFIED/INVALID (null)' : String(summary.marginalCashFactor);
     lines.push(
-        `> **Volume Basis:** ${volDisplay} | **Rate Card:** \`${summary.rateCardStatus}\` (USD ${rateCard.USD_PER_CREDIT.toFixed(4)}/credit, effective \`${summary.rateCardEffectiveDate}\`, commitment \`${summary.commitmentBasis}\`, marginal cash factor \`${summary.marginalCashFactor}\`, Data 360 tier \`${summary.data360TierModel}\`)`
+        `> **Volume Basis:** ${volDisplay} | **Rate Card:** \`${summary.rateCardStatus}\` (USD ${rateCard.USD_PER_CREDIT.toFixed(4)}/credit, effective \`${summary.rateCardEffectiveDate}\`, commitment \`${summary.commitmentBasis}\`, marginal cash factor \`${factorText}\`, Data 360 tier \`${summary.data360TierModel}\`)`
     );
     lines.push('');
     lines.push('## Executive Financial Impact Summary');

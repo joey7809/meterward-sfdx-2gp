@@ -31,13 +31,35 @@ public with sharing class FinOpsBudgetCounterStore {
     }
 
     /**
-     * @description Canonical operationId normalization shared identically by preload, evaluation,
-     *              and durable persistence (trimmed, max 120 characters) (MW-05).
+     * @description Canonical operationId normalization preserving full caller identity (trimmed,
+     *              never truncated before SHA-256 hashing) so >120-char IDs sharing a 120-char
+     *              prefix never collide (MW-05).
      * @param rawOperationId Caller-supplied idempotency token.
-     * @return Normalized operationId, or null when blank.
+     * @return Trimmed full operationId, or null when blank.
      */
     public static String normalizeOperationId(String rawOperationId) {
-        return String.isBlank(rawOperationId) ? null : rawOperationId.trim().left(MAX_KEY_LENGTH);
+        return String.isBlank(rawOperationId) ? null : rawOperationId.trim();
+    }
+
+    /**
+     * @description Converts an arbitrary-length operationId into a collision-free token bounded to
+     *              MAX_KEY_LENGTH (120) for persistence in Last_Operation_Id__c (MW-05).
+     *              Values <=120 chars (not prefixed with SHA256:) are preserved verbatim; longer or
+     *              prefixed values are encoded as 'SHA256:' + 64-hex SHA-256 digest (71 chars).
+     * @param rawOperationId Caller-supplied operationId.
+     * @return Bounded collision-free storage token, or null when blank.
+     */
+    public static String toStoredOperationToken(String rawOperationId) {
+        String trimmed = normalizeOperationId(rawOperationId);
+        if (String.isBlank(trimmed)) {
+            return null;
+        }
+        if (trimmed.length() <= MAX_KEY_LENGTH && !trimmed.startsWith('SHA256:')) {
+            return trimmed;
+        }
+        return 'SHA256:' + EncodingUtil.convertToHex(
+            Crypto.generateDigest('SHA-256', Blob.valueOf(trimmed))
+        );
     }
 
     /**

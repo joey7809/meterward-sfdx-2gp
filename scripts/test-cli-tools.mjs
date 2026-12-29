@@ -376,6 +376,37 @@ try {
         assert.equal(validRefData.riskScore, 13);
         assert.equal(validRefData.estimatedMonthlyLeakUsd, 725);
 
+        // MW-01 REV-0004 regression: strict XML 1.0 XMLDecl validation (rejects unquoted version=1.0,
+        // uppercase <?XML, leading whitespace before <?xml, unknown attr, missing version) while valid copy passes!
+        for (const [tag, mutatedXml] of [
+            ['unquoted-version', origSample.replace('version="1.0"', 'version=1.0')],
+            ['uppercase-xml', origSample.replace('<?xml', '<?XML')],
+            ['leading-space-decl', ' ' + origSample],
+            ['unknown-decl-attr', origSample.replace('encoding="UTF-8"?>', 'encoding="UTF-8" foo="bar"?>')],
+            ['missing-version', origSample.replace('version="1.0" ', '')]
+        ]) {
+            const badDeclDir = path.join(tmpBase, `xml-bad-decl-${tag}`);
+            fs.mkdirSync(path.join(badDeclDir, 'flows'), { recursive: true });
+            fs.writeFileSync(path.join(badDeclDir, 'flows', `BadDecl_${tag}.flow-meta.xml`), mutatedXml, 'utf8');
+            const bdJson = path.join(tmpBase, `bad-decl-${tag}.json`);
+            const bdHtml = path.join(tmpBase, `bad-decl-${tag}.html`);
+            const bdOut = execFileSync(
+                process.execPath,
+                [SCANNER, '--project-dir', badDeclDir, '--no-delay', '--out', bdHtml, '--json', bdJson],
+                { encoding: 'utf8' }
+            );
+            const bdData = JSON.parse(fs.readFileSync(bdJson, 'utf8'));
+            assert.equal(bdData.status, 'UNREADABLE_METADATA', `${tag} must fail XMLDecl validation`);
+            assert.equal(bdData.riskScore, null, `${tag} must return null riskScore`);
+            assert.equal(bdData.estimatedMonthlyLeakUsd, null, `${tag} must return null USD`);
+            assert.equal(bdOut.includes('NO DATA / INSUFFICIENT EVIDENCE'), true, `${tag} console must show NO DATA`);
+            assert.equal(
+                fs.readFileSync(bdHtml, 'utf8').includes('NO DATA / INSUFFICIENT EVIDENCE'),
+                true,
+                `${tag} HTML must show NO DATA`
+            );
+        }
+
         // Verify LICENSE-MIT-CLI.txt covers ONLY the 3 CLI utilities and excludes force-app/
         assert.equal(fs.existsSync(LICENSE_MIT_CLI), true, 'LICENSE-MIT-CLI.txt must exist');
         const licText = fs.readFileSync(LICENSE_MIT_CLI, 'utf8');
@@ -754,6 +785,64 @@ try {
         assert.equal(prepaidScan.estimatedMonthlyConsumptionValueUsd, 725);
         assert.equal(prepaidScan.estimatedMonthlyMarginalCashUsd, 0);
         assert.equal(prepaidScan.estimatedMonthlyLeakUsd, 0);
+
+        // MW-17 REV-0004 regression: HYBRID commitmentBasis MUST require explicit marginalCashFactor in [0, 1]
+        // (NEVER invent 0.5!). Test omitted, null, 0, 0.2, 1, and out-of-range (-0.1, 1.5) on BOTH CLIs!
+        const hybridBase = { ...baseValidCard, usdPerCredit: 0.005, packPriceUsd: 500, commitmentBasis: 'HYBRID' };
+        const hybridCases = [
+            { tag: 'omitted', card: { ...hybridBase }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'null', card: { ...hybridBase, marginalCashFactor: null }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'zero', card: { ...hybridBase, marginalCashFactor: 0 }, expectStatus: 'CONTRACT_RATE_CARD_VERIFIED', expectFactor: 0, scanCash: 0, diffCash: 0 },
+            { tag: '0.2', card: { ...hybridBase, marginalCashFactor: 0.2 }, expectStatus: 'CONTRACT_RATE_CARD_VERIFIED', expectFactor: 0.2, scanCash: 145, diffCash: 5000 },
+            { tag: 'one', card: { ...hybridBase, marginalCashFactor: 1 }, expectStatus: 'CONTRACT_RATE_CARD_VERIFIED', expectFactor: 1, scanCash: 725, diffCash: 25000 },
+            { tag: 'neg', card: { ...hybridBase, marginalCashFactor: -0.1 }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'gt1', card: { ...hybridBase, marginalCashFactor: 1.5 }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null }
+        ];
+        // Use bad-runaway-flow sample so consumption valuation matches exact USD 725 (scanner) & USD 25,000 (diff)
+        const hybridDir = path.join(tmpBase, 'mw17-hybrid-fixture');
+        fs.mkdirSync(hybridDir, { recursive: true });
+        fs.copyFileSync(
+            path.join(REPO_ROOT, 'samples', 'bad-runaway-flow.flow-meta.xml'),
+            path.join(hybridDir, 'BadRunaway.flow-meta.xml')
+        );
+        for (const hc of hybridCases) {
+            const hcFile = path.join(tmpBase, `rc-hybrid-${hc.tag}.json`);
+            fs.writeFileSync(hcFile, JSON.stringify(hc.card), 'utf8');
+
+            const sJson = path.join(tmpBase, `hybrid-scan-${hc.tag}.json`);
+            const sHtml = path.join(tmpBase, `hybrid-scan-${hc.tag}.html`);
+            execFileSync(
+                process.execPath,
+                [SCANNER, '--project-dir', hybridDir, '--rate-card', hcFile, '--no-delay', '--out', sHtml, '--json', sJson],
+                { encoding: 'utf8' }
+            );
+            const sRep = JSON.parse(fs.readFileSync(sJson, 'utf8'));
+            assert.equal(sRep.rateCardStatus, hc.expectStatus, `scanner HYBRID(${hc.tag}) status`);
+            assert.equal(sRep.marginalCashFactor, hc.expectFactor, `scanner HYBRID(${hc.tag}) factor`);
+            assert.equal(sRep.estimatedMonthlyConsumptionValueUsd, 725, `scanner HYBRID(${hc.tag}) consumption`);
+            assert.equal(sRep.estimatedMonthlyMarginalCashUsd, hc.scanCash, `scanner HYBRID(${hc.tag}) marginal cash`);
+            assert.equal(sRep.estimatedMonthlyLeakUsd, hc.scanCash, `scanner HYBRID(${hc.tag}) leakUsd`);
+            if (hc.scanCash === null) {
+                assert.equal(fs.readFileSync(sHtml, 'utf8').includes('362.5'), false, `scanner HTML HYBRID(${hc.tag}) must NOT invent 362.5`);
+            }
+
+            const dJson = path.join(tmpBase, `hybrid-diff-${hc.tag}.json`);
+            const dMd = path.join(tmpBase, `hybrid-diff-${hc.tag}.md`);
+            spawnSync(
+                process.execPath,
+                [CREDIT_DIFF, '--dir', hybridDir, '--rate-card', hcFile, '--output', dMd, '--json', dJson],
+                { encoding: 'utf8' }
+            );
+            const dRep = JSON.parse(fs.readFileSync(dJson, 'utf8'));
+            assert.equal(dRep.summary.rateCardStatus, hc.expectStatus, `diff HYBRID(${hc.tag}) status`);
+            assert.equal(dRep.summary.marginalCashFactor, hc.expectFactor, `diff HYBRID(${hc.tag}) factor`);
+            assert.equal(dRep.summary.netMonthlyConsumptionValueDeltaUsd, 25000, `diff HYBRID(${hc.tag}) consumption`);
+            assert.equal(dRep.summary.netMonthlyMarginalCashDeltaUsd, hc.diffCash, `diff HYBRID(${hc.tag}) marginal cash`);
+            assert.equal(dRep.summary.netMonthlyDeltaUsd, hc.diffCash, `diff HYBRID(${hc.tag}) netMonthlyDeltaUsd`);
+            if (hc.diffCash === null) {
+                assert.equal(fs.readFileSync(dMd, 'utf8').includes('12,500'), false, `diff MD HYBRID(${hc.tag}) must NOT invent 12,500`);
+            }
+        }
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

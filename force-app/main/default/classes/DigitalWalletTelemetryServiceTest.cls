@@ -213,12 +213,22 @@ private class DigitalWalletTelemetryServiceTest {
             );
 
             // 2. queryCompleteUsageTelemetry drains continuation batches cleanly to capture final row
-            FinOpsTestDataFactory.MockSqlQueryGateway fullSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
-            fullSql.pagedMockRows = truncSql.pagedMockRows;
-            DigitalWalletTelemetryService fullSvc = new DigitalWalletTelemetryService(fullSql);
+            DynamicMutatingSqlGateway fullTieSql = new DynamicMutatingSqlGateway(
+                new List<Map<String, Object>>{
+                    buildRefRow(sameTs, 'Bot_A|' + orgId, 100),
+                    buildRefRow(sameTs, 'Bot_B|' + orgId, 100),
+                    buildRefRow(sameTs, 'Bot_C|' + orgId, 100),
+                    buildRefRow(sameTs, 'Bot_D|' + orgId, 100),
+                    buildRefRow(sameTs, 'Bot_E|' + orgId, 50000)
+                },
+                null,
+                false
+            );
+            DigitalWalletTelemetryService fullSvc = new DigitalWalletTelemetryService(fullTieSql);
             DigitalWalletTelemetryService.TelemetryResult full = fullSvc.queryCompleteUsageTelemetry(opts, 4);
             Assert.areEqual('OK', full.status, 'Complete continuation drain must return OK.');
             Assert.isTrue(full.isComplete, 'Complete continuation drain must set isComplete=true.');
+            Assert.isTrue(full.tieConsistencyVerified, 'Stable full-page tie group must verify tieConsistencyVerified=true.');
             Assert.isFalse(full.hasMore, 'Complete continuation drain must set hasMore=false.');
             Assert.areEqual(5, full.rows.size(), 'Continuation must retrieve all 5 rows including final page row.');
             Assert.areEqual('KEYSET_CURSOR_COMPOSITE', full.paginationMode, 'Result must report KEYSET_CURSOR_COMPOSITE.');
@@ -241,31 +251,98 @@ private class DigitalWalletTelemetryServiceTest {
             Assert.areEqual(6, dynRes.rows.size(), '5 initial rows + 1 late earlier arrival must yield exactly 6 distinct rows (0 duplicates).');
             Assert.isTrue(dynRes.duplicatesFilteredCount >= 1, 'Overlap boundary row must be deduplicated cleanly.');
             Assert.areEqual(1, dynRes.lateArrivalsRecoveredCount, 'Late-arriving earlier row must be recovered by reconciliation pass.');
+
+            // 4. MW-07 REV-0004 regression: Full-page timestamp tie OFFSET shift with concurrent late insertion!
+            //    Pattern: pageSize=200, 199x4 + 1x1200 at T + 1x1 at T2; late 1x1@T arrives after Page 1.
+            //    (a) Single mutation then stabilizes -> MUST replace (never append), purge phantom 1200 duplicate,
+            //        recover 1@T, and return exact 202 rows / 1,998 credits (NOT 203 rows / 3,198)!
+            String tieT = String.valueOf(Date.today()) + 'T14:00:00Z';
+            String tieT2 = String.valueOf(Date.today()) + 'T14:01:00Z';
+            List<Map<String, Object>> tieSeed = new List<Map<String, Object>>();
+            for (Integer idx = 0; idx < 199; idx++) {
+                tieSeed.add(buildRefRow(tieT, 'Tie_Bot|' + orgId, 4));
+            }
+            tieSeed.add(buildRefRow(tieT, 'Tie_Bot|' + orgId, 1200));
+            tieSeed.add(buildRefRow(tieT2, 'Tie_Bot|' + orgId, 1));
+            Map<String, Object> lateTieRow = buildRefRow(tieT, 'Tie_Bot|' + orgId, 1);
+
+            DynamicMutatingSqlGateway stabilizedTieGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, false);
+            DigitalWalletTelemetryService stabilizedSvc = new DigitalWalletTelemetryService(stabilizedTieGw);
+            DigitalWalletTelemetryService.TelemetryQueryOptions tieOpts =
+                new DigitalWalletTelemetryService.TelemetryQueryOptions();
+            tieOpts.startDate = Date.today().addDays(-1);
+            tieOpts.endDate = Date.today();
+            tieOpts.pageSize = 200;
+            tieOpts.maxPages = 5;
+            tieOpts.reconcileLateArrivals = false;
+
+            DigitalWalletTelemetryService.TelemetryResult stabilizedRes =
+                stabilizedSvc.queryCompleteUsageTelemetry(tieOpts, 4);
+            Assert.areEqual('OK', stabilizedRes.status, 'Stabilized tie-group mutation must converge cleanly to OK.');
+            Assert.isTrue(stabilizedRes.isComplete, 'Converged tie reconciliation must report isComplete=true.');
+            Assert.isTrue(stabilizedRes.tieConsistencyVerified, 'Converged tie reconciliation must verify tieConsistencyVerified=true.');
+            Assert.areEqual(202, stabilizedRes.rows.size(), 'Exact reconciled row count must be 202 (no phantom 1200 duplicate).');
+            Decimal totalTieCredits = 0;
+            Integer count1200 = 0;
+            for (DigitalWalletTelemetryService.TelemetryUsageRow r : stabilizedRes.rows) {
+                totalTieCredits += r.creditsConsumed;
+                if (r.creditsConsumed == 1200) {
+                    count1200 += 1;
+                }
+            }
+            Assert.areEqual(1, count1200, 'High-value 1,200 credit row must appear exactly once, never duplicated by OFFSET shift.');
+            Assert.areEqual(1998, totalTieCredits, 'Exact credit total must equal 199*4 + 1200 + 1 + 1 = 1,998 (never 3,197/3,198).');
+            Assert.isTrue(stabilizedRes.duplicatesFilteredCount >= 1, 'Phantom duplicated 1200 row must be counted as filtered.');
+            Assert.isTrue(stabilizedRes.lateArrivalsRecoveredCount >= 1, 'Late 1@T row must be counted as recovered.');
+
+            //    (b) Ongoing mutation across verification passes -> MUST fail closed to PARTIAL_TRUNCATED / isComplete=false!
+            DynamicMutatingSqlGateway unstableTieGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, true);
+            DigitalWalletTelemetryService unstableSvc = new DigitalWalletTelemetryService(unstableTieGw);
+            DigitalWalletTelemetryService.TelemetryResult unstableRes =
+                unstableSvc.queryCompleteUsageTelemetry(tieOpts, 4);
+            Assert.areEqual('PARTIAL_TRUNCATED', unstableRes.status, 'Persisting tie mutation must return PARTIAL_TRUNCATED.');
+            Assert.isFalse(unstableRes.isComplete, 'Persisting tie mutation must mark isComplete=false.');
+            Assert.isFalse(unstableRes.tieConsistencyVerified, 'Persisting tie mutation must mark tieConsistencyVerified=false.');
         }
     }
 
     private class DynamicMutatingSqlGateway implements ISqlQueryGateway {
         private final List<Map<String, Object>> backingRows = new List<Map<String, Object>>();
-        private final String orgId;
-        private final String dayStr;
+        private final Map<String, Object> delayedInjectRow;
+        private final Boolean mutateContinuously;
         private Integer callCount = 0;
+        private Integer continuousSeq = 0;
 
         DynamicMutatingSqlGateway(String orgId, String dayStr) {
-            this.orgId = orgId;
-            this.dayStr = dayStr;
             this.backingRows.add(buildRefRow(dayStr + 'T08:00:00Z', 'Bot_1|' + orgId, 100));
             this.backingRows.add(buildRefRow(dayStr + 'T09:00:00Z', 'Bot_2|' + orgId, 100));
             this.backingRows.add(buildRefRow(dayStr + 'T10:00:00Z', 'Bot_3|' + orgId, 100));
             this.backingRows.add(buildRefRow(dayStr + 'T11:00:00Z', 'Bot_4|' + orgId, 100));
             this.backingRows.add(buildRefRow(dayStr + 'T12:00:00Z', 'Bot_5|' + orgId, 100));
+            this.delayedInjectRow = buildRefRow(dayStr + 'T08:30:00Z', 'Bot_Late|' + orgId, 250);
+            this.mutateContinuously = false;
+        }
+
+        DynamicMutatingSqlGateway(
+            List<Map<String, Object>> initialRows,
+            Map<String, Object> lateRow,
+            Boolean keepMutating
+        ) {
+            this.backingRows.addAll(initialRows);
+            this.delayedInjectRow = lateRow;
+            this.mutateContinuously = (keepMutating == true);
         }
 
         public List<Map<String, Object>> executeDataCloudSql(String sqlQuery, Map<String, Object> bindParams) {
             DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(sqlQuery);
             this.callCount += 1;
-            // After Page 1 completes, inject an earlier late-arriving event at 08:30:00Z!
-            if (this.callCount == 2) {
-                this.backingRows.add(1, buildRefRow(this.dayStr + 'T08:30:00Z', 'Bot_Late|' + this.orgId, 250));
+            if (this.delayedInjectRow != null && this.callCount == 2) {
+                insertSorted(this.delayedInjectRow);
+            } else if (this.delayedInjectRow != null && this.mutateContinuously && this.callCount > 2) {
+                this.continuousSeq += 1;
+                Map<String, Object> extra = new Map<String, Object>(this.delayedInjectRow);
+                extra.put('unitsconsumed__c', 1 + this.continuousSeq);
+                insertSorted(extra);
             }
             String lowerBound = extractTimestampBound(sqlQuery, '>=');
             String upperBound = extractTimestampBound(sqlQuery, '<=');
@@ -284,6 +361,28 @@ private class DigitalWalletTelemetryServiceTest {
                 page.add(matched[i]);
             }
             return page;
+        }
+
+        private void insertSorted(Map<String, Object> row) {
+            String rowKey = buildSortKey(row);
+            for (Integer i = 0; i < this.backingRows.size(); i++) {
+                if (rowKey < buildSortKey(this.backingRows[i])) {
+                    this.backingRows.add(i, row);
+                    return;
+                }
+            }
+            this.backingRows.add(row);
+        }
+
+        private String buildSortKey(Map<String, Object> r) {
+            Decimal units = Decimal.valueOf(String.valueOf(r.get('unitsconsumed__c')));
+            String paddedUnits = String.valueOf(units.longValue()).leftPad(12, '0');
+            return String.valueOf(r.get('eventtime__c')) + '|'
+                + String.valueOf(r.get('orgid__c')) + '|'
+                + String.valueOf(r.get('environmenttype__c')) + '|'
+                + String.valueOf(r.get('resourceidorapiname__c')) + '|'
+                + String.valueOf(r.get('unittype__c')) + '|'
+                + paddedUnits;
         }
 
         public Map<String, Object> invokeComputeConsumption(Map<String, Object> inputs) {

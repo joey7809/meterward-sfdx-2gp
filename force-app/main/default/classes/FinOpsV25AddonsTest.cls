@@ -178,15 +178,17 @@ private class FinOpsV25AddonsTest {
 
         System.runAs(adminUser) {
             // 1. Continuation completes across 3 pages where final row crosses threshold (MW-10)
-            FinOpsTestDataFactory.MockSqlQueryGateway pagedSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
-            pagedSql.pagedMockRows = new List<List<Map<String, Object>>>{
-                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T08:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000) },
-                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T09:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000) },
-                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T10:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000) },
-                new List<Map<String, Object>>()
-            };
+            WatchdogTieSqlGateway pagedSql = new WatchdogTieSqlGateway(
+                new List<Map<String, Object>>{
+                    buildRefTelemetryRow(todayStr + 'T08:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000),
+                    buildRefTelemetryRow(todayStr + 'T09:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000),
+                    buildRefTelemetryRow(todayStr + 'T10:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000)
+                },
+                null,
+                false
+            );
             FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(pagedSql);
-            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = 1;
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = 2;
             FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = 1;
             FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = 4;
 
@@ -201,6 +203,7 @@ private class FinOpsV25AddonsTest {
                 new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T12:00:00Z', 'Late_Page_Bot|' + currentOrg, 99000) }
             };
             FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(partialSql);
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = 1;
             FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = 1;
 
             FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
@@ -303,6 +306,80 @@ private class FinOpsV25AddonsTest {
             Test.stopTest();
 
             Assert.areEqual(1, mockGw.deactivatedVersionIds.size(), 'Complete active-day window MUST still auto-trip armed policy.');
+        }
+    }
+
+    @IsTest
+    static void testWatchdogNeverFalseTripsOnMutatedFullPageTimestampTie() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('v25t', 'FinOps_Guard_Admin');
+        configureMockAlertDelivery('0ML000000000011AAA');
+        FinOpsTestDataFactory.MockBotActivationGateway mockGw = new FinOpsTestDataFactory.MockBotActivationGateway();
+        AgentKillSwitchQueueable.testGatewayOverride = mockGw;
+        Id armedVer = FinOpsTestDataFactory.fakeBotVersionId(88);
+        String currentOrg = UserInfo.getOrganizationId();
+        String todayUtc = Datetime.now().formatGmt('yyyy-MM-dd');
+        String tieT = todayUtc + 'T15:00:00Z';
+        String tieT2 = todayUtc + 'T15:01:00Z';
+
+        // Policy cap = 10,000; true total = 199*40 + 1,200 + 1 + 1 = 9,162 (< 10,000 cap!).
+        // Unfixed OFFSET shift duplicating 1,200 would yield 10,361 (>= 10,000) and falsely kill the bot!
+        FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>{
+            'tie_safe_bot' => buildPolicy('Tie_Safe_Pol', 'Tie_Safe_Bot', 'HARD_STOP_AND_KILL|10000|false')
+        };
+        FinOpsGuardrailControlHelper.testActiveBotVersionsOverride = new Map<String, Id>{
+            'tie_safe_bot' => armedVer
+        };
+
+        List<Map<String, Object>> seedRows = new List<Map<String, Object>>();
+        for (Integer i = 0; i < 199; i++) {
+            seedRows.add(buildRefTelemetryRow(tieT, 'Tie_Safe_Bot|' + currentOrg, 40));
+        }
+        seedRows.add(buildRefTelemetryRow(tieT, 'Tie_Safe_Bot|' + currentOrg, 1200));
+        seedRows.add(buildRefTelemetryRow(tieT2, 'Tie_Safe_Bot|' + currentOrg, 1));
+        Map<String, Object> lateRow = buildRefTelemetryRow(tieT, 'Tie_Safe_Bot|' + currentOrg, 1);
+
+        System.runAs(adminUser) {
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = 200;
+            FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = 5;
+            FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = 4;
+
+            Test.startTest();
+            // (a) Single concurrent insertion at T then stabilizes -> Watchdog reconciles to 9,162 < 10,000 -> 0 auto-trips!
+            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(
+                new WatchdogTieSqlGateway(seedRows, lateRow, false)
+            );
+            Integer evalStable = FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+            Test.getEventBus().deliver();
+            Assert.areEqual(0, evalStable, 'Reconciled 9,162 credits (< 10,000 cap, < 3x baseline 15,000) must produce 0 anomalies.');
+            Assert.areEqual(0, mockGw.deactivatedVersionIds.size(), 'Reconciled full-page tie must NEVER falsely kill HARD_STOP_AND_KILL bot.');
+            Assert.isNull(
+                FinOpsBudgetCounterHelper.inspectDurableCounter('Tie_Safe_Bot', 'PRODUCTION'),
+                'Reconciled below-cap bot must not create or trip durable guardrail counter.'
+            );
+
+            // (b) Continuous mutation across tie verification passes -> PARTIAL_TRUNCATED -> 0 kills & 0 watermark advance!
+            delete [SELECT Id FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'WATCHDOG_WATERMARK' WITH USER_MODE];
+            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(
+                new WatchdogTieSqlGateway(seedRows, lateRow, true)
+            );
+            FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+            Test.getEventBus().deliver();
+            Test.stopTest();
+
+            Assert.areEqual(0, mockGw.deactivatedVersionIds.size(), 'Unstable full-page tie must NEVER request bot deactivation.');
+            Assert.isNull(
+                FinOpsBudgetCounterHelper.inspectDurableCounter('Tie_Safe_Bot', 'PRODUCTION'),
+                'Unstable full-page tie must NEVER mutate durable counter.'
+            );
+            Assert.areEqual(
+                0,
+                [SELECT COUNT() FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'WATCHDOG_WATERMARK' WITH USER_MODE],
+                'Unstable full-page tie must NEVER advance Watchdog watermark.'
+            );
+
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = null;
+            FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = null;
+            FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = null;
         }
     }
 
@@ -412,5 +489,96 @@ private class FinOpsV25AddonsTest {
         spec.autoKill = ('HARD_STOP_AND_KILL'.equals(mode) && !allowlisted);
         spec.allowlisted = allowlisted;
         return FinOpsTestDataFactory.buildPolicy(spec);
+    }
+
+    private class WatchdogTieSqlGateway implements ISqlQueryGateway {
+        private final List<Map<String, Object>> backingRows = new List<Map<String, Object>>();
+        private final Map<String, Object> delayedInjectRow;
+        private final Boolean keepMutating;
+        private Integer callCount = 0;
+        private Integer seq = 0;
+
+        WatchdogTieSqlGateway(
+            List<Map<String, Object>> initialRows,
+            Map<String, Object> lateRow,
+            Boolean continuousMutation
+        ) {
+            this.backingRows.addAll(initialRows);
+            this.delayedInjectRow = lateRow;
+            this.keepMutating = (continuousMutation == true);
+        }
+
+        public List<Map<String, Object>> executeDataCloudSql(String sqlQuery, Map<String, Object> bindParams) {
+            DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(sqlQuery);
+            this.callCount += 1;
+            if (this.delayedInjectRow != null && this.callCount == 2) {
+                insertSorted(this.delayedInjectRow);
+            } else if (this.delayedInjectRow != null && this.keepMutating && this.callCount > 2) {
+                this.seq += 1;
+                Map<String, Object> extra = new Map<String, Object>(this.delayedInjectRow);
+                extra.put('unitsconsumed__c', 1 + this.seq);
+                insertSorted(extra);
+            }
+            String lowerBound = extractBound(sqlQuery, '>=');
+            String upperBound = extractBound(sqlQuery, '<=');
+            Integer lim = extractInt(sqlQuery, 'LIMIT ', 2000);
+            Integer off = extractInt(sqlQuery, 'OFFSET ', 0);
+
+            List<Map<String, Object>> matched = new List<Map<String, Object>>();
+            for (Map<String, Object> r : this.backingRows) {
+                String ts = String.valueOf(r.get('eventtime__c'));
+                if ((lowerBound == null || ts >= lowerBound) && (upperBound == null || ts <= upperBound)) {
+                    matched.add(r);
+                }
+            }
+            List<Map<String, Object>> page = new List<Map<String, Object>>();
+            for (Integer i = off; i < matched.size() && page.size() < lim; i++) {
+                page.add(matched[i]);
+            }
+            return page;
+        }
+
+        public Map<String, Object> invokeComputeConsumption(Map<String, Object> inputs) {
+            return new Map<String, Object>();
+        }
+
+        public Boolean isTelemetryDloAccessible() {
+            return true;
+        }
+
+        private void insertSorted(Map<String, Object> row) {
+            String key = sortKey(row);
+            for (Integer i = 0; i < this.backingRows.size(); i++) {
+                if (key < sortKey(this.backingRows[i])) {
+                    this.backingRows.add(i, row);
+                    return;
+                }
+            }
+            this.backingRows.add(row);
+        }
+
+        private String sortKey(Map<String, Object> r) {
+            Decimal u = Decimal.valueOf(String.valueOf(r.get('unitsconsumed__c')));
+            return String.valueOf(r.get('eventtime__c')) + '|'
+                + String.valueOf(r.get('orgid__c')) + '|'
+                + String.valueOf(r.get('environmenttype__c')) + '|'
+                + String.valueOf(r.get('resourceidorapiname__c')) + '|'
+                + String.valueOf(r.get('unittype__c')) + '|'
+                + String.valueOf(u.longValue()).leftPad(12, '0');
+        }
+
+        private String extractBound(String sql, String op) {
+            Matcher m = Pattern.compile('eventtime__c\\s*' + op + '\\s*\'([^\']+)\'').matcher(sql);
+            String lastVal = null;
+            while (m.find()) {
+                lastVal = m.group(1);
+            }
+            return lastVal;
+        }
+
+        private Integer extractInt(String sql, String prefix, Integer fallback) {
+            Matcher m = Pattern.compile(prefix + '(\\d+)').matcher(sql);
+            return m.find() ? Integer.valueOf(m.group(1)) : fallback;
+        }
     }
 }

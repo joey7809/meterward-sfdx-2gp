@@ -89,33 +89,38 @@ function parseStrictIsoDate(raw) {
 
 function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
   const upper = String(commitmentBasis || '').trim().toUpperCase();
+  const isMissingFactor =
+    rawFactor === undefined || rawFactor === null || (typeof rawFactor === 'string' && rawFactor.trim() === '');
   if (!upper) return 1.0;
   if (!VALID_COMMITMENT_BASIS.has(upper)) {
     missingFields.push(
       `commitmentBasis (unsupported value "${upper}"; expected MARGINAL_OVERAGE, PREPAID_UNUSED, AELA_FLAT, or HYBRID)`
     );
-    return 1.0;
+    return null;
   }
   if (upper === 'MARGINAL_OVERAGE') {
-    if (rawFactor !== undefined && Number(rawFactor) !== 1) {
+    if (!isMissingFactor && Number(rawFactor) !== 1) {
       missingFields.push('marginalCashFactor (must be 1 when commitmentBasis is MARGINAL_OVERAGE)');
+      return null;
     }
     return 1.0;
   }
   if (upper === 'PREPAID_UNUSED' || upper === 'PREPAID_POOL' || upper === 'AELA_FLAT' || upper === 'INCLUDED_ENTITLEMENT') {
-    if (rawFactor !== undefined && Number(rawFactor) !== 0) {
+    if (!isMissingFactor && Number(rawFactor) !== 0) {
       missingFields.push(`marginalCashFactor (must be 0 when commitmentBasis is ${upper})`);
+      return null;
     }
     return 0.0;
   }
-  // HYBRID / PARTIAL_OVERAGE
-  if (rawFactor === undefined) {
-    return 0.5;
+  // HYBRID / PARTIAL_OVERAGE (MW-17): NEVER invent 0.5! Require explicit numeric factor in [0, 1] or mark null/uncertain.
+  if (isMissingFactor) {
+    missingFields.push('marginalCashFactor (required explicit numeric factor in [0, 1] for HYBRID commitmentBasis)');
+    return null;
   }
   const f = Number(rawFactor);
   if (!Number.isFinite(f) || f < 0 || f > 1) {
-    missingFields.push('marginalCashFactor (must be between 0 and 1 for HYBRID commitmentBasis)');
-    return 0.5;
+    missingFields.push('marginalCashFactor (out of range; must be numeric between 0 and 1 for HYBRID commitmentBasis)');
+    return null;
   }
   return f;
 }
@@ -558,6 +563,28 @@ function hasOnlyValidXmlEntities(segment) {
   return true;
 }
 
+// Strict W3C XML 1.0 Section 2.8 [23] XMLDecl grammar (rejects unquoted version=1.0, wrong casing, wrong order, unknown pseudo-attrs)
+const XML_DECL_STRICT_RE =
+  /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>$/;
+const PI_TARGET_STRICT_RE = /^[A-Za-z_][A-Za-z0-9:._-]*$/;
+
+function validateXmlProcessingInstruction(piRaw, atStartOfDocument) {
+  const inner = piRaw.slice(2, -2);
+  if (!inner) return false;
+  let targetEnd = 0;
+  while (targetEnd < inner.length && !/[ \t\r\n]/.test(inner[targetEnd])) {
+    targetEnd += 1;
+  }
+  const target = inner.slice(0, targetEnd);
+  if (!PI_TARGET_STRICT_RE.test(target)) return false;
+  if (target.toLowerCase() === 'xml') {
+    // XMLDecl MUST appear at byte 0 with exact lowercase 'xml' and valid VersionInfo/EncodingDecl/SDDecl
+    if (!atStartOfDocument || target !== 'xml') return false;
+    return XML_DECL_STRICT_RE.test(piRaw);
+  }
+  return true;
+}
+
 function validateXmlStructure(content) {
   const src = String(content || '').replace(/^\uFEFF/, '');
   if (!hasOnlyValidXml10RawChars(src)) return false;
@@ -611,10 +638,12 @@ function validateXmlStructure(content) {
       pos = end + 3;
       continue;
     }
-    // Processing Instruction <? ... ?>
+    // Processing Instruction or XML Declaration <? ... ?>
     if (src.startsWith('<?', pos)) {
       const end = src.indexOf('?>', pos + 2);
       if (end === -1) return false;
+      const piRaw = src.slice(pos, end + 2);
+      if (!validateXmlProcessingInstruction(piRaw, pos === 0)) return false;
       pos = end + 2;
       continue;
     }
@@ -1897,12 +1926,13 @@ function analyzeInventory(inv, rateCard) {
   const isLocalOnly = inv.scanMode === 'LOCAL_REPO' && !inv.orgTelemetryAvailable;
   const hasCustomerWorkloads = (inv.customerWorkloadFiles || 0) > 0;
 
-  const marginalFactor = Number.isFinite(Number(rateCard.marginalCashFactor))
-    ? Number(rateCard.marginalCashFactor)
-    : 1.0;
-  const d360UnitRate = Number.isFinite(Number(rateCard.data360UsdPerCredit))
-    ? Number(rateCard.data360UsdPerCredit)
-    : rateCard.usdPerCredit;
+  const hasValidMarginalFactor =
+    typeof rateCard.marginalCashFactor === 'number' && Number.isFinite(rateCard.marginalCashFactor);
+  const marginalFactor = hasValidMarginalFactor ? rateCard.marginalCashFactor : null;
+  const d360UnitRate =
+    typeof rateCard.data360UsdPerCredit === 'number' && Number.isFinite(rateCard.data360UsdPerCredit)
+      ? rateCard.data360UsdPerCredit
+      : rateCard.usdPerCredit;
 
   // 1. Per-Resource Active Agents Coverage (MW-15) — max 25 pts
   const unwrappedCount = inv.unwrappedBots.length;
@@ -1916,8 +1946,8 @@ function analyzeInventory(inv, rateCard) {
     botPts = Math.min(25, (unwrappedCount > 0 ? 11 + unwrappedCount * 4 : 8) + partialCount * 4);
     const estMonthlyCredits = Math.round((unwrappedCount * 2_400 + partialCount * 1_200) * rateCard.standardActionCredits);
     const estConsumptionUsd = estMonthlyCredits * rateCard.usdPerCredit;
-    const estMarginalCashUsd = estConsumptionUsd * marginalFactor;
-    const p95RunawayUsd = estMarginalCashUsd * 3.8;
+    const estMarginalCashUsd = marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
+    const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.8 : null;
     findings.push({
       id: 'FIN-001',
       severity: unwrappedCount > 0 ? 'P0 CRITICAL' : 'P1 HIGH',
@@ -2025,8 +2055,8 @@ function analyzeInventory(inv, rateCard) {
     trapPts = Math.min(25, 10 + trapItems.length * 3);
     const estMonthlyCredits = trapItems.length * 7_250 * rateCard.standardActionCredits; // 145,000 cr at 20 cr/action
     const estConsumptionUsd = estMonthlyCredits * rateCard.usdPerCredit;
-    const estMarginalCashUsd = estConsumptionUsd * marginalFactor;
-    const p95RunawayUsd = estMarginalCashUsd * 4.5;
+    const estMarginalCashUsd = marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
+    const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 4.5 : null;
     findings.push({
       id: 'FIN-002',
       severity: 'P0 CRITICAL',
@@ -2196,8 +2226,8 @@ function analyzeInventory(inv, rateCard) {
     const estMonthlyCredits =
       inv.aggressiveDataStreams.length * 180_000 + inv.aggressiveCalculatedInsights.length * 240_000;
     const estConsumptionUsd = estMonthlyCredits * d360UnitRate;
-    const estMarginalCashUsd = estConsumptionUsd * marginalFactor;
-    const p95RunawayUsd = estMarginalCashUsd * 3.5;
+    const estMarginalCashUsd = marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
+    const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.5 : null;
     findings.push({
       id: 'FIN-004',
       severity: 'P1 HIGH',
@@ -2411,15 +2441,17 @@ function analyzeInventory(inv, rateCard) {
     (sum, f) => sum + (Number(f.monthlyConsumptionValueUsd ?? f.monthlyUsd) || 0),
     0
   );
-  const totalMonthlyMarginalCashUsd = findings.reduce(
-    (sum, f) => sum + (Number(f.monthlyMarginalCashUsd ?? f.monthlyUsd) || 0),
-    0
-  );
+  const totalMonthlyMarginalCashUsd =
+    marginalFactor === null
+      ? null
+      : findings.reduce((sum, f) => sum + (Number(f.monthlyMarginalCashUsd ?? f.monthlyUsd) || 0), 0);
   const totalMonthlyUsd = totalMonthlyMarginalCashUsd;
   const totalAnnualConsumptionValueUsd = totalMonthlyConsumptionValueUsd * 12;
-  const totalAnnualMarginalCashUsd = totalMonthlyMarginalCashUsd * 12;
+  const totalAnnualMarginalCashUsd =
+    totalMonthlyMarginalCashUsd !== null ? totalMonthlyMarginalCashUsd * 12 : null;
   const totalAnnualUsd = totalAnnualMarginalCashUsd;
-  const totalP95Usd = findings.reduce((sum, f) => sum + (Number(f.p95Usd) || 0), 0);
+  const totalP95Usd =
+    marginalFactor === null ? null : findings.reduce((sum, f) => sum + (Number(f.p95Usd) || 0), 0);
 
   const severityOrder = { 'P0 CRITICAL': 0, 'P1 HIGH': 1, 'P2 MEDIUM': 2, INFO: 3, NOT_EVALUATED: 4, PASS: 5 };
   findings.sort((a, b) => (severityOrder[a.severity] ?? 9) - (severityOrder[b.severity] ?? 9));
@@ -2542,14 +2574,18 @@ function renderExposureBarsSvg(findings, isNoData) {
   const rows = active
     .map((f, idx) => {
       const val = metricVal(f);
-      const cashVal = Number(f.monthlyMarginalCashUsd ?? f.monthlyUsd ?? 0);
+      const rawCashVal = f.monthlyMarginalCashUsd !== undefined ? f.monthlyMarginalCashUsd : f.monthlyUsd;
       const y = 12 + idx * rowH;
       const w = Math.max(8, Math.round((val / maxUsd) * barMaxW));
       const fill =
         f.severity === 'P0 CRITICAL' ? '#dc2626' : f.severity === 'P1 HIGH' ? '#ea580c' : '#d97706';
       const label = f.category.length > 30 ? f.category.slice(0, 29) + '...' : f.category;
       const displayLabel =
-        cashVal !== val ? `${formatUsd(cashVal)} cash / ${formatUsd(val)} val` : `${formatUsd(val)}/mo`;
+        rawCashVal === null
+          ? `N/A cash / ${formatUsd(val)} val`
+          : Number(rawCashVal) !== val
+            ? `${formatUsd(rawCashVal)} cash / ${formatUsd(val)} val`
+            : `${formatUsd(val)}/mo`;
       return `
       <g>
         <text x="0" y="${y + 18}" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600" fill="#1e293b">${escapeHtml(label)}</text>
@@ -2598,14 +2634,18 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
         .map((item) => `<li><code>${escapeHtml(item)}</code></li>`)
         .join('');
       const extraCount = f.components.length > 6 ? `<li class="muted">+ ${f.components.length - 6} additional component(s)</li>` : '';
-      const consVal = f.monthlyConsumptionValueUsd ?? f.monthlyUsd;
-      const cashVal = f.monthlyMarginalCashUsd ?? f.monthlyUsd;
+      const consVal = f.monthlyConsumptionValueUsd !== undefined ? f.monthlyConsumptionValueUsd : f.monthlyUsd;
+      const cashVal = f.monthlyMarginalCashUsd !== undefined ? f.monthlyMarginalCashUsd : f.monthlyUsd;
       const usdCell =
-        cashVal === null || cashVal === undefined
+        consVal === null || consVal === undefined
           ? `<div class="usd-val muted">N/A</div>
              <div class="credits-val muted">${escapeHtml(f.status || 'NOT_EVALUATED')}</div>
              <div class="p95-val muted">Not modeled</div>`
-          : `<div class="usd-val">${escapeHtml(formatUsd(cashVal))}<span class="per-mo">/mo cash</span></div>
+          : cashVal === null || cashVal === undefined
+            ? `<div class="usd-val muted">N/A <span class="per-mo">cash (factor missing)</span></div>
+               <div class="credits-val">Consumption Value: ${escapeHtml(formatUsd(consVal))}/mo (${escapeHtml(formatNumber(f.monthlyCredits))} Flex Cr/mo)</div>
+               <div class="p95-val muted">Supply contractual marginalCashFactor in [0, 1]</div>`
+            : `<div class="usd-val">${escapeHtml(formatUsd(cashVal))}<span class="per-mo">/mo cash</span></div>
              <div class="credits-val">Consumption Value: ${escapeHtml(formatUsd(consVal))}/mo (${escapeHtml(formatNumber(f.monthlyCredits))} Flex Cr/mo)</div>
              ${
                f.p95Usd && f.p95Usd > 0
@@ -2670,13 +2710,25 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
 
   const kpiScoreValue = isNoData ? 'N/A' : `${analysis.riskScore} / 100`;
   const kpiScoreClass = isNoData ? '' : analysis.riskScore >= 75 ? 'danger' : analysis.riskScore >= 50 ? 'warn' : analysis.riskScore === 0 ? 'healthy' : '';
-  const monthlyConsumptionVal = analysis.totalMonthlyConsumptionValueUsd ?? analysis.totalMonthlyUsd;
-  const monthlyMarginalCash = analysis.totalMonthlyMarginalCashUsd ?? analysis.totalMonthlyUsd;
-  const kpiMonthlyValue = isNoData ? 'N/A' : formatUsd(monthlyMarginalCash);
+  const monthlyConsumptionVal =
+    analysis.totalMonthlyConsumptionValueUsd !== undefined
+      ? analysis.totalMonthlyConsumptionValueUsd
+      : analysis.totalMonthlyUsd;
+  const monthlyMarginalCash =
+    analysis.totalMonthlyMarginalCashUsd !== undefined
+      ? analysis.totalMonthlyMarginalCashUsd
+      : analysis.totalMonthlyUsd;
+  const kpiMonthlyValue = isNoData
+    ? 'N/A'
+    : monthlyMarginalCash === null
+      ? 'N/A (Uncertain)'
+      : formatUsd(monthlyMarginalCash);
   const kpiMonthlySub = isNoData
     ? 'No data — 0 parseable metadata files'
-    : `Marginal Cash (${rateCard.commitmentBasis || 'ILLUSTRATIVE'}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`;
-  const kpiP95Value = isNoData ? 'N/A' : formatUsd(analysis.totalP95Usd);
+    : monthlyMarginalCash === null
+      ? `Marginal Cash requires contractual factor (${rateCard.commitmentBasis}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`
+      : `Marginal Cash (${rateCard.commitmentBasis || 'ILLUSTRATIVE'}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`;
+  const kpiP95Value = isNoData || analysis.totalP95Usd === null ? 'N/A' : formatUsd(analysis.totalP95Usd);
   const kpiP95Sub = isNoData
     ? 'Not evaluated (insufficient evidence)'
     : 'Illustrative 30-day uncapped stress scenario (not audited spend)';
@@ -2968,7 +3020,7 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
         <div class="rate-box">
           <strong>Rate Card Calibration (${escapeHtml(rateCard.rateCardStatus)} — Effective ${escapeHtml(rateCard.effectiveDate || 'N/A')}${rateCard.expiresAt ? `, Expires ${escapeHtml(rateCard.expiresAt)}` : ''}):</strong>
           USD ${escapeHtml(formatNumber(rateCard.packPriceUsd))} per ${escapeHtml(formatNumber(rateCard.packSizeCredits))} Flex Credits (<strong>USD ${escapeHtml(Number(rateCard.usdPerCredit).toFixed(4))} / credit</strong>) &bull;
-          Commitment Basis: <strong>${escapeHtml(rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE')}</strong> (Marginal Cash Factor: <strong>${escapeHtml(String(rateCard.marginalCashFactor ?? 1))}</strong>) &bull;
+          Commitment Basis: <strong>${escapeHtml(rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE')}</strong> (Marginal Cash Factor: <strong>${escapeHtml(rateCard.marginalCashFactor === null ? 'UNSPECIFIED / INVALID' : String(rateCard.marginalCashFactor))}</strong>) &bull;
           Data 360 Tier: <strong>${escapeHtml(rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE')}</strong> (USD ${escapeHtml(Number(rateCard.data360UsdPerCredit ?? rateCard.usdPerCredit).toFixed(4))}/cr) &bull;
           Standard Agentforce Action = <strong>${escapeHtml(String(rateCard.standardActionCredits))} credits</strong> (prod) / <strong>${escapeHtml(String(rateCard.sandboxActionCredits))} credits</strong> (sandbox) &bull;
           Applicable Voice Action = <strong>${escapeHtml(String(rateCard.voiceActionCredits))} credits</strong> (or per-minute depending on plan) &bull;
@@ -3146,14 +3198,31 @@ async function main() {
       evidenceBasis: analysis.evidenceBasis,
       rateCardStatus: analysis.rateCardStatus,
       commitmentBasis: analysis.commitmentBasis ?? rateCard.commitmentBasis ?? 'UNSPECIFIED_ILLUSTRATIVE',
-      marginalCashFactor: analysis.marginalCashFactor ?? rateCard.marginalCashFactor ?? 1.0,
+      marginalCashFactor:
+        analysis.marginalCashFactor !== undefined
+          ? analysis.marginalCashFactor
+          : rateCard.marginalCashFactor !== undefined
+            ? rateCard.marginalCashFactor
+            : 1.0,
       riskScore: analysis.riskScore,
       estimatedMonthlyCredits: analysis.estimatedMonthlyCredits,
-      estimatedMonthlyConsumptionValueUsd: analysis.estimatedMonthlyConsumptionValueUsd ?? analysis.estimatedMonthlyLeakUsd,
-      estimatedMonthlyMarginalCashUsd: analysis.estimatedMonthlyMarginalCashUsd ?? analysis.estimatedMonthlyLeakUsd,
+      estimatedMonthlyConsumptionValueUsd:
+        analysis.estimatedMonthlyConsumptionValueUsd !== undefined
+          ? analysis.estimatedMonthlyConsumptionValueUsd
+          : analysis.estimatedMonthlyLeakUsd,
+      estimatedMonthlyMarginalCashUsd:
+        analysis.estimatedMonthlyMarginalCashUsd !== undefined
+          ? analysis.estimatedMonthlyMarginalCashUsd
+          : analysis.estimatedMonthlyLeakUsd,
       estimatedMonthlyLeakUsd: analysis.estimatedMonthlyLeakUsd,
-      estimatedAnnualizedConsumptionValueUsd: analysis.estimatedAnnualizedConsumptionValueUsd ?? analysis.estimatedAnnualizedWasteUsd,
-      estimatedAnnualizedMarginalCashUsd: analysis.estimatedAnnualizedMarginalCashUsd ?? analysis.estimatedAnnualizedWasteUsd,
+      estimatedAnnualizedConsumptionValueUsd:
+        analysis.estimatedAnnualizedConsumptionValueUsd !== undefined
+          ? analysis.estimatedAnnualizedConsumptionValueUsd
+          : analysis.estimatedAnnualizedWasteUsd,
+      estimatedAnnualizedMarginalCashUsd:
+        analysis.estimatedAnnualizedMarginalCashUsd !== undefined
+          ? analysis.estimatedAnnualizedMarginalCashUsd
+          : analysis.estimatedAnnualizedWasteUsd,
       estimatedAnnualizedWasteUsd: analysis.estimatedAnnualizedWasteUsd,
       runawayIncidentP95Usd: analysis.runawayIncidentP95Usd,
       benchmarkPercentile: analysis.benchmarkPercentile,
@@ -3185,15 +3254,25 @@ async function main() {
       console.log(`${c.yellow}${c.bold}NOTICE: SYNTHETIC_DEMO_ILLUSTRATIVE — Not Live Customer Org Data${c.reset}`);
     }
     console.log(`FinOps Risk Score:       ${scoreTone}${c.bold}${analysis.riskScore} / 100 (${analysis.riskTier})${c.reset}`);
-    const consoleConsumptionUsd = analysis.totalMonthlyConsumptionValueUsd ?? analysis.totalMonthlyUsd;
-    const consoleMarginalUsd = analysis.totalMonthlyMarginalCashUsd ?? analysis.totalMonthlyUsd;
+    const consoleConsumptionUsd =
+      analysis.totalMonthlyConsumptionValueUsd !== undefined
+        ? analysis.totalMonthlyConsumptionValueUsd
+        : analysis.totalMonthlyUsd;
+    const consoleMarginalUsd =
+      analysis.totalMonthlyMarginalCashUsd !== undefined
+        ? analysis.totalMonthlyMarginalCashUsd
+        : analysis.totalMonthlyUsd;
+    const factorLabel =
+      rateCard.marginalCashFactor === null ? 'UNSPECIFIED/INVALID (null)' : String(rateCard.marginalCashFactor ?? 1);
     console.log(
       `Consumption Valuation:   ${formatUsd(consoleConsumptionUsd)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Credits/mo — ${analysis.estimateDisclaimer})`
     );
     console.log(
-      `Marginal Cash Impact:    ${consoleMarginalUsd > 0 ? c.red : c.green}${c.bold}${formatUsd(consoleMarginalUsd)}/mo${c.reset} (commitmentBasis: ${rateCard.commitmentBasis || 'ILLUSTRATIVE'}, factor: ${rateCard.marginalCashFactor ?? 1})`
+      `Marginal Cash Impact:    ${consoleMarginalUsd === null ? c.yellow : consoleMarginalUsd > 0 ? c.red : c.green}${c.bold}${consoleMarginalUsd === null ? 'N/A (null — supply contractual factor)' : formatUsd(consoleMarginalUsd) + '/mo'}${c.reset} (commitmentBasis: ${rateCard.commitmentBasis || 'ILLUSTRATIVE'}, factor: ${factorLabel})`
     );
-    console.log(`Annualized Marginal USD: ${formatUsd(analysis.totalAnnualUsd)}/yr`);
+    console.log(
+      `Annualized Marginal USD: ${analysis.totalAnnualUsd === null ? 'N/A (null)' : formatUsd(analysis.totalAnnualUsd) + '/yr'}`
+    );
     console.log(`Stress Incident P95:     ${c.yellow}${formatUsd(analysis.totalP95Usd)}${c.reset}`);
     console.log(
       `Findings:                ${analysis.counts.critical} P0 Critical | ${analysis.counts.high} P1 High | ${analysis.counts.medium} P2 Medium | ${analysis.counts.info} Info | ${analysis.counts.pass} Passed\n`

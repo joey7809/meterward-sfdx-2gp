@@ -105,12 +105,22 @@ public with sharing class FinOpsBudgetCounterHelper {
     }
 
     /**
-     * @description Canonical operationId normalization (trimmed, max 120 chars) shared across MW-05.
+     * @description Canonical operationId normalization preserving full trimmed identity (MW-05).
      * @param rawOperationId Caller-supplied operationId.
-     * @return Normalized operationId, or null when blank.
+     * @return Full trimmed operationId, or null when blank.
      */
     public static String normalizeOperationId(String rawOperationId) {
         return FinOpsBudgetCounterStore.normalizeOperationId(rawOperationId);
+    }
+
+    /**
+     * @description Converts an arbitrary-length operationId into a collision-free <=120-char token
+     *              for Last_Operation_Id__c storage and fallback comparison (MW-05).
+     * @param rawOperationId Caller-supplied operationId.
+     * @return Bounded collision-free storage token, or null when blank.
+     */
+    public static String toStoredOperationToken(String rawOperationId) {
+        return FinOpsBudgetCounterStore.toStoredOperationToken(rawOperationId);
     }
 
     /**
@@ -231,7 +241,10 @@ public with sharing class FinOpsBudgetCounterHelper {
         rec.Is_Tripped__c = (input.state.isTripped == true);
         rec.Tripped_Reason__c = truncateOrNull(input.state.trippedReason, 255);
         rec.Tripped_At__c = input.state.trippedAt;
-        rec.Last_Operation_Id__c = truncateOrNull(input.state.lastOperationId, 120);
+        String storedOp = input.state.lastOperationId;
+        rec.Last_Operation_Id__c = (String.isNotBlank(storedOp) && storedOp.length() > 120)
+            ? toStoredOperationToken(storedOp)
+            : truncateOrNull(storedOp, 120);
         return rec;
     }
 
@@ -257,7 +270,7 @@ public with sharing class FinOpsBudgetCounterHelper {
         state.isTripped = (input.isTripped == true);
         state.trippedReason = input.trippedReason;
         state.trippedAt = input.trippedAt;
-        state.lastOperationId = input.lastOperationId;
+        state.lastOperationId = toStoredOperationToken(input.lastOperationId);
 
         RecordApplyInput applyIn = new RecordApplyInput();
         applyIn.target = locked.get(botName.toLowerCase());

@@ -15,6 +15,7 @@ public with sharing class DigitalWalletTelemetryHelper {
         public Integer intraTsOffset = 0;
         public String prevBoundaryTs;
         public String firstPageLastTs;
+        public Set<String> ambiguousTieTimestamps = new Set<String>();
         public Map<String, Integer> prevBoundaryEmittedByFp = new Map<String, Integer>();
         public Map<String, Integer> totalEmittedByFp = new Map<String, Integer>();
     }
@@ -128,11 +129,147 @@ public with sharing class DigitalWalletTelemetryHelper {
             state.intraTsOffset = totalAtLastTs;
             state.prevBoundaryTs = null;
             state.prevBoundaryEmittedByFp.clear();
+            state.ambiguousTieTimestamps.add(lastTs);
         } else {
             state.currentCursorTs = lastTs;
             state.intraTsOffset = 0;
             state.prevBoundaryTs = lastTs;
             state.prevBoundaryEmittedByFp = countsAtLastTs;
+        }
+    }
+
+    /**
+     * @description Builds a fingerprint multiset (exact count per composite row key) for a list of rows (MW-07).
+     * @param rows Normalized TelemetryUsageRow items.
+     * @return Map of row fingerprint to multiplicity count.
+     */
+    public static Map<String, Integer> buildRowMultiset(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rows
+    ) {
+        Map<String, Integer> counts = new Map<String, Integer>();
+        if (rows == null) {
+            return counts;
+        }
+        for (DigitalWalletTelemetryService.TelemetryUsageRow row : rows) {
+            String fp = buildRowFingerprint(row);
+            Integer prior = counts.get(fp);
+            counts.put(fp, (prior == null ? 0 : prior) + 1);
+        }
+        return counts;
+    }
+
+    /**
+     * @description Builds a fingerprint multiset restricted to rows matching targetTs (MW-07).
+     * @param rows     Full TelemetryUsageRow list.
+     * @param targetTs Exact ISO-8601 eventTime string to match.
+     * @return Map of row fingerprint to multiplicity count for targetTs.
+     */
+    public static Map<String, Integer> buildTimestampMultiset(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rows,
+        String targetTs
+    ) {
+        Map<String, Integer> counts = new Map<String, Integer>();
+        if (rows == null || String.isBlank(targetTs)) {
+            return counts;
+        }
+        for (DigitalWalletTelemetryService.TelemetryUsageRow row : rows) {
+            if (targetTs.equals(row.eventTime)) {
+                String fp = buildRowFingerprint(row);
+                Integer prior = counts.get(fp);
+                counts.put(fp, (prior == null ? 0 : prior) + 1);
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * @description Compares two row fingerprint multisets for exact key and multiplicity equality (MW-07).
+     * @param left  First multiset map.
+     * @param right Second multiset map.
+     * @return True when both maps contain identical keys and counts.
+     */
+    public static Boolean multisetsEqual(Map<String, Integer> left, Map<String, Integer> right) {
+        Map<String, Integer> a = (left == null) ? new Map<String, Integer>() : left;
+        Map<String, Integer> b = (right == null) ? new Map<String, Integer>() : right;
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (String key : a.keySet()) {
+            if (a.get(key) != b.get(key)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @description Replaces all primary-pass rows matching targetTs with verified replacementRows,
+     *              purging phantom OFFSET-shift duplicates and updating totalEmittedByFp cleanly (MW-07).
+     * @param targetTs        Exact ISO-8601 tie timestamp to replace.
+     * @param replacementRows Verified rows for targetTs from the reconciliation pass.
+     * @param state           Active PaginationState whose totalEmittedByFp will be synchronized.
+     * @param result          Target TelemetryResult to update in place.
+     */
+    public static void replaceTimestampRows(
+        String targetTs,
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> replacementRows,
+        PaginationState state,
+        DigitalWalletTelemetryService.TelemetryResult result
+    ) {
+        if (String.isBlank(targetTs) || result == null) {
+            return;
+        }
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> safeReplacement =
+            (replacementRows == null) ? new List<DigitalWalletTelemetryService.TelemetryUsageRow>() : replacementRows;
+        Map<String, Integer> oldCounts = buildTimestampMultiset(result.rows, targetTs);
+        Map<String, Integer> newCounts = buildRowMultiset(safeReplacement);
+
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rebuilt =
+            new List<DigitalWalletTelemetryService.TelemetryUsageRow>();
+        Boolean inserted = false;
+        for (DigitalWalletTelemetryService.TelemetryUsageRow row : result.rows) {
+            if (targetTs.equals(row.eventTime)) {
+                if (!inserted) {
+                    rebuilt.addAll(safeReplacement);
+                    inserted = true;
+                }
+            } else {
+                rebuilt.add(row);
+            }
+        }
+        if (!inserted) {
+            rebuilt.addAll(safeReplacement);
+        }
+        result.rows = rebuilt;
+        syncMultisetDelta(oldCounts, newCounts, state, result);
+    }
+
+    private static void syncMultisetDelta(
+        Map<String, Integer> oldCounts,
+        Map<String, Integer> newCounts,
+        PaginationState state,
+        DigitalWalletTelemetryService.TelemetryResult result
+    ) {
+        Set<String> allKeys = new Set<String>(oldCounts.keySet());
+        allKeys.addAll(newCounts.keySet());
+        for (String fp : allKeys) {
+            Integer oldC = oldCounts.containsKey(fp) ? oldCounts.get(fp) : 0;
+            Integer newC = newCounts.containsKey(fp) ? newCounts.get(fp) : 0;
+            Integer delta = newC - oldC;
+            if (delta < 0) {
+                result.duplicatesFilteredCount += (-delta);
+            } else if (delta > 0) {
+                result.lateArrivalsRecoveredCount += delta;
+            }
+            if (state != null) {
+                Integer currentTotal = state.totalEmittedByFp.containsKey(fp) ? state.totalEmittedByFp.get(fp) : 0;
+                Integer updatedTotal = Math.max(0, currentTotal + delta);
+                if (updatedTotal == 0) {
+                    state.totalEmittedByFp.remove(fp);
+                } else {
+                    state.totalEmittedByFp.put(fp, updatedTotal);
+                }
+            }
         }
     }
 

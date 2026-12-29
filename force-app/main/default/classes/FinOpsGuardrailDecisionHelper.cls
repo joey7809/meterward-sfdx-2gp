@@ -36,8 +36,10 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         if (String.isNotBlank(opKey) && evalCtx.ctx.seenOperationKeys.contains(opKey)) {
             return true;
         }
-        return String.isNotBlank(evalCtx.state.lastOperationId)
-            && evalCtx.operationId.equals(evalCtx.state.lastOperationId);
+        String storedToken = FinOpsBudgetCounterHelper.toStoredOperationToken(evalCtx.operationId);
+        return String.isNotBlank(storedToken)
+            && String.isNotBlank(evalCtx.state.lastOperationId)
+            && storedToken.equals(evalCtx.state.lastOperationId);
     }
 
     private static void applyIdempotentRetryDecision(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
@@ -47,7 +49,8 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         decision.circuitTripped = tripped;
         decision.decision = tripped ? 'BLOCKED' : 'ALLOWED';
         decision.reason = 'Idempotent retry detected for operationId '
-            + evalCtx.operationId + '; counter not double-charged.';
+            + FinOpsBudgetCounterHelper.toStoredOperationToken(evalCtx.operationId)
+            + '; counter not double-charged.';
         populateRemainingBudgets(evalCtx);
     }
 
@@ -151,7 +154,7 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         evalCtx.state.trippedReason = breachReason;
         evalCtx.state.trippedAt = ctx.nowUtc;
         if (String.isNotBlank(evalCtx.operationId)) {
-            evalCtx.state.lastOperationId = evalCtx.operationId;
+            evalCtx.state.lastOperationId = FinOpsBudgetCounterHelper.toStoredOperationToken(evalCtx.operationId);
             recordOperationDedupe(evalCtx);
         }
         ctx.dirtyBots.add(evalCtx.botName);
@@ -191,7 +194,7 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         evalCtx.state.dailyCredits += evalCtx.estimate.credits;
         evalCtx.state.hourlyActions += evalCtx.unitActions;
         if (String.isNotBlank(evalCtx.operationId)) {
-            evalCtx.state.lastOperationId = evalCtx.operationId;
+            evalCtx.state.lastOperationId = FinOpsBudgetCounterHelper.toStoredOperationToken(evalCtx.operationId);
             recordOperationDedupe(evalCtx);
         }
         evalCtx.ctx.dirtyBots.add(evalCtx.botName);
@@ -222,7 +225,7 @@ public with sharing class FinOpsGuardrailDecisionHelper {
                 Utc_Hour_Bucket__c = evalCtx.ctx.hourBucket,
                 Daily_Credits_Reserved__c = evalCtx.estimate.credits,
                 Hourly_Actions_Reserved__c = evalCtx.unitActions,
-                Last_Operation_Id__c = normOpId
+                Last_Operation_Id__c = FinOpsBudgetCounterHelper.toStoredOperationToken(normOpId)
             ));
         }
     }

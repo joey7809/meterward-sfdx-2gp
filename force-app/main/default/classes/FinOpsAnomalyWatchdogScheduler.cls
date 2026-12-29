@@ -65,7 +65,9 @@ public with sharing class FinOpsAnomalyWatchdogScheduler implements Schedulable 
             FinOpsWatchdogHelper.logTelemetryDegradation(result);
             return 0;
         }
-        Boolean windowComplete = (result.isComplete == true && result.hasMore != true);
+        Boolean windowComplete = (result.isComplete == true
+            && result.hasMore != true
+            && result.tieConsistencyVerified == true);
         if (!windowComplete) {
             FinOpsWatchdogHelper.logTelemetryDegradation(result);
         }

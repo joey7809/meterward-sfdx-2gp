@@ -229,15 +229,51 @@ private class FinOpsGuardrailServiceTest {
             Assert.areEqual('OBSERVE_ERROR_BYPASS', monRollback.decision, 'Observe-Only rollback must return OBSERVE_ERROR_BYPASS.');
             Assert.areEqual('DURABLE_WRITE_FAILED', monRollback.cacheSource, 'Observe-Only rollback must report DURABLE_WRITE_FAILED.');
 
-            // >120-character operationId normalization parity between preloadDurableOperationKeys and initEvalContext
-            String longOpId = 'OP-LONG-' + 'X'.repeat(140) + '-TAIL';
-            FinOpsGuardrailService.GuardrailRequest longReq1 = new FinOpsGuardrailService.GuardrailRequest();
-            longReq1.botApiName = 'Aba_Bot';
-            longReq1.actionType = 'STANDARD_ACTION';
-            longReq1.operationId = longOpId;
-            FinOpsGuardrailService.checkBudget(longReq1);
-            FinOpsGuardrailService.GuardrailDecision longRetry = FinOpsGuardrailService.checkBudget(longReq1);
-            Assert.isTrue(longRetry.reason.contains('Idempotent'), 'Long >120-char operationId must normalize identically across preload and eval.');
+            // MW-05 REV-0004 regression: >120-char operationIds sharing an identical 120-char prefix
+            // MUST NOT collide ('X'*120 + 'A' vs 'X'*120 + 'B'), while exact retry of A MUST deduplicate!
+            FinOpsTestDataFactory.PolicySpec longBotSpec = newPolicySpec('LongOp_Bot', 'CC-2100-SERVICE', 'HARD_STOP');
+            longBotSpec.dailyCap = 100;
+            longBotSpec.hourlyCap = 50;
+            FinOpsGuardrailService.testPoliciesByBot.put('longop_bot', FinOpsTestDataFactory.buildPolicy(longBotSpec));
+
+            String shared120 = 'X'.repeat(120);
+            String longOpA = shared120 + 'A';
+            String longOpB = shared120 + 'B';
+            Assert.areNotEqual(
+                FinOpsBudgetCounterHelper.toStoredOperationToken(longOpA),
+                FinOpsBudgetCounterHelper.toStoredOperationToken(longOpB),
+                '121-char operationIds sharing a 120-char prefix must produce distinct stored tokens.'
+            );
+            Assert.areNotEqual(
+                FinOpsBudgetCounterHelper.toStoredOperationToken(longOpA),
+                FinOpsBudgetCounterHelper.toStoredOperationToken(
+                    FinOpsBudgetCounterHelper.toStoredOperationToken(longOpA)
+                ),
+                'Literal SHA256: prefixed input must not collide with hashed long operationId token.'
+            );
+
+            FinOpsGuardrailService.GuardrailRequest longReqA = new FinOpsGuardrailService.GuardrailRequest();
+            longReqA.botApiName = 'LongOp_Bot';
+            longReqA.actionType = 'STANDARD_ACTION';
+            longReqA.operationId = longOpA;
+            FinOpsGuardrailService.GuardrailRequest longReqB = new FinOpsGuardrailService.GuardrailRequest();
+            longReqB.botApiName = 'LongOp_Bot';
+            longReqB.actionType = 'STANDARD_ACTION';
+            longReqB.operationId = longOpB;
+
+            FinOpsGuardrailService.GuardrailDecision decLongA = FinOpsGuardrailService.checkBudget(longReqA);
+            Assert.isTrue(decLongA.allowed, 'First 121-char operationId A must succeed.');
+            Assert.areEqual(80, decLongA.remainingDailyCredits, 'Operation A must reserve 20 credits (80 remaining).');
+
+            FinOpsGuardrailService.GuardrailDecision decLongB = FinOpsGuardrailService.checkBudget(longReqB);
+            Assert.isTrue(decLongB.allowed, 'Distinct 121-char operationId B must succeed.');
+            Assert.isFalse(decLongB.reason.contains('Idempotent'), 'Distinct 121-char operationId B must NOT falsely deduplicate against A.');
+            Assert.areEqual(60, decLongB.remainingDailyCredits, 'Operation B must reserve its own 20 credits (60 remaining).');
+
+            FinOpsGuardrailService.GuardrailDecision decLongARetry = FinOpsGuardrailService.checkBudget(longReqA);
+            Assert.isTrue(decLongARetry.allowed, 'Exact retry of 121-char operationId A must succeed idempotently.');
+            Assert.isTrue(decLongARetry.reason.contains('Idempotent'), 'Retry of A after B must detect A-B-A idempotency cleanly.');
+            Assert.areEqual(60, decLongARetry.remainingDailyCredits, 'Retry of A must NOT double-charge (still 60 remaining).');
         }
     }
 
