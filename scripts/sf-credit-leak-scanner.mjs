@@ -157,7 +157,7 @@ function escapeHtml(value) {
 
 function loadRateCard(rateCardPath) {
   if (!rateCardPath) {
-    return { ...DEFAULT_RATE_CARD };
+    return { ...DEFAULT_RATE_CARD, missingFields: [] };
   }
   const absPath = path.resolve(rateCardPath);
   if (!fs.existsSync(absPath)) {
@@ -169,31 +169,89 @@ function loadRateCard(rateCardPath) {
   } catch (err) {
     throw new Error(`Invalid JSON in --rate-card "${absPath}": ${err.message}`);
   }
-  const packSizeCredits = Number(raw.packSizeCredits ?? DEFAULT_RATE_CARD.packSizeCredits);
-  const packPriceUsd = Number(raw.packPriceUsd ?? DEFAULT_RATE_CARD.packPriceUsd);
-  const usdPerCredit =
-    raw.usdPerCredit !== undefined
-      ? Number(raw.usdPerCredit)
-      : packSizeCredits > 0
-        ? packPriceUsd / packSizeCredits
-        : DEFAULT_RATE_CARD.usdPerCredit;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`Invalid --rate-card "${absPath}": root JSON value must be an object.`);
+  }
+
+  // MW-17: Strict contract verification — empty {} or partial JSON NEVER certifies CONTRACT_RATE_CARD_VERIFIED!
+  const missingFields = [];
+  const hasUsdPerCredit =
+    raw.usdPerCredit !== undefined && Number.isFinite(Number(raw.usdPerCredit)) && Number(raw.usdPerCredit) > 0;
+  const hasPackPricing =
+    raw.packSizeCredits !== undefined &&
+    raw.packPriceUsd !== undefined &&
+    Number.isFinite(Number(raw.packSizeCredits)) &&
+    Number(raw.packSizeCredits) > 0 &&
+    Number.isFinite(Number(raw.packPriceUsd)) &&
+    Number(raw.packPriceUsd) > 0;
+  if (!hasUsdPerCredit && !hasPackPricing) {
+    missingFields.push('usdPerCredit (or packSizeCredits + packPriceUsd)');
+  }
+  const effectiveDateStr = typeof raw.effectiveDate === 'string' ? raw.effectiveDate.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDateStr)) {
+    missingFields.push('effectiveDate (YYYY-MM-DD)');
+  }
+  const numericChecks = [
+    ['standardActionCredits', 1],
+    ['voiceActionCredits', 1],
+    ['sandboxActionCredits', 1],
+    ['registeredExternalSimpleActionCredits', 0]
+  ];
+  for (const [key, minVal] of numericChecks) {
+    const val = raw[key];
+    if (val === undefined || !Number.isFinite(Number(val)) || Number(val) < minVal) {
+      missingFields.push(key);
+    }
+  }
+  if (typeof raw.data360TierModel !== 'string' || !raw.data360TierModel.trim()) {
+    missingFields.push('data360TierModel');
+  }
+  if (typeof raw.commitmentBasis !== 'string' || !raw.commitmentBasis.trim()) {
+    missingFields.push('commitmentBasis');
+  }
+
+  const packSizeCredits = hasPackPricing ? Number(raw.packSizeCredits) : DEFAULT_RATE_CARD.packSizeCredits;
+  const packPriceUsd = hasPackPricing ? Number(raw.packPriceUsd) : DEFAULT_RATE_CARD.packPriceUsd;
+  const usdPerCredit = hasUsdPerCredit
+    ? Number(raw.usdPerCredit)
+    : hasPackPricing
+      ? packPriceUsd / packSizeCredits
+      : DEFAULT_RATE_CARD.usdPerCredit;
 
   if (!Number.isFinite(usdPerCredit) || usdPerCredit <= 0) {
     throw new Error(`Invalid usdPerCredit in --rate-card "${absPath}". Must be a positive number.`);
   }
 
+  const isComplete = missingFields.length === 0;
   return {
     packSizeCredits: Number.isFinite(packSizeCredits) && packSizeCredits > 0 ? packSizeCredits : DEFAULT_RATE_CARD.packSizeCredits,
     packPriceUsd: Number.isFinite(packPriceUsd) && packPriceUsd > 0 ? packPriceUsd : usdPerCredit * 100_000,
     usdPerCredit,
-    standardActionCredits: Number(raw.standardActionCredits ?? DEFAULT_RATE_CARD.standardActionCredits),
-    voiceActionCredits: Number(raw.voiceActionCredits ?? DEFAULT_RATE_CARD.voiceActionCredits),
-    sandboxActionCredits: Number(raw.sandboxActionCredits ?? DEFAULT_RATE_CARD.sandboxActionCredits),
-    registeredExternalSimpleActionCredits: Number(
-      raw.registeredExternalSimpleActionCredits ?? DEFAULT_RATE_CARD.registeredExternalSimpleActionCredits
-    ),
-    effectiveDate: String(raw.effectiveDate || 'UNSPECIFIED'),
-    rateCardStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+    standardActionCredits: Number.isFinite(Number(raw.standardActionCredits))
+      ? Number(raw.standardActionCredits)
+      : DEFAULT_RATE_CARD.standardActionCredits,
+    voiceActionCredits: Number.isFinite(Number(raw.voiceActionCredits))
+      ? Number(raw.voiceActionCredits)
+      : DEFAULT_RATE_CARD.voiceActionCredits,
+    sandboxActionCredits: Number.isFinite(Number(raw.sandboxActionCredits))
+      ? Number(raw.sandboxActionCredits)
+      : DEFAULT_RATE_CARD.sandboxActionCredits,
+    registeredExternalSimpleActionCredits: Number.isFinite(Number(raw.registeredExternalSimpleActionCredits))
+      ? Number(raw.registeredExternalSimpleActionCredits)
+      : DEFAULT_RATE_CARD.registeredExternalSimpleActionCredits,
+    data360TierModel:
+      typeof raw.data360TierModel === 'string' && raw.data360TierModel.trim()
+        ? raw.data360TierModel.trim()
+        : 'UNSPECIFIED_ILLUSTRATIVE',
+    commitmentBasis:
+      typeof raw.commitmentBasis === 'string' && raw.commitmentBasis.trim()
+        ? raw.commitmentBasis.trim()
+        : 'UNSPECIFIED_ILLUSTRATIVE',
+    effectiveDate: isComplete ? effectiveDateStr : effectiveDateStr || 'UNSPECIFIED',
+    rateCardStatus: isComplete
+      ? 'CONTRACT_RATE_CARD_VERIFIED'
+      : 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+    missingFields,
     source: path.basename(absPath)
   };
 }
@@ -305,48 +363,155 @@ const SKIP_DIRS = new Set([
   '.vscode'
 ]);
 
+// Strict XML 1.0 well-formedness validator (MW-01) — purely syntactic, decoupled from Salesforce schema!
+// Rejects unescaped '&' (e.g. "Case & Summarizer"), unquoted attributes, duplicate attributes,
+// mismatched/unclosed tags, and multiple roots; accepts valid self-closing tags such as <dummy attr="a"/>.
+const XML_ENTITY_RE = /^&(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);/;
+const XML_NAME_START_RE = /^[A-Za-z_]/;
+const XML_NAME_CHAR_RE = /^[A-Za-z0-9:._-]/;
+
+function hasOnlyValidXmlEntities(segment) {
+  for (let i = 0; i < segment.length; i += 1) {
+    if (segment[i] === '&') {
+      const m = XML_ENTITY_RE.exec(segment.slice(i));
+      if (!m) return false;
+      i += m[0].length - 1;
+    }
+  }
+  return true;
+}
+
 function validateXmlStructure(content) {
-  const trimmed = String(content || '').trim();
-  if (!trimmed || !trimmed.startsWith('<')) return false;
-  const cleaned = trimmed
-    .replace(/<\?[\s\S]*?\?>/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '')
-    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
-    .trim();
-  if (!cleaned.startsWith('<')) return false;
-
-  const tagRegex = /<\/?([a-zA-Z_][\w:.-]*)(?:\s+[^<>]*)?(\/?)>/g;
+  const src = String(content || '').replace(/^\uFEFF/, '');
+  const len = src.length;
+  let pos = 0;
   const stack = [];
-  let lastIndex = 0;
+  let rootSeen = false;
   let rootClosed = false;
-  let tagCount = 0;
-  let match;
-  while ((match = tagRegex.exec(cleaned)) !== null) {
-    const between = cleaned.slice(lastIndex, match.index);
-    if (between.includes('<')) return false;
-    if (rootClosed) return false;
-    const full = match[0];
-    const tagName = match[1];
-    const isClosing = full.startsWith('</');
-    const isSelfClosing = match[2] === '/';
-    tagCount += 1;
 
-    if (isClosing) {
-      if (stack.length === 0 || stack[stack.length - 1] !== tagName) return false;
+  const isWs = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+  const skipWs = () => {
+    while (pos < len && isWs(src[pos])) pos += 1;
+  };
+  const readName = () => {
+    if (pos >= len || !XML_NAME_START_RE.test(src[pos])) return null;
+    const start = pos;
+    pos += 1;
+    while (pos < len && XML_NAME_CHAR_RE.test(src[pos])) pos += 1;
+    return src.slice(start, pos);
+  };
+
+  while (pos < len) {
+    const lt = src.indexOf('<', pos);
+    if (lt === -1) {
+      const tail = src.slice(pos);
+      if (tail.trim().length > 0) return false;
+      break;
+    }
+    const textChunk = src.slice(pos, lt);
+    if (stack.length === 0) {
+      if (textChunk.trim().length > 0) return false;
+    } else {
+      if (textChunk.includes(']]>') || !hasOnlyValidXmlEntities(textChunk)) return false;
+    }
+    pos = lt;
+
+    // Comment <!-- ... -->
+    if (src.startsWith('<!--', pos)) {
+      const end = src.indexOf('-->', pos + 4);
+      if (end === -1) return false;
+      const body = src.slice(pos + 4, end);
+      if (body.includes('--') || body.endsWith('-')) return false;
+      pos = end + 3;
+      continue;
+    }
+    // CDATA <![CDATA[ ... ]]>
+    if (src.startsWith('<![CDATA[', pos)) {
+      if (stack.length === 0) return false;
+      const end = src.indexOf(']]>', pos + 9);
+      if (end === -1) return false;
+      pos = end + 3;
+      continue;
+    }
+    // Processing Instruction <? ... ?>
+    if (src.startsWith('<?', pos)) {
+      const end = src.indexOf('?>', pos + 2);
+      if (end === -1) return false;
+      pos = end + 2;
+      continue;
+    }
+    // DOCTYPE <!DOCTYPE ... >
+    if (src.startsWith('<!DOCTYPE', pos)) {
+      if (rootSeen) return false;
+      const end = src.indexOf('>', pos + 9);
+      if (end === -1) return false;
+      pos = end + 1;
+      continue;
+    }
+    // Closing tag </name>
+    if (src.startsWith('</', pos)) {
+      pos += 2;
+      const closeName = readName();
+      if (!closeName) return false;
+      skipWs();
+      if (pos >= len || src[pos] !== '>') return false;
+      pos += 1;
+      if (stack.length === 0 || stack[stack.length - 1] !== closeName) return false;
       stack.pop();
       if (stack.length === 0) rootClosed = true;
-    } else if (!isSelfClosing) {
-      stack.push(tagName);
+      continue;
+    }
+
+    // Opening or self-closing tag <name attr="val" ... />
+    if (rootClosed) return false;
+    pos += 1;
+    const openName = readName();
+    if (!openName) return false;
+    rootSeen = true;
+
+    const seenAttrs = new Set();
+    let selfClosing = false;
+    while (pos < len) {
+      const beforeWs = pos;
+      skipWs();
+      if (pos >= len) return false;
+      if (src[pos] === '>') {
+        pos += 1;
+        break;
+      }
+      if (src[pos] === '/' && src[pos + 1] === '>') {
+        selfClosing = true;
+        pos += 2;
+        break;
+      }
+      // Attributes MUST be preceded by whitespace
+      if (pos === beforeWs) return false;
+      const attrName = readName();
+      if (!attrName || seenAttrs.has(attrName)) return false;
+      seenAttrs.add(attrName);
+      skipWs();
+      if (pos >= len || src[pos] !== '=') return false;
+      pos += 1;
+      skipWs();
+      if (pos >= len || (src[pos] !== '"' && src[pos] !== "'")) return false;
+      const quote = src[pos];
+      pos += 1;
+      const valStart = pos;
+      const closeQuote = src.indexOf(quote, pos);
+      if (closeQuote === -1) return false;
+      const attrVal = src.slice(valStart, closeQuote);
+      if (attrVal.includes('<') || !hasOnlyValidXmlEntities(attrVal)) return false;
+      pos = closeQuote + 1;
+    }
+
+    if (!selfClosing) {
+      stack.push(openName);
     } else if (stack.length === 0) {
       rootClosed = true;
     }
-    lastIndex = tagRegex.lastIndex;
   }
 
-  const trailing = cleaned.slice(lastIndex);
-  if (trailing.includes('<') || trailing.trim().length > 0) return false;
-  return tagCount > 0 && stack.length === 0 && rootClosed;
+  return rootSeen && rootClosed && stack.length === 0;
 }
 
 function walkFilesSafe(dirPath, collected = [], walkState = { accessDenied: false, errors: [] }) {
@@ -454,6 +619,7 @@ function scanLocalProject(projectDir) {
     accessDenied: walkState.accessDenied,
     activeBots: [],
     protectedBots: [],
+    partialBots: [],
     unwrappedBots: [],
     unverifiedBots: [],
     genAiFunctions: [],
@@ -462,6 +628,7 @@ function scanLocalProject(projectDir) {
     resources: [],
     resourceCoverage: {
       protected: 0,
+      partial: 0,
       unprotected: 0,
       unverified: 0,
       exemptFramework: 0,
@@ -584,30 +751,59 @@ function scanLocalProject(projectDir) {
       );
       const label = nameMatch ? nameMatch[1].trim() : path.basename(file);
 
-      // Per-resource guardrail check: direct call OR invocationTarget/flow/action pointing to a verified protected artifact
-      let hasGuard = hasExecutableGuardrailCall(executable, file);
-      let guardEvidence = hasGuard
-        ? 'Direct guardrail reference found in executable definition.'
-        : 'No guardrail call detected in this resource or its bound targets.';
-
-      if (!hasGuard) {
-        const refMatches = [
-          ...executable.matchAll(/<(?:invocationTarget|actionName|flowName|botInvocation|targetReference)>([^<]+)<\/(?:invocationTarget|actionName|flowName|botInvocation|targetReference)>/gi)
-        ];
-        for (const m of refMatches) {
-          const targetName = m[1].trim().toLowerCase();
-          if (protectedTargetsByName.has(targetName)) {
-            hasGuard = true;
-            guardEvidence = `Bound target "${m[1].trim()}" verified as instrumented with FinOps guardrail.`;
-            break;
-          }
+      // MW-15 Per-resource guardrail check: distinguish PROTECTED (all detected actions guarded)
+      // from PARTIAL_COVERAGE (guardrail exists alongside unchecked sibling actions like DoUncheckedWork)
+      // and UNPROTECTED (zero guardrail references).
+      const directGuard = hasExecutableGuardrailCall(executable, file);
+      const refMatches = [
+        ...executable.matchAll(
+          /<(?:invocationTarget|actionName|flowName|botInvocation|targetReference)>([^<]+)<\/(?:invocationTarget|actionName|flowName|botInvocation|targetReference)>/gi
+        )
+      ];
+      const guardedTargets = new Set();
+      const uncheckedTargets = new Set();
+      for (const m of refMatches) {
+        const rawTarget = m[1].trim();
+        if (!rawTarget) continue;
+        const targetLower = rawTarget.toLowerCase();
+        const isGuardTarget =
+          protectedTargetsByName.has(targetLower) ||
+          /finopsguardrailservice|finopsguardrailfacade|meterward_budget_check_subflow/i.test(rawTarget);
+        if (isGuardTarget) {
+          guardedTargets.add(rawTarget);
+        } else {
+          uncheckedTargets.add(rawTarget);
         }
       }
 
-      const coverageStatus = hasGuard ? 'PROTECTED' : 'UNPROTECTED';
+      const hasAnyGuard = directGuard || guardedTargets.size > 0;
+      const hasUncheckedActions = uncheckedTargets.size > 0;
+      let coverageStatus = 'UNPROTECTED';
+      let guardEvidence = 'No guardrail call detected in this resource or its bound targets.';
+      if (hasAnyGuard && !hasUncheckedActions) {
+        coverageStatus = 'PROTECTED';
+        guardEvidence =
+          guardedTargets.size > 0
+            ? `All detected bound target(s) (${[...guardedTargets].join(', ')}) verified as guarded.`
+            : 'Direct guardrail reference found with zero unchecked sibling action targets.';
+      } else if (hasAnyGuard && hasUncheckedActions) {
+        coverageStatus = 'PARTIAL_COVERAGE';
+        guardEvidence =
+          `Guardrail reference present, but ${uncheckedTargets.size} unchecked action target(s) remain unverified on static scan (${[...uncheckedTargets].join(', ')}). Cannot classify as PROTECTED until all relevant paths are verified.`;
+      }
+      const isFullyGuarded = coverageStatus === 'PROTECTED';
+
       if (lower.endsWith('.genaifunction-meta.xml')) {
-        inventory.genAiFunctions.push({ name: label, file: relPath, guarded: hasGuard, coverageStatus, evidence: guardEvidence });
-        if (hasGuard) inventory.resourceCoverage.protected += 1;
+        inventory.genAiFunctions.push({
+          name: label,
+          file: relPath,
+          guarded: isFullyGuarded,
+          coverageStatus,
+          uncheckedActions: [...uncheckedTargets],
+          evidence: guardEvidence
+        });
+        if (coverageStatus === 'PROTECTED') inventory.resourceCoverage.protected += 1;
+        else if (coverageStatus === 'PARTIAL_COVERAGE') inventory.resourceCoverage.partial += 1;
         else inventory.resourceCoverage.unprotected += 1;
         inventory.resources.push({
           name: label,
@@ -618,11 +814,21 @@ function scanLocalProject(projectDir) {
           evidence: guardEvidence
         });
       } else if (!isInactive) {
-        const botRec = { name: label, file: relPath, guarded: hasGuard, coverageStatus, evidence: guardEvidence };
+        const botRec = {
+          name: label,
+          file: relPath,
+          guarded: isFullyGuarded,
+          coverageStatus,
+          uncheckedActions: [...uncheckedTargets],
+          evidence: guardEvidence
+        };
         inventory.activeBots.push(botRec);
-        if (hasGuard) {
+        if (coverageStatus === 'PROTECTED') {
           inventory.protectedBots.push(botRec);
           inventory.resourceCoverage.protected += 1;
+        } else if (coverageStatus === 'PARTIAL_COVERAGE') {
+          inventory.partialBots.push(botRec);
+          inventory.resourceCoverage.partial += 1;
         } else {
           inventory.unwrappedBots.push(botRec);
           inventory.resourceCoverage.unprotected += 1;
@@ -883,13 +1089,14 @@ function buildAccessDeniedInventory(targetLabel, errorMsg) {
     accessDenied: true,
     activeBots: [],
     protectedBots: [],
+    partialBots: [],
     unwrappedBots: [],
     unverifiedBots: [],
     genAiFunctions: [],
     hasGuardrailWrapper: false,
     guardrailArtifacts: [],
     resources: [],
-    resourceCoverage: { protected: 0, unprotected: 0, unverified: 0, exemptFramework: 0, testClasses: 0 },
+    resourceCoverage: { protected: 0, partial: 0, unprotected: 0, unverified: 0, exemptFramework: 0, testClasses: 0 },
     trap10xFlows: [],
     trap10xTriggers: [],
     trap10xApex: [],
@@ -1022,13 +1229,14 @@ function scanLiveOrg(targetOrg) {
     },
     activeBots: [],
     protectedBots: [],
+    partialBots: [],
     unwrappedBots: [],
     unverifiedBots: [],
     genAiFunctions: [],
     hasGuardrailWrapper: false,
     guardrailArtifacts: [],
     resources: [],
-    resourceCoverage: { protected: 0, unprotected: 0, unverified: 0, exemptFramework: 0, testClasses: 0 },
+    resourceCoverage: { protected: 0, partial: 0, unprotected: 0, unverified: 0, exemptFramework: 0, testClasses: 0 },
     trap10xFlows: [],
     trap10xTriggers: [],
     trap10xApex: [],
@@ -1499,29 +1707,37 @@ function analyzeInventory(inv, rateCard) {
 
   // 1. Per-Resource Active Agents Coverage (MW-15) — max 25 pts
   const unwrappedCount = inv.unwrappedBots.length;
+  const partialBots = inv.partialBots || [];
+  const partialCount = partialBots.length;
   const protectedBotCount = inv.protectedBots.length;
   const unverifiedBotCount = inv.unverifiedBots.length;
   let botPts = 0;
 
-  if (unwrappedCount > 0) {
-    botPts = Math.min(25, 11 + unwrappedCount * 4);
-    const estMonthlyCredits = unwrappedCount * 2_400 * rateCard.standardActionCredits;
+  if (unwrappedCount > 0 || partialCount > 0) {
+    botPts = Math.min(25, (unwrappedCount > 0 ? 11 + unwrappedCount * 4 : 8) + partialCount * 4);
+    const estMonthlyCredits = Math.round((unwrappedCount * 2_400 + partialCount * 1_200) * rateCard.standardActionCredits);
     const estMonthlyUsd = estMonthlyCredits * rateCard.usdPerCredit;
     const p95RunawayUsd = estMonthlyUsd * 3.8;
     findings.push({
       id: 'FIN-001',
-      severity: 'P0 CRITICAL',
-      status: 'DETECTED',
+      severity: unwrappedCount > 0 ? 'P0 CRITICAL' : 'P1 HIGH',
+      status: unwrappedCount > 0 ? 'DETECTED' : 'PARTIAL_COVERAGE',
       category: 'Active Agents Without Per-Resource Guardrail',
-      title: `${unwrappedCount} active Agentforce BotVersion / GenAiPlannerBundle(s) UNPROTECTED (${protectedBotCount} protected / ${unwrappedCount} unprotected${unverifiedBotCount > 0 ? ` / ${unverifiedBotCount} unverified` : ''})`,
+      title:
+        unwrappedCount > 0
+          ? `${unwrappedCount} active agent(s) UNPROTECTED${partialCount > 0 ? ` + ${partialCount} PARTIAL_COVERAGE` : ''} (${protectedBotCount} protected / ${partialCount} partial / ${unwrappedCount} unprotected${unverifiedBotCount > 0 ? ` / ${unverifiedBotCount} unverified` : ''})`
+          : `${partialCount} active agent(s) have PARTIAL_COVERAGE — unchecked sibling action(s) remain (${protectedBotCount} protected / ${partialCount} partial / 0 unprotected)`,
       components: [
         ...inv.unwrappedBots.map((b) => `${b.name} [UNPROTECTED]`),
+        ...partialBots.map(
+          (b) => `${b.name} [PARTIAL_COVERAGE: unchecked ${(b.uncheckedActions || []).join(', ')}]`
+        ),
         ...inv.protectedBots.map((b) => `${b.name} [PROTECTED]`),
         ...inv.unverifiedBots.map((b) => `${b.name} [UNVERIFIED]`)
       ],
       evidence:
-        `Per-resource static inspection classified ${protectedBotCount} protected and ${unwrappedCount} unprotected active agent(s). ` +
-        'Guardrail presence elsewhere in the repository does NOT protect agents whose actions do not invoke a budget check.',
+        `Per-resource static inspection classified ${protectedBotCount} fully protected, ${partialCount} partial-coverage, and ${unwrappedCount} unprotected active agent(s). ` +
+        'A single guardrail reference does NOT mark an agent PROTECTED when unchecked sibling actions remain.',
       estimateBasis: estimateLabel,
       consumptionProven: false,
       estimatedMonthlyCredits: estMonthlyCredits,

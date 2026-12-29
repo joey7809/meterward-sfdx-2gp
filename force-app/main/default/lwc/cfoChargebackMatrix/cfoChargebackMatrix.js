@@ -427,17 +427,41 @@ export default class CfoChargebackMatrix extends LightningElement {
         anchor.click();
     }
 
+    /**
+     * MW-19: Counts actual data rows written into the exported CSV string (excluding header line).
+     */
+    countExportedDataRows(csvText) {
+        if (!csvText || !csvText.trim()) {
+            return 0;
+        }
+        const nonEmptyLines = csvText
+            .replace(/\r\n/g, '\n')
+            .split('\n')
+            .filter((line) => line.trim().length > 0);
+        return Math.max(0, nonEmptyLines.length - 1);
+    }
+
     async handleExportCsv() {
         this.isProcessing = true;
         this.errorMessage = '';
         try {
-            let csvContent = this.matrix?.focusCsvContent || '';
-            if (!csvContent) {
-                csvContent = await exportChargebackCsv({ billingPeriod: this.selectedBillingPeriod });
-            }
-            if (!csvContent || !csvContent.trim()) {
+            const activeFilter = (this.searchTerm || '').trim();
+            let csvContent = '';
+            // MW-19: When a department filter is active, strictly export the filtered rows so
+            // file content and announced row count ALWAYS match (never exporting unfiltered server CSV).
+            if (activeFilter) {
                 csvContent = this.buildClientFocusCsv();
+            } else {
+                csvContent = this.matrix?.focusCsvContent || '';
+                if (!csvContent) {
+                    csvContent = await exportChargebackCsv({ billingPeriod: this.selectedBillingPeriod });
+                }
+                if (!csvContent || !csvContent.trim()) {
+                    csvContent = this.buildClientFocusCsv();
+                }
             }
+
+            const exportedRowCount = this.countExportedDataRows(csvContent);
             const fileName = `meterward-estimated-allocation-${this.selectedBillingPeriod}-focus.csv`;
             this.triggerFileDownload(fileName, csvContent, 'text/plain');
 
@@ -446,14 +470,15 @@ export default class CfoChargebackMatrix extends LightningElement {
                     detail: {
                         fileName,
                         billingPeriod: this.selectedBillingPeriod,
-                        rowCount: this.filteredRows.length
+                        rowCount: exportedRowCount,
+                        isFiltered: Boolean(activeFilter)
                     }
                 })
             );
             this.dispatchEvent(
                 new ShowToastEvent({
                     title: 'Estimated Allocation CSV Exported',
-                    message: `Downloaded ${fileName}. ${this.exportDisclaimerText}.`,
+                    message: `Downloaded ${fileName} (${exportedRowCount} row(s)). ${this.exportDisclaimerText}.`,
                     variant: 'success'
                 })
             );

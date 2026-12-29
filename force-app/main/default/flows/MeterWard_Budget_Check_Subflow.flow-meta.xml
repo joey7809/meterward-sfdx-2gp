@@ -49,6 +49,12 @@
             </value>
         </inputParameters>
         <inputParameters>
+            <name>operationId</name>
+            <value>
+                <elementReference>operationId</elementReference>
+            </value>
+        </inputParameters>
+        <inputParameters>
             <name>triggersFlowOrApex</name>
             <value>
                 <elementReference>triggersFlowOrApex</elementReference>
@@ -362,6 +368,14 @@
         <isCollection>false</isCollection>
         <isInput>false</isInput>
         <isOutput>true</isOutput>
+    </variables>
+    <variables>
+        <description>Optional idempotency operation key scoped per UTC day so retried or interleaved A-B-A invocations are never double-charged.</description>
+        <name>operationId</name>
+        <dataType>String</dataType>
+        <isCollection>false</isCollection>
+        <isInput>true</isInput>
+        <isOutput>false</isOutput>
     </variables>
     <variables>
         <description>Human-readable sanitized explanation of the guardrail decision.</description>

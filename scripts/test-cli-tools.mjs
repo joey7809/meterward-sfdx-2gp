@@ -241,7 +241,89 @@ try {
         assert.equal(data.inventory.protectedBots[0].coverageStatus, 'PROTECTED');
         assert.equal(data.inventory.unwrappedBots[0].coverageStatus, 'UNPROTECTED');
         const fin001 = data.analysis.findings.find((f) => f.id === 'FIN-001');
-        assert.equal(fin001.title.includes('1 protected / 1 unprotected'), true);
+        assert.equal(fin001.title.includes('1 protected / 0 partial / 1 unprotected'), true);
+
+        // MW-15 REV-0002 regression: a bot with BOTH FinOpsGuardrailService AND unchecked DoUncheckedWork
+        // MUST be classified PARTIAL_COVERAGE (NEVER PROTECTED with USD 0!)
+        const partialDir = path.join(tmpBase, 'per-agent-partial');
+        fs.mkdirSync(path.join(partialDir, 'bots'), { recursive: true });
+        fs.writeFileSync(
+            path.join(partialDir, 'bots', 'MixedBot.botVersion-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?><BotVersion><status>Active</status><masterLabel>Mixed_Bot</masterLabel><actionName>FinOpsGuardrailService</actionName><actionName>DoUncheckedWork</actionName></BotVersion>`,
+            'utf8'
+        );
+        const partialJson = path.join(tmpBase, 'partial.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', partialDir, '--out', path.join(tmpBase, 'partial.html'), '--json', partialJson],
+            { encoding: 'utf8' }
+        );
+        const pData = JSON.parse(fs.readFileSync(partialJson, 'utf8'));
+        assert.equal(pData.inventory.protectedBots.length, 0, 'Bot with DoUncheckedWork must NOT be marked PROTECTED');
+        assert.equal(pData.inventory.partialBots.length, 1, 'Bot with guardrail + DoUncheckedWork must be PARTIAL_COVERAGE');
+        assert.equal(pData.inventory.partialBots[0].coverageStatus, 'PARTIAL_COVERAGE');
+        assert.equal(pData.inventory.partialBots[0].uncheckedActions.includes('DoUncheckedWork'), true);
+        const pFin001 = pData.analysis.findings.find((f) => f.id === 'FIN-001');
+        assert.equal(pFin001.status, 'PARTIAL_COVERAGE');
+        assert.equal(pFin001.estimatedMonthlyLeakUsd > 0, true, 'Partial coverage must NOT report USD 0 exposure');
+
+        // MW-01 REV-0002 regression: strict XML 1.0 syntax checks
+        // 1. Unescaped '&' ("Case & Summarizer") -> UNREADABLE_METADATA (null risk/USD)
+        const ampDir = path.join(tmpBase, 'xml-unescaped-amp');
+        fs.mkdirSync(path.join(ampDir, 'flows'), { recursive: true });
+        const origSample = fs.readFileSync(path.join(REPO_ROOT, 'samples', 'bad-runaway-flow.flow-meta.xml'), 'utf8');
+        fs.writeFileSync(
+            path.join(ampDir, 'flows', 'BadAmp.flow-meta.xml'),
+            origSample.replace('Case Summarizer', 'Case & Summarizer'),
+            'utf8'
+        );
+        const ampJson = path.join(tmpBase, 'amp.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', ampDir, '--out', path.join(tmpBase, 'amp.html'), '--json', ampJson],
+            { encoding: 'utf8' }
+        );
+        const ampData = JSON.parse(fs.readFileSync(ampJson, 'utf8'));
+        assert.equal(ampData.status, 'UNREADABLE_METADATA', 'Unescaped & must fail XML syntax validation');
+        assert.equal(ampData.riskScore, null);
+        assert.equal(ampData.estimatedMonthlyLeakUsd, null);
+
+        // 2. Unquoted attribute -> UNREADABLE_METADATA (null risk/USD)
+        const unqDir = path.join(tmpBase, 'xml-unquoted-attr');
+        fs.mkdirSync(path.join(unqDir, 'flows'), { recursive: true });
+        fs.writeFileSync(
+            path.join(unqDir, 'flows', 'Unquoted.flow-meta.xml'),
+            `<Flow attr=unquoted><processType>AutoLaunchedFlow</processType></Flow>`,
+            'utf8'
+        );
+        const unqJson = path.join(tmpBase, 'unq.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', unqDir, '--out', path.join(tmpBase, 'unq.html'), '--json', unqJson],
+            { encoding: 'utf8' }
+        );
+        const unqData = JSON.parse(fs.readFileSync(unqJson, 'utf8'));
+        assert.equal(unqData.status, 'UNREADABLE_METADATA', 'Unquoted XML attribute must fail syntax validation');
+        assert.equal(unqData.riskScore, null);
+
+        // 3. Valid self-closing tag <dummy attr="a"/> before <start> -> MUST parse cleanly!
+        const dummyDir = path.join(tmpBase, 'xml-valid-dummy');
+        fs.mkdirSync(path.join(dummyDir, 'flows'), { recursive: true });
+        fs.writeFileSync(
+            path.join(dummyDir, 'flows', 'ValidDummy.flow-meta.xml'),
+            origSample.replace('<start>', '<dummy attr="a"/><start>'),
+            'utf8'
+        );
+        const dummyJson = path.join(tmpBase, 'dummy.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', dummyDir, '--out', path.join(tmpBase, 'dummy.html'), '--json', dummyJson],
+            { encoding: 'utf8' }
+        );
+        const dummyData = JSON.parse(fs.readFileSync(dummyJson, 'utf8'));
+        assert.equal(dummyData.inventory.malformedXmlFiles.length, 0, 'Valid <dummy attr="a"/> MUST NOT be rejected as malformed');
+        assert.equal(dummyData.inventory.parseableSfFiles, 1);
+        assert.equal(dummyData.status, 'COMPLETED');
 
         // Verify LICENSE-MIT-CLI.txt covers ONLY the 3 CLI utilities and excludes force-app/
         assert.equal(fs.existsSync(LICENSE_MIT_CLI), true, 'LICENSE-MIT-CLI.txt must exist');
@@ -285,29 +367,32 @@ try {
         assert.equal(frameworkClasses.length > 0, true, 'Must classify MeterWard framework files as EXEMPT_FRAMEWORK');
     });
 
-    runTest('MW-16: cicd-credit-diff BLOCKS samples by default (exit 1) and exits 0 under --mode advisory', () => {
+    runTest('MW-16: cicd-credit-diff defaults to advisory (exit 0) and exits 1 ONLY under explicit --mode enforce', () => {
+        const advJson = path.join(tmpBase, 'samples-default-advisory.json');
+        const advRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--dir', path.join(REPO_ROOT, 'samples'), '--json', advJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(advRes.status, 0, 'Default mode (advisory) MUST exit 0 even when findings are BLOCK');
+        const advReport = JSON.parse(fs.readFileSync(advJson, 'utf8'));
+        assert.equal(advReport.summary.verdict, 'BLOCK');
+        assert.equal(advReport.summary.mode, 'advisory');
+        assert.equal(advReport.summary.advisoryMode, true);
+        assert.equal(advReport.summary.exitCode, 0);
+
         const outMd = path.join(tmpBase, 'samples-enforce.md');
         const outJson = path.join(tmpBase, 'samples-enforce.json');
         const res = spawnSync(
             process.execPath,
-            [CREDIT_DIFF, '--dir', path.join(REPO_ROOT, 'samples'), '--output', outMd, '--json', outJson],
+            [CREDIT_DIFF, '--dir', path.join(REPO_ROOT, 'samples'), '--mode', 'enforce', '--output', outMd, '--json', outJson],
             { encoding: 'utf8' }
         );
-        assert.equal(res.status, 1, 'Default mode on risky samples/ MUST exit 1');
+        assert.equal(res.status, 1, 'Explicit --mode enforce on risky samples/ MUST exit 1');
         const report = JSON.parse(fs.readFileSync(outJson, 'utf8'));
         assert.equal(report.summary.verdict, 'BLOCK');
-
-        const advJson = path.join(tmpBase, 'samples-advisory.json');
-        const advRes = spawnSync(
-            process.execPath,
-            [CREDIT_DIFF, '--dir', path.join(REPO_ROOT, 'samples'), '--mode', 'advisory', '--json', advJson],
-            { encoding: 'utf8' }
-        );
-        assert.equal(advRes.status, 0, '--mode advisory MUST exit 0 even when findings are BLOCK');
-        const advReport = JSON.parse(fs.readFileSync(advJson, 'utf8'));
-        assert.equal(advReport.summary.verdict, 'BLOCK');
-        assert.equal(advReport.summary.advisoryMode, true);
-        assert.equal(advReport.summary.exitCode, 0);
+        assert.equal(report.summary.mode, 'enforce');
+        assert.equal(report.summary.exitCode, 1);
     });
 
     runTest('MW-16: True Before-vs-After Diff (--before-dir/--after-dir) covers zero, positive, negative, delete, rename & unknown volume', () => {
@@ -343,7 +428,7 @@ try {
         assert.equal(zRep.summary.netMonthlyDeltaUsd, 0);
         assert.equal(zRep.summary.verdict, 'PASS');
 
-        // (b) Positive delta (new leak added)
+        // (b) Positive delta (new leak added) — advisory default exits 0; explicit enforce exits 1
         const pBefore = path.join(tmpBase, 'diff-pos-before');
         const pAfter = path.join(tmpBase, 'diff-pos-after');
         fs.mkdirSync(pBefore, { recursive: true });
@@ -352,10 +437,10 @@ try {
         const pJson = path.join(tmpBase, 'diff-pos.json');
         const pRes = spawnSync(
             process.execPath,
-            [CREDIT_DIFF, '--before-dir', pBefore, '--after-dir', pAfter, '--json', pJson],
+            [CREDIT_DIFF, '--before-dir', pBefore, '--after-dir', pAfter, '--mode', 'enforce', '--json', pJson],
             { encoding: 'utf8' }
         );
-        assert.equal(pRes.status, 1, 'Adding new leak must BLOCK (exit 1)');
+        assert.equal(pRes.status, 1, 'Adding new leak under --mode enforce must BLOCK (exit 1)');
         const pRep = JSON.parse(fs.readFileSync(pJson, 'utf8'));
         assert.equal(pRep.summary.netMonthlyDeltaCredits > 0, true);
         assert.equal(pRep.summary.netMonthlyDeltaUsd > 0, true);
@@ -407,10 +492,10 @@ try {
         const uJson = path.join(tmpBase, 'diff-unknown-vol.json');
         const uRes = spawnSync(
             process.execPath,
-            [CREDIT_DIFF, '--dir', pAfter, '--monthly-volume', 'unknown', '--json', uJson],
+            [CREDIT_DIFF, '--dir', pAfter, '--monthly-volume', 'unknown', '--mode', 'enforce', '--json', uJson],
             { encoding: 'utf8' }
         );
-        assert.equal(uRes.status, 1, 'BLOCK rule must still fire with unknown volume');
+        assert.equal(uRes.status, 1, 'BLOCK rule must still fire under --mode enforce with unknown volume');
         const uRep = JSON.parse(fs.readFileSync(uJson, 'utf8'));
         assert.equal(uRep.summary.volumeBasis, 'UNKNOWN_VOLUME');
         assert.equal(uRep.summary.monthlyVolume, null);
@@ -466,7 +551,10 @@ try {
         assert.equal(ren.netMonthlyDeltaCredits, 0, 'Git pure rename must have 0 net delta');
     });
 
-    runTest('MW-17: Honest RULE-01 messaging & custom --rate-card <json> contract pricing on both CLI tools', () => {
+    runTest('MW-17: Honest RULE-01 messaging, strict --rate-card validation (rejects {} as verified) & contract pricing on both CLIs', () => {
+        const emptyRcPath = path.join(tmpBase, 'empty-rate-card.json');
+        fs.writeFileSync(emptyRcPath, JSON.stringify({}), 'utf8');
+
         const rcPath = path.join(tmpBase, 'custom-rate-card.json');
         fs.writeFileSync(
             rcPath,
@@ -474,7 +562,11 @@ try {
                 usdPerCredit: 0.002,
                 effectiveDate: '2026-12-01',
                 standardActionCredits: 20,
-                sandboxActionCredits: 16
+                voiceActionCredits: 30,
+                sandboxActionCredits: 16,
+                registeredExternalSimpleActionCredits: 2,
+                data360TierModel: 'TIERED_CONTRACT_BAND_A',
+                commitmentBasis: 'MARGINAL_OVERAGE'
             }),
             'utf8'
         );
@@ -486,6 +578,25 @@ try {
             `<?xml version="1.0" encoding="UTF-8"?><Flow><processType>AutoLaunchedFlow</processType><start><object>Case</object><triggerType>RecordAfterSave</triggerType></start><actionCalls><name>A1</name><actionName>PromptX</actionName><actionType>generatePromptResponse</actionType></actionCalls></Flow>`,
             'utf8'
         );
+
+        // MW-17 REV-0002 regression: empty {} --rate-card MUST NEVER claim CONTRACT_RATE_CARD_VERIFIED!
+        const emptyDiffJson = path.join(tmpBase, 'mw17-diff-empty-rc.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--rate-card', emptyRcPath, '--json', emptyDiffJson], {
+            encoding: 'utf8'
+        });
+        const emptyDiffRep = JSON.parse(fs.readFileSync(emptyDiffJson, 'utf8'));
+        assert.equal(emptyDiffRep.summary.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK');
+        assert.equal(emptyDiffRep.summary.rateCardMissingFields.length >= 6, true);
+
+        const emptyScanJson = path.join(tmpBase, 'mw17-scan-empty-rc.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', fixtureDir, '--rate-card', emptyRcPath, '--out', path.join(tmpBase, 'mw17-e.html'), '--json', emptyScanJson],
+            { encoding: 'utf8' }
+        );
+        const emptyScanRep = JSON.parse(fs.readFileSync(emptyScanJson, 'utf8'));
+        assert.equal(emptyScanRep.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK');
+        assert.equal(emptyScanRep.rateCard.missingFields.length >= 6, true);
 
         // cicd-credit-diff default vs custom rate card
         const defDiffJson = path.join(tmpBase, 'mw17-diff-default.json');
@@ -573,8 +684,8 @@ try {
             }`,
             'utf8'
         );
-        const bypassRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', bypassDir], { encoding: 'utf8' });
-        assert.notEqual(bypassRes.status, 0, '@finops-guardrail-exempt comment bypass must be blocked');
+        const bypassRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', bypassDir, '--mode', 'enforce'], { encoding: 'utf8' });
+        assert.notEqual(bypassRes.status, 0, '@finops-guardrail-exempt comment bypass must be blocked in enforce mode');
 
         const safeBulkDir = path.join(tmpBase, 'safe-bulk-pr');
         fs.mkdirSync(safeBulkDir, { recursive: true });
@@ -663,10 +774,10 @@ try {
             'utf8'
         );
         const badStreamJson = path.join(tmpBase, 'bad-stream.json');
-        const badStreamRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', badStreamDir, '--json', badStreamJson], {
+        const badStreamRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', badStreamDir, '--mode', 'enforce', '--json', badStreamJson], {
             encoding: 'utf8'
         });
-        assert.notEqual(badStreamRes.status, 0, 'Aggressive FULL_REFRESH DataStream must BLOCK');
+        assert.notEqual(badStreamRes.status, 0, 'Aggressive FULL_REFRESH DataStream must BLOCK in enforce mode');
         const streamReport = JSON.parse(fs.readFileSync(badStreamJson, 'utf8'));
         assert.equal(streamReport.results[0].findings[0].ruleId, 'RULE-03-AGGRESSIVE-DATASTREAM');
 
@@ -681,14 +792,14 @@ try {
             </GenAiFunction>`,
             'utf8'
         );
-        const nonStrictRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999'], {
+        const nonStrictRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', warnDir, '--mode', 'enforce', '--block-usd', '999999'], {
             encoding: 'utf8'
         });
         assert.equal(nonStrictRes.status, 0, 'WARN should exit 0 without --strict');
-        const strictRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999', '--strict'], {
+        const strictRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', warnDir, '--mode', 'enforce', '--block-usd', '999999', '--strict'], {
             encoding: 'utf8'
         });
-        assert.notEqual(strictRes.status, 0, 'WARN should exit non-zero under --strict');
+        assert.notEqual(strictRes.status, 0, 'WARN should exit non-zero under --mode enforce --strict');
     });
 
     runTest('MW-21: static-security-audit check #8 catches Runtime User allowCreate=true on FinOps_Circuit_Trip__e and passes when removed', () => {

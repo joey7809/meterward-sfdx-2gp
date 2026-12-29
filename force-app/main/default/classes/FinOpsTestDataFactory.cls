@@ -88,6 +88,7 @@ public class FinOpsTestDataFactory {
         public List<Map<String, Object>> mockRows = new List<Map<String, Object>>();
         public List<List<Map<String, Object>>> pagedMockRows = new List<List<Map<String, Object>>>();
         public Boolean throwOnSql = false;
+        public Integer throwOnPageIndex = -1;
         public String sqlErrorMessage = 'Simulated Data 360 query error';
         public Map<String, Object> mockWalletOutput = new Map<String, Object>{
             'available' => true,
@@ -123,6 +124,9 @@ public class FinOpsTestDataFactory {
             if (!this.pagedMockRows.isEmpty()) {
                 Integer idx = this.pageCallIndex;
                 this.pageCallIndex += 1;
+                if (this.throwOnPageIndex >= 0 && idx == this.throwOnPageIndex) {
+                    throw new CalloutException(this.sqlErrorMessage);
+                }
                 return idx < this.pagedMockRows.size()
                     ? this.pagedMockRows[idx]
                     : new List<Map<String, Object>>();

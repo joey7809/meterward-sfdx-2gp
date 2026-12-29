@@ -32,6 +32,9 @@ public with sharing class FinOpsGuardrailEvaluator {
         public Map<String, String> cacheSourceByBot = new Map<String, String>();
         public Set<String> dirtyBots = new Set<String>();
         public Set<String> dirtyDurableBots = new Set<String>();
+        public Set<String> seenOperationKeys = new Set<String>();
+        public List<FinOps_Budget_Counter__c> opDedupeRecordsToInsert =
+            new List<FinOps_Budget_Counter__c>();
         public List<FinOps_Usage_Pulse__e> pulsesToPublish = new List<FinOps_Usage_Pulse__e>();
         public List<FinOps_Circuit_Trip__e> tripsToPublish = new List<FinOps_Circuit_Trip__e>();
         public Set<String> trippedBotsInTx = new Set<String>();

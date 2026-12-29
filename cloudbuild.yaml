@@ -25,11 +25,11 @@ steps:
       - pipefail
       - -c
       - |
-        npm run security:audit | tee out/static-security-audit.log
-        npm run lint
-        npm run lint:slds | tee out/slds-linter.log
+        npm run security:audit 2>&1 | tee out/static-security-audit.log
+        npm run lint 2>&1 | tee out/eslint.log
+        npm run lint:slds 2>&1 | tee out/slds-linter.log
 
-  # 3. LWC Jest Unit & Coverage Gate + CLI & Red-Team Regression Suite + Credit-Diff Gate
+  # 3. LWC Jest Verbose Unit & Coverage Gate + CLI Regression Suite + Linux MW-01/MW-16 Proof
   - id: jest-cli-and-credit-diff
     name: node:22-bookworm
     entrypoint: bash
@@ -38,10 +38,26 @@ steps:
       - pipefail
       - -c
       - |
-        npm run test:unit:coverage | tee out/jest-coverage.log
-        npm run test:cli | tee out/cli-tests.log
+        npm run test:unit:coverage -- --verbose 2>&1 | tee out/jest-coverage.log
+        npm run test:cli 2>&1 | tee out/cli-tests.log
         node scripts/cicd-credit-diff.mjs --dir force-app --output out/cloudbuild-credit-diff.md --json out/cloudbuild-credit-diff.json
         node scripts/sf-credit-leak-scanner.mjs --demo --no-delay --out out/cloudbuild-scanner-demo.html --json out/cloudbuild-scanner-demo.json
+        # MW-01 / MW-16 Linux Container Evidence (provenance verified on node:22-bookworm)
+        mkdir -p /tmp/mw_linux_ev/empty /tmp/mw_linux_ev/bad_amp/flows /tmp/mw_linux_ev/bad_attr/flows /tmp/mw_linux_ev/valid_dummy/flows /tmp/mw_linux_ev/before/flows /tmp/mw_linux_ev/after/flows
+        sed 's/Case Summarizer/Case \& Summarizer/g' samples/bad-runaway-flow.flow-meta.xml > /tmp/mw_linux_ev/bad_amp/flows/BadAmp.flow-meta.xml
+        echo '<Flow attr=unquoted><processType>AutoLaunchedFlow</processType></Flow>' > /tmp/mw_linux_ev/bad_attr/flows/Unquoted.flow-meta.xml
+        sed 's/<start>/<dummy attr="a"\/><start>/' samples/bad-runaway-flow.flow-meta.xml > /tmp/mw_linux_ev/valid_dummy/flows/ValidDummy.flow-meta.xml
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/empty --no-delay --json out/linux_mw01_empty.json --out out/linux_mw01_empty.html 2>&1 | tee out/linux_mw01_empty_console.txt
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/bad_amp --no-delay --json out/linux_mw01_bad_amp.json --out out/linux_mw01_bad_amp.html 2>&1 | tee out/linux_mw01_bad_amp_console.txt
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/bad_attr --no-delay --json out/linux_mw01_bad_attr.json --out out/linux_mw01_bad_attr.html 2>&1 | tee out/linux_mw01_bad_attr_console.txt
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/valid_dummy --no-delay --json out/linux_mw01_valid_dummy.json --out out/linux_mw01_valid_dummy.html 2>&1 | tee out/linux_mw01_valid_dummy_console.txt
+        node scripts/sf-credit-leak-scanner.mjs --project-dir samples --no-delay --json out/linux_mw01_samples.json --out out/linux_mw01_samples.html 2>&1 | tee out/linux_mw01_samples_console.txt
+        cp samples/bad-runaway-flow.flow-meta.xml /tmp/mw_linux_ev/before/flows/Legacy.flow-meta.xml
+        cp samples/bad-runaway-flow.flow-meta.xml /tmp/mw_linux_ev/after/flows/NewLeak.flow-meta.xml
+        node scripts/cicd-credit-diff.mjs --before-dir /tmp/mw_linux_ev/before --after-dir /tmp/mw_linux_ev/after --output out/linux_mw16_default_advisory.md --json out/linux_mw16_default_advisory.json 2>&1 | tee out/linux_mw16_default_advisory_console.txt
+        rm -f /tmp/mw_linux_ev/after/flows/NewLeak.flow-meta.xml
+        node scripts/cicd-credit-diff.mjs --before-dir /tmp/mw_linux_ev/before --after-dir /tmp/mw_linux_ev/after --output out/linux_mw16_delete_negative.md --json out/linux_mw16_delete_negative.json 2>&1 | tee out/linux_mw16_delete_negative_console.txt
+        printf '{"buildId":"%s","commitSha":"%s","nodeVersion":"%s","uname":"%s","timestampUtc":"%s"}\n' "${BUILD_ID}" "${_COMMIT_SHA}" "$$(node -v)" "$$(uname -srm)" "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" > out/build-provenance.json
 
   # 4. Official Salesforce Code Analyzer v5 (AppExchange + Security + PMD + SFGE + Flow) on force-app
   - id: salesforce-code-analyzer-v5
@@ -128,6 +144,7 @@ steps:
 
 substitutions:
   _EVIDENCE_BUCKET: clock-and-comet-android-qa-builds
+  _COMMIT_SHA: UNSET
 
 options:
   logging: CLOUD_LOGGING_ONLY

@@ -29,8 +29,14 @@ public with sharing class FinOpsGuardrailDecisionHelper {
     }
 
     private static Boolean isIdempotentRetry(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
-        return String.isNotBlank(evalCtx.operationId)
-            && String.isNotBlank(evalCtx.state.lastOperationId)
+        if (String.isBlank(evalCtx.operationId)) {
+            return false;
+        }
+        String opKey = FinOpsGuardrailBatchHelper.resolveOperationDedupeKey(evalCtx);
+        if (String.isNotBlank(opKey) && evalCtx.ctx.seenOperationKeys.contains(opKey)) {
+            return true;
+        }
+        return String.isNotBlank(evalCtx.state.lastOperationId)
             && evalCtx.operationId.equals(evalCtx.state.lastOperationId);
     }
 
@@ -146,6 +152,7 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         evalCtx.state.trippedAt = ctx.nowUtc;
         if (String.isNotBlank(evalCtx.operationId)) {
             evalCtx.state.lastOperationId = evalCtx.operationId;
+            recordOperationDedupe(evalCtx);
         }
         ctx.dirtyBots.add(evalCtx.botName);
         if (evalCtx.settings.isEnforced && ctx.durableAvailable) {
@@ -185,10 +192,37 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         evalCtx.state.hourlyActions += evalCtx.unitActions;
         if (String.isNotBlank(evalCtx.operationId)) {
             evalCtx.state.lastOperationId = evalCtx.operationId;
+            recordOperationDedupe(evalCtx);
         }
         evalCtx.ctx.dirtyBots.add(evalCtx.botName);
         if (evalCtx.settings.isEnforced && evalCtx.ctx.durableAvailable) {
             evalCtx.ctx.dirtyDurableBots.add(evalCtx.botName);
+        }
+    }
+
+    private static void recordOperationDedupe(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
+        String opKey = FinOpsGuardrailBatchHelper.resolveOperationDedupeKey(evalCtx);
+        if (String.isBlank(opKey) || evalCtx.ctx.seenOperationKeys.contains(opKey)) {
+            return;
+        }
+        evalCtx.ctx.seenOperationKeys.add(opKey);
+        if (evalCtx.ctx.durableAvailable) {
+            String slug = evalCtx.botName.trim().toLowerCase() + '|' + evalCtx.ctx.dayBucket + '|' + evalCtx.operationId.trim();
+            evalCtx.ctx.opDedupeRecordsToInsert.add(new FinOps_Budget_Counter__c(
+                Counter_Key__c = FinOpsBudgetCounterHelper.buildOperationDedupeKey(
+                    UserInfo.getOrganizationId(),
+                    evalCtx.ctx.runtimeEnv,
+                    slug
+                ),
+                Org_Id__c = UserInfo.getOrganizationId(),
+                Environment_Type__c = evalCtx.ctx.runtimeEnv.left(24),
+                Bot_Api_Name__c = evalCtx.botName.left(80),
+                Utc_Day_Bucket__c = evalCtx.ctx.dayBucket,
+                Utc_Hour_Bucket__c = evalCtx.ctx.hourBucket,
+                Daily_Credits_Reserved__c = evalCtx.estimate.credits,
+                Hourly_Actions_Reserved__c = evalCtx.unitActions,
+                Last_Operation_Id__c = evalCtx.operationId.left(120)
+            ));
         }
     }
 

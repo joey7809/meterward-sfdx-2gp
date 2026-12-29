@@ -34,6 +34,44 @@ public with sharing class FinOpsGuardrailBatchHelper {
             ctx.workingCounters.put(lower, state);
             ctx.cacheSourceByBot.put(lower, FinOpsGuardrailCacheHelper.SOURCE_DURABLE_LOCKED);
         }
+        preloadDurableOperationKeys(requests, ctx);
+    }
+
+    /**
+     * @description Builds the durable per-period operation deduplication key for a request (MW-05).
+     * @param evalCtx Single-request evaluation context.
+     * @return Lowercased Counter_Key__c for (org, env, bot, utcDay, operationId), or null if blank.
+     */
+    public static String resolveOperationDedupeKey(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
+        if (evalCtx == null || String.isBlank(evalCtx.operationId) || String.isBlank(evalCtx.botName)) {
+            return null;
+        }
+        String slug = evalCtx.botName.trim().toLowerCase() + '|' + evalCtx.ctx.dayBucket + '|' + evalCtx.operationId.trim();
+        return FinOpsBudgetCounterHelper.buildOperationDedupeKey(
+            UserInfo.getOrganizationId(),
+            evalCtx.ctx.runtimeEnv,
+            slug
+        ).toLowerCase();
+    }
+
+    private static void preloadDurableOperationKeys(
+        List<FinOpsGuardrailService.GuardrailRequest> requests,
+        FinOpsGuardrailEvaluator.BulkContext ctx
+    ) {
+        Set<String> candidateKeys = new Set<String>();
+        String orgId = UserInfo.getOrganizationId();
+        for (FinOpsGuardrailService.GuardrailRequest req : requests) {
+            if (req == null || String.isBlank(req.botApiName) || String.isBlank(req.operationId)) {
+                continue;
+            }
+            String slug = req.botApiName.trim().toLowerCase() + '|' + ctx.dayBucket + '|' + req.operationId.trim();
+            candidateKeys.add(FinOpsBudgetCounterHelper.buildOperationDedupeKey(orgId, ctx.runtimeEnv, slug));
+        }
+        if (candidateKeys.isEmpty()) {
+            return;
+        }
+        Map<String, FinOps_Budget_Counter__c> existing = FinOpsBudgetCounterHelper.queryCountersByKeys(candidateKeys);
+        ctx.seenOperationKeys.addAll(existing.keySet());
     }
 
     /**
@@ -96,7 +134,7 @@ public with sharing class FinOpsGuardrailBatchHelper {
     }
 
     private static void persistDurableState(FinOpsGuardrailEvaluator.BulkContext ctx) {
-        if (!ctx.durableAvailable || ctx.dirtyDurableBots.isEmpty()) {
+        if (!ctx.durableAvailable || (ctx.dirtyDurableBots.isEmpty() && ctx.opDedupeRecordsToInsert.isEmpty())) {
             return;
         }
         List<FinOps_Budget_Counter__c> toInsert = new List<FinOps_Budget_Counter__c>();
@@ -118,6 +156,9 @@ public with sharing class FinOpsGuardrailBatchHelper {
             } else {
                 toUpdate.add(populated);
             }
+        }
+        if (!ctx.opDedupeRecordsToInsert.isEmpty()) {
+            toInsert.addAll(ctx.opDedupeRecordsToInsert);
         }
         FinOpsBudgetCounterHelper.persistDurableCounters(toInsert, toUpdate);
     }

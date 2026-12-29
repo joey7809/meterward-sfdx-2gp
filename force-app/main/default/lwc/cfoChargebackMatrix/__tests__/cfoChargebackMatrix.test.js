@@ -360,4 +360,70 @@ describe('c-cfo-chargeback-matrix', () => {
             jest.useRealTimers();
         }
     });
+
+    it('MW-19 REV-0002 regression: unifies filtered vs unfiltered CSV export scope and exact exported row count across both origins', async () => {
+        const origCreate = URL.createObjectURL;
+        URL.createObjectURL = undefined;
+        try {
+            const element = createElement('c-cfo-chargeback-matrix', {
+                is: CfoChargebackMatrix
+            });
+            element.defaultBillingPeriod = '2026-12';
+            const exportedEvents = [];
+            element.addEventListener('csvexported', (evt) => exportedEvents.push(evt.detail));
+            document.body.appendChild(element);
+
+            // Server CSV has BOTH Support + Sales (2 data rows)
+            const prebuiltTwoRows = [
+                'BillingPeriodStart,BillingPeriodEnd,ChargeCategory,SubAccountName,BusinessUnit,ResourceName,ConsumedQuantity,ConsumedUnit,BilledCost,BudgetUSD,VarianceUSD,BillingCurrency,ContractRecommendation,FlexAnnualUSD,ProfileAnnualUSD,AELAFloorUSD',
+                '"2026-12-01T00:00:00Z","2027-01-01T00:00:00Z","Usage","Customer Support","Customer Operations","Agentforce_Service_Agent",1040000.0000,"FlexCredits",5200.00,4500.00,700.00,"USD","PROFILE_PRICING_UE",100800.00,78000.00,145000.00',
+                '"2026-12-01T00:00:00Z","2027-01-01T00:00:00Z","Usage","\'=Sales Ops","Revenue & Sales","Agentforce_SDR_Outbound",640000.0000,"FlexCredits",3200.00,3500.00,-300.00,"USD","PROFILE_PRICING_UE",100800.00,78000.00,145000.00'
+            ].join('\n');
+
+            getChargebackMatrix.emit({
+                ...MOCK_MATRIX,
+                focusCsvContent: prebuiltTwoRows
+            });
+            await flushPromises();
+
+            // 1. Unfiltered with server CSV -> exports 2 rows, announces 2
+            element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
+            await flushPromises();
+            let decoded = decodeURIComponent(lastAnchor.href.split(',')[1]);
+            expect(decoded.trim().split('\n').length).toBe(3); // 1 header + 2 rows
+            expect(exportedEvents[0].rowCount).toBe(2);
+            expect(exportedEvents[0].isFiltered).toBe(false);
+
+            // 2. Filtered to "Sales" with prebuilt server CSV -> MUST export ONLY 1 row (Sales) and announce 1!
+            const search = element.shadowRoot.querySelector('[data-testid="department-filter"]');
+            search.dispatchEvent(new CustomEvent('change', { detail: { value: 'Sales' } }));
+            await flushPromises();
+            element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
+            await flushPromises();
+            decoded = decodeURIComponent(lastAnchor.href.split(',')[1]);
+            expect(decoded.trim().split('\n').length).toBe(2); // 1 header + 1 row
+            expect(decoded).toContain('Sales Ops');
+            expect(decoded).not.toContain('Customer Support');
+            expect(exportedEvents[1].rowCount).toBe(1);
+            expect(exportedEvents[1].isFiltered).toBe(true);
+
+            // 3. Filtered to "Sales" with EMPTY server CSV -> identical 1 row exported and announced
+            getChargebackMatrix.emit({
+                ...MOCK_MATRIX,
+                focusCsvContent: ''
+            });
+            await flushPromises();
+            exportChargebackCsv.mockResolvedValueOnce('');
+            element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
+            await flushPromises();
+            decoded = decodeURIComponent(lastAnchor.href.split(',')[1]);
+            expect(decoded.trim().split('\n').length).toBe(2);
+            expect(decoded).toContain('Sales Ops');
+            expect(decoded).not.toContain('Customer Support');
+            expect(exportedEvents[2].rowCount).toBe(1);
+            expect(exportedEvents[2].isFiltered).toBe(true);
+        } finally {
+            URL.createObjectURL = origCreate;
+        }
+    });
 });

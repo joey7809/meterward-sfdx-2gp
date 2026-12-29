@@ -119,19 +119,25 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Execute Pre-Deploy Credit-Diff Estimator (Zero-Egress)
+      - name: Execute Pre-Deploy Credit-Diff Estimator (Zero-Egress, Advisory Default)
         id: credit_diff
         continue-on-error: true
         run: |
+          DIFF_MODE="advisory"
+          if [ "${{ vars.FINOPS_ENFORCE_GATE }}" = "true" ]; then
+            DIFF_MODE="enforce"
+          fi
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git fetch origin "${{ github.base_ref }}" --depth=1
             node scripts/cicd-credit-diff.mjs \
               --git-diff "origin/${{ github.base_ref }}" \
+              --mode "$DIFF_MODE" \
               --output pr-credit-diff-report.md \
               --json pr-credit-diff-report.json
           else
             node scripts/cicd-credit-diff.mjs \
               --dir force-app \
+              --mode "$DIFF_MODE" \
               --output pr-credit-diff-report.md \
               --json pr-credit-diff-report.json
           fi
@@ -176,10 +182,10 @@ jobs:
               });
             }
 
-      - name: Enforce Blocking Gate on High Credit-Burn PRs
-        if: steps.credit_diff.outcome == 'failure'
+      - name: Enforce Blocking Gate on High Credit-Burn PRs (Opt-In After Calibration)
+        if: vars.FINOPS_ENFORCE_GATE == 'true' && steps.credit_diff.outcome == 'failure'
         run: |
-          echo "::error::Pre-Deploy FinOps Credit-Diff Gate BLOCKED this PR due to unmitigated Flex Credit burn risk."
+          echo "::error::Pre-Deploy FinOps Credit-Diff Gate BLOCKED this PR in explicit enforce mode due to unmitigated Flex Credit burn risk."
           exit 1
 
   # ---------------------------------------------------------------------------

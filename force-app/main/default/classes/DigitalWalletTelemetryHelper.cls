@@ -36,8 +36,20 @@ public with sharing class DigitalWalletTelemetryHelper {
         DigitalWalletTelemetryService.TelemetryResult result,
         DigitalWalletTelemetryService.TelemetryQueryOptions opts
     ) {
+        if (result.hasMore == true || result.isComplete == false) {
+            result.status = 'PARTIAL_TRUNCATED';
+            result.isComplete = false;
+            if (String.isBlank(result.statusDetail)) {
+                result.statusDetail = 'Telemetry query reached page cap with additional rows remaining; window is incomplete.';
+            }
+            if (!result.rows.isEmpty()) {
+                result.latestEventAt = extractLatestEventTime(result.rows);
+            }
+            return;
+        }
         if (result.rows.isEmpty()) {
             result.status = 'NO_DATA';
+            result.isComplete = true;
             result.statusDetail = 'No TenantEnrichedUsageEvent__dll rows matched the requested window.';
             return;
         }
@@ -46,9 +58,10 @@ public with sharing class DigitalWalletTelemetryHelper {
         Boolean isStale = (maxHrs > 0 && result.latestEventAt != null
             && result.latestEventAt < Datetime.now().addHours(-maxHrs));
         result.status = isStale ? 'STALE_DATA' : 'OK';
+        result.isComplete = !isStale;
         result.statusDetail = isStale
             ? ('Latest telemetry timestamp is older than ' + maxHrs + ' hours.')
-            : ('Retrieved ' + result.rows.size() + ' telemetry row(s).');
+            : ('Retrieved complete window of ' + result.rows.size() + ' telemetry row(s).');
     }
 
     /**

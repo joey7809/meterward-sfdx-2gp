@@ -76,7 +76,7 @@ public with sharing class DigitalWalletTelemetryService {
      * @description Explicit telemetry query envelope preventing silent exception-to-zero masking.
      */
     public class TelemetryResult {
-        /** @description Explicit status: OK, ERROR, INSUFFICIENT_PERMISSION, STALE_DATA, or NO_DATA. */
+        /** @description Explicit status: OK, PARTIAL_TRUNCATED, ERROR, INSUFFICIENT_PERMISSION, STALE_DATA, or NO_DATA. */
         public String status;
         /** @description Diagnostic detail for error, permission, staleness, or pagination states. */
         public String statusDetail;
@@ -84,6 +84,10 @@ public with sharing class DigitalWalletTelemetryService {
         public List<TelemetryUsageRow> rows;
         /** @description True when maxPages was reached while additional rows may remain. */
         public Boolean hasMore;
+        /** @description True ONLY when the query completed cleanly through the final partial page with zero errors. */
+        public Boolean isComplete;
+        /** @description Total SQL pages fetched during this call. */
+        public Integer pagesFetched;
         /** @description Next offset for continued pagination when hasMore is true. */
         public Integer nextOffset;
         /** @description Timestamp cursor of the last fetched row for cursor pagination. */
@@ -100,6 +104,8 @@ public with sharing class DigitalWalletTelemetryService {
             this.status = 'NO_DATA';
             this.rows = new List<TelemetryUsageRow>();
             this.hasMore = false;
+            this.isComplete = false;
+            this.pagesFetched = 0;
             this.nextOffset = 0;
             this.queriedAt = Datetime.now();
         }
@@ -282,6 +288,51 @@ public with sharing class DigitalWalletTelemetryService {
     }
 
     /**
+     * @description Iterates verifiable continuation batches across deterministic composite-ordered pages
+     *              until the entire requested window completes or the governor-safe continuation cap is hit (MW-07).
+     * @param options                Base TelemetryQueryOptions specifying dates, filters, and pageSize.
+     * @param maxContinuationBatches Maximum continuation rounds (1..10; defaults to 4).
+     * @return Combined TelemetryResult with truthful isComplete, hasMore, and status flags.
+     */
+    public TelemetryResult queryCompleteUsageTelemetry(
+        TelemetryQueryOptions options,
+        Integer maxContinuationBatches
+    ) {
+        TelemetryQueryOptions safeOpts = DigitalWalletSqlBuilder.normalizeOptions(options);
+        Integer safeBatches = (maxContinuationBatches == null || maxContinuationBatches <= 0)
+            ? 4
+            : Math.min(10, maxContinuationBatches);
+        TelemetryResult combined = new TelemetryResult();
+        Integer currentOffset = Math.max(0, safeOpts.offset == null ? 0 : safeOpts.offset);
+
+        for (Integer batchIdx = 0; batchIdx < safeBatches; batchIdx++) {
+            safeOpts.offset = currentOffset;
+            TelemetryResult chunk = queryUsageTelemetry(safeOpts);
+            combined.pagesFetched += chunk.pagesFetched;
+            if (chunk.status == 'ERROR' || chunk.status == 'INSUFFICIENT_PERMISSION') {
+                combined.status = chunk.status;
+                combined.statusDetail = chunk.statusDetail;
+                combined.isComplete = false;
+                combined.hasMore = false;
+                this.lastTelemetryResult = combined;
+                return combined;
+            }
+            combined.rows.addAll(chunk.rows);
+            combined.hasMore = chunk.hasMore;
+            combined.isComplete = chunk.isComplete;
+            combined.nextOffset = chunk.nextOffset;
+            combined.nextCursor = chunk.nextCursor;
+            if (chunk.hasMore != true) {
+                break;
+            }
+            currentOffset = chunk.nextOffset;
+        }
+        DigitalWalletTelemetryHelper.finalizeStatus(combined, safeOpts);
+        this.lastTelemetryResult = combined;
+        return combined;
+    }
+
+    /**
      * @description Convenience overload returning explicit TelemetryResult for a date range and optional bot filter.
      * @param startDate        Inclusive UTC start date.
      * @param endDate          Inclusive UTC end date.
@@ -358,7 +409,10 @@ public with sharing class DigitalWalletTelemetryService {
                 opts,
                 result
             );
+            result.pagesFetched += 1;
             if (result.status == 'ERROR' || result.status == 'INSUFFICIENT_PERMISSION') {
+                result.isComplete = false;
+                result.hasMore = false;
                 return;
             }
             List<TelemetryUsageRow> mapped = DigitalWalletTelemetryHelper.mapUsageRows(pageRows);
@@ -366,11 +420,19 @@ public with sharing class DigitalWalletTelemetryService {
             currentOffset += pageRows.size();
             if (pageRows.size() < pageSize) {
                 result.hasMore = false;
+                result.isComplete = true;
+                result.nextOffset = currentOffset;
                 return;
             }
             result.hasMore = (page == maxPages - 1);
+            result.isComplete = false;
             result.nextOffset = currentOffset;
             result.nextCursor = mapped.isEmpty() ? null : mapped[mapped.size() - 1].eventTime;
+            if (result.hasMore == true) {
+                result.status = 'PARTIAL_TRUNCATED';
+                result.statusDetail = 'Pagination reached maxPages=' + maxPages
+                    + ' with additional rows remaining; continue from nextOffset=' + currentOffset + '.';
+            }
         }
     }
 

@@ -88,6 +88,21 @@ public with sharing class InvoiceDisputeAuditService {
         this(new DigitalWalletTelemetryService());
     }
 
+    @TestVisible
+    private static Integer testPageSizeOverride;
+
+    @TestVisible
+    private static Integer testMaxPagesOverride;
+
+    @TestVisible
+    private static Integer testMaxContinuationBatchesOverride;
+
+    /** @description Explicit status returned by the last DLO telemetry query (MW-20). */
+    public String lastTelemetryStatus;
+
+    /** @description True ONLY when the last DLO telemetry query completed cleanly with zero truncation (MW-20). */
+    public Boolean lastTelemetryComplete = false;
+
     /**
      * @description Dependency-injection constructor for unit tests and mock SQL gateways.
      * @param service DigitalWalletTelemetryService instance.
@@ -111,13 +126,19 @@ public with sharing class InvoiceDisputeAuditService {
     ) {
         String safePeriod = normalizePeriod(auditPeriod);
         OrderFormContract safeContract = (contract == null) ? new OrderFormContract() : contract;
-        Date startDate = parsePeriodStart(safePeriod);
-        Date endDate = startDate.addMonths(1).addDays(-1);
+        List<FinOps_Invoice_Discrepancy__c> findings = new List<FinOps_Invoice_Discrepancy__c>();
 
-        List<DigitalWalletTelemetryService.TelemetryUsageRow> rows =
-            this.telemetryService.getUsageTelemetryFromDlo(startDate, endDate, null);
+        // 1. DLO Usage-Based Reconciliation — strictly gated on COMPLETE, error-free telemetry (MW-20).
+        //    Page-2 failures, permission errors, stale reads, or >10,000-row truncations NEVER persist partial findings!
+        DigitalWalletTelemetryService.TelemetryResult telResult = fetchCompletePeriodTelemetry(safePeriod);
+        this.lastTelemetryStatus = telResult.status;
+        this.lastTelemetryComplete = (telResult.isComplete == true && telResult.hasMore != true
+            && (telResult.status == 'OK' || telResult.status == 'NO_DATA'));
+        if (this.lastTelemetryComplete) {
+            findings.addAll(evaluateTelemetryRows(safePeriod, telResult.rows, safeContract));
+        }
 
-        List<FinOps_Invoice_Discrepancy__c> findings = evaluateTelemetryRows(safePeriod, rows, safeContract);
+        // 2. Independent Contracted-vs-Billed Totals Check — evaluated separately from DLO row completeness.
         FinOps_Invoice_Discrepancy__c periodVariance =
             InvoiceDisputeAuditHelper.evaluateInvoiceTotalsVariance(safePeriod, safeContract);
         if (periodVariance != null) {
@@ -128,6 +149,42 @@ public with sharing class InvoiceDisputeAuditService {
             return persistDiscrepancies(findings);
         }
         return findings;
+    }
+
+    /**
+     * @description Executes ONLY the independent contracted-vs-billed invoice totals comparison
+     *              without depending on DLO row completeness (MW-20 separation).
+     * @param auditPeriod Billing period formatted YYYY-MM.
+     * @param contract    OrderFormContract containing contracted and billed period totals.
+     * @return Potential discrepancy record if billed total exceeds contracted entitlement, else null.
+     */
+    public FinOps_Invoice_Discrepancy__c auditContractTotalsOnly(
+        String auditPeriod,
+        OrderFormContract contract
+    ) {
+        return InvoiceDisputeAuditHelper.evaluateInvoiceTotalsVariance(
+            normalizePeriod(auditPeriod),
+            (contract == null) ? new OrderFormContract() : contract
+        );
+    }
+
+    private DigitalWalletTelemetryService.TelemetryResult fetchCompletePeriodTelemetry(String safePeriod) {
+        Date startDate = parsePeriodStart(safePeriod);
+        Date endDate = startDate.addMonths(1).addDays(-1);
+        DigitalWalletTelemetryService.TelemetryQueryOptions opts =
+            new DigitalWalletTelemetryService.TelemetryQueryOptions();
+        opts.startDate = startDate;
+        opts.endDate = endDate;
+        if (Test.isRunningTest() && testPageSizeOverride != null) {
+            opts.pageSize = testPageSizeOverride;
+        }
+        if (Test.isRunningTest() && testMaxPagesOverride != null) {
+            opts.maxPages = testMaxPagesOverride;
+        }
+        Integer maxBatches = (Test.isRunningTest() && testMaxContinuationBatchesOverride != null)
+            ? testMaxContinuationBatchesOverride
+            : 4;
+        return this.telemetryService.queryCompleteUsageTelemetry(opts, maxBatches);
     }
 
     /**

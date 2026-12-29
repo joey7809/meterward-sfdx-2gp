@@ -130,6 +130,45 @@ private class FinOpsGuardrailServiceTest {
             Assert.isFalse(d2.allowed, 'Second 20-credit request against 100/100 must be blocked even after cache clear.');
             Assert.areEqual('BLOCKED', d2.decision, 'Second concurrent request must return BLOCKED.');
             Assert.isTrue(d2.circuitTripped, 'Breaching daily cap must trip durable circuit.');
+
+            // MW-05 REV-0002 regression: interleaved A -> B -> A must reserve 40 unique credits (NOT 60!)
+            FinOpsTestDataFactory.PolicySpec abaSpec = newPolicySpec('Aba_Bot', 'CC-2100-SERVICE', 'HARD_STOP');
+            abaSpec.dailyCap = 100;
+            abaSpec.hourlyCap = 50;
+            FinOpsGuardrailService.testPoliciesByBot.put('aba_bot', FinOpsTestDataFactory.buildPolicy(abaSpec));
+
+            FinOpsGuardrailService.GuardrailRequest reqA1 = new FinOpsGuardrailService.GuardrailRequest();
+            reqA1.botApiName = 'Aba_Bot';
+            reqA1.actionType = 'STANDARD_ACTION';
+            reqA1.operationId = 'OP-A';
+            FinOpsGuardrailService.GuardrailRequest reqB = new FinOpsGuardrailService.GuardrailRequest();
+            reqB.botApiName = 'Aba_Bot';
+            reqB.actionType = 'STANDARD_ACTION';
+            reqB.operationId = 'OP-B';
+            FinOpsGuardrailService.GuardrailRequest reqA2 = new FinOpsGuardrailService.GuardrailRequest();
+            reqA2.botApiName = 'Aba_Bot';
+            reqA2.actionType = 'STANDARD_ACTION';
+            reqA2.operationId = 'OP-A';
+
+            FinOpsGuardrailService.checkBudget(reqA1);
+            FinOpsGuardrailService.checkBudget(reqB);
+            FinOpsGuardrailService.GuardrailDecision abaDup = FinOpsGuardrailService.checkBudget(reqA2);
+            Assert.isTrue(abaDup.allowed, 'Duplicate interleaved OP-A must succeed idempotently.');
+            Assert.isTrue(abaDup.reason.contains('Idempotent'), 'Interleaved A-B-A must report idempotent retry.');
+            Assert.areEqual(60, abaDup.remainingDailyCredits, 'A(20) + B(20) + dup A must reserve 40 unique credits (60 remaining of 100).');
+
+            // MW-05 UTC day rollover must NOT restore prior UTC day lastOperationId
+            FinOps_Budget_Counter__c priorDayRec = new FinOps_Budget_Counter__c(
+                Utc_Day_Bucket__c = '20260101',
+                Utc_Hour_Bucket__c = '2026010100',
+                Daily_Credits_Reserved__c = 80,
+                Hourly_Actions_Reserved__c = 4,
+                Last_Operation_Id__c = 'OP-YESTERDAY'
+            );
+            FinOpsGuardrailService.CounterState rolled =
+                FinOpsBudgetCounterHelper.toCounterState(priorDayRec, nowUtc.formatGmt('yyyyMMdd'), nowUtc.formatGmt('yyyyMMddHH'));
+            Assert.areEqual(0, rolled.dailyCredits, 'UTC day rollover must reset dailyCredits to 0.');
+            Assert.isNull(rolled.lastOperationId, 'UTC day rollover must clear prior UTC day lastOperationId.');
         }
     }
 

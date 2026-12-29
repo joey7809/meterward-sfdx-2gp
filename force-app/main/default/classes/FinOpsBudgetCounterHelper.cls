@@ -55,6 +55,17 @@ public with sharing class FinOpsBudgetCounterHelper {
     }
 
     /**
+     * @description Builds a durable per-period operation deduplication key for A-B-A idempotency (MW-05).
+     * @param orgId      Salesforce Organization Id.
+     * @param envType    Runtime environment label.
+     * @param dedupeSlug Composite slug formatted botLower|utcDayBucket|operationId.
+     * @return Deterministic Counter_Key__c string scoped to org, env, bot, UTC day, and operationId.
+     */
+    public static String buildOperationDedupeKey(String orgId, String envType, String dedupeSlug) {
+        return FinOpsBudgetCounterStore.buildOperationDedupeKey(orgId, envType, dedupeSlug);
+    }
+
+    /**
      * @description Builds a Watchdog deduplication key scoped to org, environment, and slug.
      * @param orgId      Salesforce Organization Id.
      * @param envType    Runtime environment label.
@@ -162,7 +173,8 @@ public with sharing class FinOpsBudgetCounterHelper {
         if (rec == null) {
             return state;
         }
-        if (rec.Utc_Day_Bucket__c == dayBucket && rec.Daily_Credits_Reserved__c != null) {
+        Boolean sameUtcDay = (rec.Utc_Day_Bucket__c == dayBucket);
+        if (sameUtcDay && rec.Daily_Credits_Reserved__c != null) {
             state.dailyCredits = rec.Daily_Credits_Reserved__c;
         }
         if (rec.Utc_Hour_Bucket__c == hourBucket && rec.Hourly_Actions_Reserved__c != null) {
@@ -171,7 +183,8 @@ public with sharing class FinOpsBudgetCounterHelper {
         state.isTripped = (rec.Is_Tripped__c == true);
         state.trippedReason = rec.Tripped_Reason__c;
         state.trippedAt = rec.Tripped_At__c;
-        state.lastOperationId = rec.Last_Operation_Id__c;
+        // MW-05: Never carry previous UTC day's lastOperationId across UTC day rollover!
+        state.lastOperationId = sameUtcDay ? rec.Last_Operation_Id__c : null;
         return state;
     }
 

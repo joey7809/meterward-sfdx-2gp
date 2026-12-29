@@ -181,6 +181,49 @@ private class DigitalWalletTelemetryServiceTest {
         }
     }
 
+    @IsTest
+    static void testCompositeOrderingPartialTruncatedAndContinuationDrain() {
+        User auditorUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud7', 'FinOps_Guard_Auditor');
+        String orgId = UserInfo.getOrganizationId();
+        String sameTs = String.valueOf(Date.today()) + 'T12:00:00Z';
+
+        System.runAs(auditorUser) {
+            // 1. Truncated single call exceeding maxPages MUST return PARTIAL_TRUNCATED + isComplete=false (MW-07)
+            FinOpsTestDataFactory.MockSqlQueryGateway truncSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            truncSql.pagedMockRows = new List<List<Map<String, Object>>>{
+                new List<Map<String, Object>>{ buildRefRow(sameTs, 'Bot_A|' + orgId, 100), buildRefRow(sameTs, 'Bot_B|' + orgId, 100) },
+                new List<Map<String, Object>>{ buildRefRow(sameTs, 'Bot_C|' + orgId, 100), buildRefRow(sameTs, 'Bot_D|' + orgId, 100) },
+                new List<Map<String, Object>>{ buildRefRow(sameTs, 'Bot_E|' + orgId, 50000) }
+            };
+            DigitalWalletTelemetryService svc = new DigitalWalletTelemetryService(truncSql);
+            DigitalWalletTelemetryService.TelemetryQueryOptions opts =
+                new DigitalWalletTelemetryService.TelemetryQueryOptions();
+            opts.startDate = Date.today().addDays(-1);
+            opts.endDate = Date.today();
+            opts.pageSize = 2;
+            opts.maxPages = 2;
+
+            DigitalWalletTelemetryService.TelemetryResult partial = svc.queryUsageTelemetry(opts);
+            Assert.areEqual('PARTIAL_TRUNCATED', partial.status, 'Truncated read hitting maxPages must return PARTIAL_TRUNCATED.');
+            Assert.isTrue(partial.hasMore, 'Truncated read must report hasMore=true.');
+            Assert.isFalse(partial.isComplete, 'Truncated read must report isComplete=false.');
+            Assert.isTrue(
+                truncSql.capturedSqlQueries[0].contains('ORDER BY eventtime__c ASC, orgid__c ASC'),
+                'SQL must enforce deterministic composite tie-breaker ordering.'
+            );
+
+            // 2. queryCompleteUsageTelemetry drains continuation batches cleanly to capture final row
+            FinOpsTestDataFactory.MockSqlQueryGateway fullSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            fullSql.pagedMockRows = truncSql.pagedMockRows;
+            DigitalWalletTelemetryService fullSvc = new DigitalWalletTelemetryService(fullSql);
+            DigitalWalletTelemetryService.TelemetryResult full = fullSvc.queryCompleteUsageTelemetry(opts, 4);
+            Assert.areEqual('OK', full.status, 'Complete continuation drain must return OK.');
+            Assert.isTrue(full.isComplete, 'Complete continuation drain must set isComplete=true.');
+            Assert.isFalse(full.hasMore, 'Complete continuation drain must set hasMore=false.');
+            Assert.areEqual(5, full.rows.size(), 'Continuation must retrieve all 5 rows including final page row.');
+        }
+    }
+
     private static Map<String, Object> buildRefRow(
         String eventTime,
         String botAndOrg,

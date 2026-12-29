@@ -16,6 +16,15 @@ public with sharing class FinOpsAnomalyWatchdogScheduler implements Schedulable 
     @TestVisible
     private static DigitalWalletTelemetryService testTelemetryServiceOverride;
 
+    @TestVisible
+    private static Integer testPageSizeOverride;
+
+    @TestVisible
+    private static Integer testMaxPagesOverride;
+
+    @TestVisible
+    private static Integer testMaxContinuationBatchesOverride;
+
     /**
      * @description Schedulable entry point executing a single bulkified watchdog anomaly scan.
      * @param sc Salesforce SchedulableContext supplied by the scheduler runtime.
@@ -37,15 +46,34 @@ public with sharing class FinOpsAnomalyWatchdogScheduler implements Schedulable 
         opts.startDate = todayUtc.addDays(-1);
         opts.endDate = todayUtc;
         opts.orgIdFilter = UserInfo.getOrganizationId();
+        if (Test.isRunningTest() && testPageSizeOverride != null) {
+            opts.pageSize = testPageSizeOverride;
+        }
+        if (Test.isRunningTest() && testMaxPagesOverride != null) {
+            opts.maxPages = testMaxPagesOverride;
+        }
+        Integer maxBatches = (Test.isRunningTest() && testMaxContinuationBatchesOverride != null)
+            ? testMaxContinuationBatchesOverride
+            : 4;
 
-        DigitalWalletTelemetryService.TelemetryResult result = telemetrySvc.queryUsageTelemetry(opts);
+        // MW-10: Drain continuation pages before closing window; NEVER advance watermark if partial/truncated!
+        DigitalWalletTelemetryService.TelemetryResult result =
+            telemetrySvc.queryCompleteUsageTelemetry(opts, maxBatches);
         if (result.status == 'ERROR'
             || result.status == 'INSUFFICIENT_PERMISSION'
             || result.status == 'STALE_DATA') {
             FinOpsWatchdogHelper.logTelemetryDegradation(result);
             return 0;
         }
-        return FinOpsWatchdogHelper.evaluateAndProcessRows(result.rows, DEFAULT_BASELINE_CREDITS);
+        Boolean windowComplete = (result.isComplete == true && result.hasMore != true);
+        if (!windowComplete) {
+            FinOpsWatchdogHelper.logTelemetryDegradation(result);
+        }
+        return FinOpsWatchdogHelper.evaluateAndProcessRowsWithStatus(
+            result.rows,
+            DEFAULT_BASELINE_CREDITS,
+            windowComplete ? 'COMPLETE' : 'PARTIAL'
+        );
     }
 
     /**

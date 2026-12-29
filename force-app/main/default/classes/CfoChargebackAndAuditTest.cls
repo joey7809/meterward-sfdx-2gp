@@ -473,4 +473,93 @@ private class CfoChargebackAndAuditTest {
             Assert.isTrue(chargebackBlocked, 'Auditor must receive AuraHandledException on runChargebackNow.');
         }
     }
+
+    @IsTest
+    static void testInvoiceAuditAbortsUsagePersistenceOnPage2ErrorAndTruncation() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud20', 'FinOps_Guard_Admin');
+        String orgId = UserInfo.getOrganizationId();
+
+        System.runAs(adminUser) {
+            InvoiceDisputeAuditService.OrderFormContract contract = new InvoiceDisputeAuditService.OrderFormContract();
+            contract.orderFormReference = 'OF-MW20-TEST';
+            contract.contractedPeriodCredits = 100000;
+            contract.billedPeriodCredits = 150000;
+
+            // 1. Page-2 SQL failure must abort DLO usage-based findings while contract-total check remains separate
+            FinOpsTestDataFactory.MockSqlQueryGateway errPage2Sql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            errPage2Sql.pagedMockRows = new List<List<Map<String, Object>>>{
+                new List<Map<String, Object>>{
+                    new Map<String, Object>{
+                        'eventtime__c' => '2026-05-01T10:00:00Z',
+                        'resourceidorapiname__c' => 'Data360_CXI_Enrichment_Agent',
+                        'unitsconsumed__c' => 50000,
+                        'unittype__c' => 'FLEX_CREDITS',
+                        'orgid__c' => orgId,
+                        'environmenttype__c' => 'SANDBOX'
+                    }
+                },
+                new List<Map<String, Object>>()
+            };
+            errPage2Sql.throwOnPageIndex = 1;
+            errPage2Sql.sqlErrorMessage = 'Transient page-2 SQL timeout';
+
+            InvoiceDisputeAuditService.testPageSizeOverride = 1;
+            InvoiceDisputeAuditService.testMaxPagesOverride = 2;
+            InvoiceDisputeAuditService.testMaxContinuationBatchesOverride = 1;
+
+            InvoiceDisputeAuditService errSvc =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(errPage2Sql));
+            List<FinOps_Invoice_Discrepancy__c> errFindings =
+                errSvc.auditPeriodAgainstOrderForm('2026-05', contract, false);
+            Assert.areEqual('ERROR', errSvc.lastTelemetryStatus, 'Page-2 failure must record ERROR status.');
+            Assert.isFalse(errSvc.lastTelemetryComplete, 'Page-2 failure must mark lastTelemetryComplete=false.');
+            Assert.areEqual(1, errFindings.size(), 'Only independent contract-totals variance may return; 0 usage-based findings.');
+            Assert.areEqual('RATE_CARD_MISMATCH', errFindings[0].Discrepancy_Type__c, 'Independent totals check stays isolated.');
+
+            // 2. Truncated month (>maxPages with hasMore=true) must NOT persist usage-based discrepancies
+            FinOpsTestDataFactory.MockSqlQueryGateway truncSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            truncSql.pagedMockRows = new List<List<Map<String, Object>>>{
+                new List<Map<String, Object>>{
+                    new Map<String, Object>{
+                        'eventtime__c' => '2026-05-02T10:00:00Z',
+                        'resourceidorapiname__c' => 'Sandbox_Bot',
+                        'unitsconsumed__c' => 80000,
+                        'unittype__c' => 'FLEX_CREDITS',
+                        'orgid__c' => orgId,
+                        'environmenttype__c' => 'SANDBOX'
+                    }
+                },
+                new List<Map<String, Object>>{
+                    new Map<String, Object>{
+                        'eventtime__c' => '2026-05-03T10:00:00Z',
+                        'resourceidorapiname__c' => 'Sandbox_Bot',
+                        'unitsconsumed__c' => 80000,
+                        'unittype__c' => 'FLEX_CREDITS',
+                        'orgid__c' => orgId,
+                        'environmenttype__c' => 'SANDBOX'
+                    }
+                }
+            };
+            InvoiceDisputeAuditService.testMaxPagesOverride = 1;
+            InvoiceDisputeAuditService.testMaxContinuationBatchesOverride = 1;
+
+            InvoiceDisputeAuditService truncSvc =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(truncSql));
+            InvoiceDisputeAuditService.OrderFormContract noTotalsContract =
+                new InvoiceDisputeAuditService.OrderFormContract();
+            List<FinOps_Invoice_Discrepancy__c> truncFindings =
+                truncSvc.auditPeriodAgainstOrderForm('2026-05', noTotalsContract, false);
+            Assert.areEqual('PARTIAL_TRUNCATED', truncSvc.lastTelemetryStatus, 'Truncated read must report PARTIAL_TRUNCATED.');
+            Assert.isFalse(truncSvc.lastTelemetryComplete, 'Truncated read must mark lastTelemetryComplete=false.');
+            Assert.areEqual(0, truncFindings.size(), 'Truncated DLO month must persist 0 usage-based discrepancies.');
+            Assert.isNotNull(
+                truncSvc.auditContractTotalsOnly('2026-05', contract),
+                'Independent auditContractTotalsOnly must remain executable without DLO rows.'
+            );
+
+            InvoiceDisputeAuditService.testPageSizeOverride = null;
+            InvoiceDisputeAuditService.testMaxPagesOverride = null;
+            InvoiceDisputeAuditService.testMaxContinuationBatchesOverride = null;
+        }
+    }
 }

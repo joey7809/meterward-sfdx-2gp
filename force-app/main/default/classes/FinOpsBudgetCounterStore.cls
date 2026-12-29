@@ -5,6 +5,7 @@
 public with sharing class FinOpsBudgetCounterStore {
 
     private static final String GUARDRAIL_PREFIX = 'GR|';
+    private static final String OPERATION_DEDUPE_PREFIX = 'OPDEDUP|';
     private static final String WATCHDOG_WATERMARK_PREFIX = 'WDWM|';
     private static final String WATCHDOG_DEDUPE_PREFIX = 'WDDEDUP|';
     private static final Integer MAX_KEY_LENGTH = 120;
@@ -34,6 +35,20 @@ public with sharing class FinOpsBudgetCounterStore {
      */
     public static String buildWatchdogWatermarkKey(String orgId, String envType) {
         return boundKey(WATCHDOG_WATERMARK_PREFIX + formatScope(orgId, envType));
+    }
+
+    /**
+     * @description Builds a durable per-period operation deduplication key (MW-05 A-B-A safe).
+     * @param orgId      Salesforce Organization Id.
+     * @param envType    Runtime environment label.
+     * @param dedupeSlug Composite slug formatted botLower|utcDayBucket|operationId.
+     * @return Deterministic operation deduplication Counter_Key__c string.
+     */
+    public static String buildOperationDedupeKey(String orgId, String envType, String dedupeSlug) {
+        String digest = EncodingUtil.convertToHex(
+            Crypto.generateDigest('SHA-256', Blob.valueOf(String.valueOf(dedupeSlug)))
+        ).substring(0, 32);
+        return boundKey(OPERATION_DEDUPE_PREFIX + formatScope(orgId, envType) + '|' + digest);
     }
 
     /**

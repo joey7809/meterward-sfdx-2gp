@@ -166,7 +166,7 @@ function formatSignedUsd(amount) {
 
 function loadRateCard(rateCardPath) {
     if (!rateCardPath) {
-        return { ...DEFAULT_RATE_CARD };
+        return { ...DEFAULT_RATE_CARD, MISSING_FIELDS: [] };
     }
     const absPath = path.resolve(rateCardPath);
     if (!fs.existsSync(absPath)) {
@@ -178,44 +178,93 @@ function loadRateCard(rateCardPath) {
     } catch (err) {
         throw new Error(`Invalid JSON in --rate-card "${absPath}": ${err.message}`);
     }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error(`Invalid --rate-card "${absPath}": root JSON value must be an object.`);
+    }
 
-    const packSize = Number(raw.packSizeCredits ?? raw.PACK_SIZE_CREDITS ?? DEFAULT_RATE_CARD.PACK_SIZE_CREDITS);
-    const packPrice = Number(raw.packPriceUsd ?? raw.PACK_PRICE_USD ?? DEFAULT_RATE_CARD.PACK_PRICE_USD);
-    const usdPerCreditRaw = raw.usdPerCredit ?? raw.USD_PER_CREDIT;
-    const usdPerCredit =
-        usdPerCreditRaw !== undefined
-            ? Number(usdPerCreditRaw)
-            : packSize > 0
-              ? packPrice / packSize
-              : DEFAULT_RATE_CARD.USD_PER_CREDIT;
+    // MW-17: Strict contract verification — empty {} or incomplete JSON NEVER returns CONTRACT_RATE_CARD_VERIFIED!
+    const missingFields = [];
+    const usdRaw = raw.usdPerCredit ?? raw.USD_PER_CREDIT;
+    const packSizeRaw = raw.packSizeCredits ?? raw.PACK_SIZE_CREDITS;
+    const packPriceRaw = raw.packPriceUsd ?? raw.PACK_PRICE_USD;
+    const hasUsd = usdRaw !== undefined && Number.isFinite(Number(usdRaw)) && Number(usdRaw) > 0;
+    const hasPack =
+        packSizeRaw !== undefined &&
+        packPriceRaw !== undefined &&
+        Number.isFinite(Number(packSizeRaw)) &&
+        Number(packSizeRaw) > 0 &&
+        Number.isFinite(Number(packPriceRaw)) &&
+        Number(packPriceRaw) > 0;
+    if (!hasUsd && !hasPack) {
+        missingFields.push('usdPerCredit (or packSizeCredits + packPriceUsd)');
+    }
+
+    const effDateRaw = raw.effectiveDate ?? raw.EFFECTIVE_DATE;
+    const effDate = typeof effDateRaw === 'string' ? effDateRaw.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(effDate)) {
+        missingFields.push('effectiveDate (YYYY-MM-DD)');
+    }
+
+    const stdRaw = raw.standardActionCredits ?? raw.STANDARD_ACTION_CREDITS;
+    const voiceRaw = raw.voiceActionCredits ?? raw.VOICE_ACTION_CREDITS;
+    const sbxRaw = raw.sandboxActionCredits ?? raw.SANDBOX_ACTION_CREDITS;
+    const extRaw = raw.registeredExternalSimpleActionCredits ?? raw.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS;
+    const data360ModelRaw = raw.data360TierModel ?? raw.DATA_360_TIER_MODEL;
+    const commitmentRaw = raw.commitmentBasis ?? raw.COMMITMENT_BASIS;
+
+    if (stdRaw === undefined || !Number.isFinite(Number(stdRaw)) || Number(stdRaw) <= 0) {
+        missingFields.push('standardActionCredits');
+    }
+    if (voiceRaw === undefined || !Number.isFinite(Number(voiceRaw)) || Number(voiceRaw) <= 0) {
+        missingFields.push('voiceActionCredits');
+    }
+    if (sbxRaw === undefined || !Number.isFinite(Number(sbxRaw)) || Number(sbxRaw) <= 0) {
+        missingFields.push('sandboxActionCredits');
+    }
+    if (extRaw === undefined || !Number.isFinite(Number(extRaw)) || Number(extRaw) < 0) {
+        missingFields.push('registeredExternalSimpleActionCredits');
+    }
+    if (typeof data360ModelRaw !== 'string' || !data360ModelRaw.trim()) {
+        missingFields.push('data360TierModel');
+    }
+    if (typeof commitmentRaw !== 'string' || !commitmentRaw.trim()) {
+        missingFields.push('commitmentBasis');
+    }
+
+    const packSize = hasPack ? Number(packSizeRaw) : DEFAULT_RATE_CARD.PACK_SIZE_CREDITS;
+    const packPrice = hasPack ? Number(packPriceRaw) : DEFAULT_RATE_CARD.PACK_PRICE_USD;
+    const usdPerCredit = hasUsd ? Number(usdRaw) : hasPack ? packPrice / packSize : DEFAULT_RATE_CARD.USD_PER_CREDIT;
 
     if (!Number.isFinite(usdPerCredit) || usdPerCredit <= 0) {
         throw new Error(`Invalid usdPerCredit in --rate-card "${absPath}". Must be a positive number.`);
     }
 
+    const isComplete = missingFields.length === 0;
     return {
         ...DEFAULT_RATE_CARD,
         USD_PER_CREDIT: usdPerCredit,
         PACK_SIZE_CREDITS: Number.isFinite(packSize) && packSize > 0 ? packSize : DEFAULT_RATE_CARD.PACK_SIZE_CREDITS,
         PACK_PRICE_USD: Number.isFinite(packPrice) && packPrice > 0 ? packPrice : usdPerCredit * 100000,
-        STANDARD_ACTION_CREDITS: Number(
-            raw.standardActionCredits ?? raw.STANDARD_ACTION_CREDITS ?? DEFAULT_RATE_CARD.STANDARD_ACTION_CREDITS
-        ),
-        VOICE_ACTION_CREDITS: Number(
-            raw.voiceActionCredits ?? raw.VOICE_ACTION_CREDITS ?? DEFAULT_RATE_CARD.VOICE_ACTION_CREDITS
-        ),
-        SANDBOX_ACTION_CREDITS: Number(
-            raw.sandboxActionCredits ?? raw.SANDBOX_ACTION_CREDITS ?? DEFAULT_RATE_CARD.SANDBOX_ACTION_CREDITS
-        ),
-        REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS: Number(
-            raw.registeredExternalSimpleActionCredits ??
-                raw.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS ??
-                DEFAULT_RATE_CARD.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS
-        ),
+        STANDARD_ACTION_CREDITS:
+            stdRaw !== undefined && Number.isFinite(Number(stdRaw))
+                ? Number(stdRaw)
+                : DEFAULT_RATE_CARD.STANDARD_ACTION_CREDITS,
+        VOICE_ACTION_CREDITS:
+            voiceRaw !== undefined && Number.isFinite(Number(voiceRaw))
+                ? Number(voiceRaw)
+                : DEFAULT_RATE_CARD.VOICE_ACTION_CREDITS,
+        SANDBOX_ACTION_CREDITS:
+            sbxRaw !== undefined && Number.isFinite(Number(sbxRaw))
+                ? Number(sbxRaw)
+                : DEFAULT_RATE_CARD.SANDBOX_ACTION_CREDITS,
+        REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS:
+            extRaw !== undefined && Number.isFinite(Number(extRaw))
+                ? Number(extRaw)
+                : DEFAULT_RATE_CARD.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS,
         PROMPT_ACTION_CREDITS: Number(
             raw.promptActionCredits ??
                 raw.PROMPT_ACTION_CREDITS ??
-                raw.standardActionCredits ??
+                stdRaw ??
                 DEFAULT_RATE_CARD.PROMPT_ACTION_CREDITS
         ),
         DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN: Number(
@@ -228,8 +277,19 @@ function loadRateCard(rateCardPath) {
                 raw.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN ??
                 DEFAULT_RATE_CARD.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN
         ),
-        EFFECTIVE_DATE: String(raw.effectiveDate ?? raw.EFFECTIVE_DATE ?? 'UNSPECIFIED'),
-        RATE_CARD_STATUS: 'CONTRACT_RATE_CARD_VERIFIED',
+        DATA_360_TIER_MODEL:
+            typeof data360ModelRaw === 'string' && data360ModelRaw.trim()
+                ? data360ModelRaw.trim()
+                : 'UNSPECIFIED_ILLUSTRATIVE',
+        COMMITMENT_BASIS:
+            typeof commitmentRaw === 'string' && commitmentRaw.trim()
+                ? commitmentRaw.trim()
+                : 'UNSPECIFIED_ILLUSTRATIVE',
+        EFFECTIVE_DATE: isComplete ? effDate : effDate || 'UNSPECIFIED',
+        RATE_CARD_STATUS: isComplete
+            ? 'CONTRACT_RATE_CARD_VERIFIED'
+            : 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+        MISSING_FIELDS: missingFields,
         SOURCE: path.basename(absPath)
     };
 }
@@ -1367,6 +1427,7 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
         volumeBasis: options.volumeBasis,
         monthlyVolume: options.monthlyVolume,
         rateCardStatus: rateCard.RATE_CARD_STATUS,
+        rateCardMissingFields: rateCard.MISSING_FIELDS || [],
         rateCardEffectiveDate: rateCard.EFFECTIVE_DATE,
         rateCardSource: rateCard.SOURCE,
         usdPerCredit: rateCard.USD_PER_CREDIT,
@@ -1502,7 +1563,7 @@ function parseCliArgs(argv) {
         volumeBasis: 'ILLUSTRATIVE_DEFAULT_25000',
         blockUsd: 1500,
         warnUsd: 250,
-        mode: 'enforce',
+        mode: 'advisory',
         strict: false,
         version: false,
         help: false
@@ -1611,7 +1672,7 @@ Options:
   --files <csv>            Comma-separated list of metadata files to analyze
   --rate-card <json>       Contracted rate-card JSON (usdPerCredit, effectiveDate, action credits)
   --monthly-volume <n|unknown>  Monthly invocations per action (default: 25000 ILLUSTRATIVE_DEFAULT_25000, or 'unknown')
-  --mode <enforce|advisory>     Enforcement mode (advisory exits 0 with warnings for initial rollout; default: enforce)
+  --mode <advisory|enforce>     Enforcement mode (default: advisory — exits 0 with diagnostics until calibrated; pass --mode enforce to exit 1 on BLOCK)
   --block-usd <num>        Net monthly USD delta threshold to BLOCK PR (default: 1500)
   --warn-usd <num>         Net monthly USD delta threshold to WARN PR (default: 250)
   --strict                 Also exit with code 1 on WARN (when in enforce mode)

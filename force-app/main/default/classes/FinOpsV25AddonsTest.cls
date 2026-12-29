@@ -166,6 +166,55 @@ private class FinOpsV25AddonsTest {
     }
 
     @IsTest
+    static void testWatchdogContinuationCatchesFinalPageAndHaltsWatermarkOnPartial() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('v25w', 'FinOps_Guard_Admin');
+        configureMockAlertDelivery('0ML000000000009AAA');
+        String currentOrg = UserInfo.getOrganizationId();
+        String todayStr = String.valueOf(Date.today());
+
+        FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>{
+            'late_page_bot' => buildPolicy('Late_Policy', 'Late_Page_Bot', 'MONITOR_ONLY|10000|false')
+        };
+
+        System.runAs(adminUser) {
+            // 1. Continuation completes across 3 pages where final row crosses threshold (MW-10)
+            FinOpsTestDataFactory.MockSqlQueryGateway pagedSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            pagedSql.pagedMockRows = new List<List<Map<String, Object>>>{
+                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T08:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000) },
+                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T09:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000) },
+                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T10:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000) },
+                new List<Map<String, Object>>()
+            };
+            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(pagedSql);
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = 1;
+            FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = 1;
+            FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = 4;
+
+            Integer caught = FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+            Assert.areEqual(1, caught, 'Continuation drain must catch threshold breach on final page.');
+
+            // 2. Truncated window (maxBatches=1 with unread pages remaining) must NOT advance watermark!
+            delete [SELECT Id FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'WATCHDOG_WATERMARK' WITH USER_MODE];
+            FinOpsTestDataFactory.MockSqlQueryGateway partialSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            partialSql.pagedMockRows = new List<List<Map<String, Object>>>{
+                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T11:00:00Z', 'Late_Page_Bot|' + currentOrg, 1000) },
+                new List<Map<String, Object>>{ buildRefTelemetryRow(todayStr + 'T12:00:00Z', 'Late_Page_Bot|' + currentOrg, 99000) }
+            };
+            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(partialSql);
+            FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = 1;
+
+            FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+            List<FinOps_Budget_Counter__c> wms = [
+                SELECT Id FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'WATCHDOG_WATERMARK' WITH USER_MODE
+            ];
+            Assert.areEqual(0, wms.size(), 'Truncated partial Watchdog window must NEVER advance durable watermark.');
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = null;
+            FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = null;
+            FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = null;
+        }
+    }
+
+    @IsTest
     static void testPostInstallHandlerHonestInitializedUpgradeAndDegradedOutcomes() {
         User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('v25g', 'FinOps_Guard_Admin');
         FinOpsPostInstallHandler.lastRunOutcome = null;

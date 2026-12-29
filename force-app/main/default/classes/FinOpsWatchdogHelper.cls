@@ -36,7 +36,7 @@ public with sharing class FinOpsWatchdogHelper {
     /**
      * @description Filters rows strictly to the current org, aggregates usage per
      *              (orgId, environment, botApiName, utcDay), detects cap/spike breaches,
-     *              and processes deduplicated anomalies in bulk.
+     *              and persists scan watermark assuming complete window read.
      * @param rows            Normalized TelemetryUsageRow items from Data 360 DLO.
      * @param baselineCredits Daily credit baseline used for 3x spike detection.
      * @return Count of newly evaluated (non-duplicate, current-org) anomalies processed.
@@ -44,6 +44,22 @@ public with sharing class FinOpsWatchdogHelper {
     public static Integer evaluateAndProcessRows(
         List<DigitalWalletTelemetryService.TelemetryUsageRow> rows,
         Decimal baselineCredits
+    ) {
+        return evaluateAndProcessRowsWithStatus(rows, baselineCredits, 'COMPLETE');
+    }
+
+    /**
+     * @description Evaluates Watchdog rows and advances the durable watermark ONLY when
+     *              windowCompletionStatus equals 'COMPLETE' (MW-10).
+     * @param rows                   Normalized TelemetryUsageRow items from Data 360 DLO.
+     * @param baselineCredits        Daily credit baseline used for 3x spike detection.
+     * @param windowCompletionStatus 'COMPLETE' to advance watermark, or 'PARTIAL' to retain watermark.
+     * @return Count of newly evaluated anomalies processed.
+     */
+    public static Integer evaluateAndProcessRowsWithStatus(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rows,
+        Decimal baselineCredits,
+        String windowCompletionStatus
     ) {
         if (rows == null || rows.isEmpty()) {
             return 0;
@@ -55,11 +71,13 @@ public with sharing class FinOpsWatchdogHelper {
         List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies =
             DigitalWalletAnomalyHelper.evaluateWatchdogBuckets(orgBuckets.values(), activePolicies, baselineCredits);
         Integer processed = processDetectedAnomalies(anomalies);
-        FinOpsWatchdogStateHelper.persistScanWatermark(
-            currentOrgId,
-            FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
-            orgBuckets.size()
-        );
+        if (windowCompletionStatus == 'COMPLETE') {
+            FinOpsWatchdogStateHelper.persistScanWatermark(
+                currentOrgId,
+                FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
+                orgBuckets.size()
+            );
+        }
         return processed;
     }
 

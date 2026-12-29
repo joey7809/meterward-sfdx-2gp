@@ -29,14 +29,24 @@ public with sharing class DigitalWalletSqlBuilder {
 
         List<String> selectCols = buildSelectColumnList(cols);
         String timeCol = requireSafeColumn(cols.eventTimeColumn, 'eventtime__c');
+        String orgCol = requireSafeColumn(cols.orgIdColumn, 'orgid__c');
+        String envCol = requireSafeColumn(cols.environmentTypeColumn, 'environmenttype__c');
+        String resCol = requireSafeColumn(cols.resourceApiNameColumn, 'resourceidorapiname__c');
+        String unitCol = requireSafeColumn(cols.unitTypeColumn, 'unittype__c');
+        String amtCol = requireSafeColumn(cols.unitsConsumedColumn, 'unitsconsumed__c');
         String whereClause = buildWhereClause(options, cols, timeCol);
         Integer safeLimit = clampPageSize(options.pageSize);
         Integer safeOffset = (pageOffset == null || pageOffset < 0) ? 0 : pageOffset;
 
+        // MW-07: Deterministic composite ORDER BY with tie-breaker columns prevents skipped/duplicated
+        // rows when multiple events share identical eventtime__c timestamps across page boundaries.
+        String orderByClause = 'ORDER BY ' + timeCol + ' ASC, ' + orgCol + ' ASC, '
+            + envCol + ' ASC, ' + resCol + ' ASC, ' + unitCol + ' ASC, ' + amtCol + ' ASC ';
+
         String ansiSql = 'SELECT ' + String.join(selectCols, ', ')
             + ' FROM TenantEnrichedUsageEvent__dll '
             + whereClause + ' '
-            + 'ORDER BY ' + timeCol + ' DESC '
+            + orderByClause
             + 'LIMIT ' + safeLimit + ' OFFSET ' + safeOffset;
 
         DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(ansiSql);
@@ -164,6 +174,6 @@ public with sharing class DigitalWalletSqlBuilder {
         if (!ISO_TIMESTAMP_PATTERN.matcher(trimmed).matches()) {
             throw new DefaultSqlQueryGateway.SqlSecurityException('Invalid ISO-8601 cursorToken format.');
         }
-        return ' AND ' + timeCol + ' < \'' + trimmed + '\'';
+        return ' AND ' + timeCol + ' >= \'' + trimmed + '\'';
     }
 }
