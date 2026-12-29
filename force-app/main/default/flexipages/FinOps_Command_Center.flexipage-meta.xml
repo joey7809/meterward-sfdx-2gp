@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FlexiPage xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>MeterWard FinOps Guard 1-Click Lightning App Page combining Live Command Center, CFO Chargeback Matrix, and Forensic Invoice Dispute Auditor.</description>
+    <flexiPageRegions>
+        <itemInstances>
+            <componentInstance>
+                <componentName>c:finOpsCommandCenter</componentName>
+                <identifier>c_finOpsCommandCenter1</identifier>
+            </componentInstance>
+        </itemInstances>
+        <itemInstances>
+            <componentInstance>
+                <componentName>c:cfoChargebackMatrix</componentName>
+                <identifier>c_cfoChargebackMatrix1</identifier>
+            </componentInstance>
+        </itemInstances>
+        <itemInstances>
+            <componentInstance>
+                <componentName>c:invoiceDisputeAuditor</componentName>
+                <identifier>c_invoiceDisputeAuditor1</identifier>
+            </componentInstance>
+        </itemInstances>
+        <name>main</name>
+        <type>Region</type>
+    </flexiPageRegions>
+    <masterLabel>FinOps Command Center</masterLabel>
+    <template>
+        <name>flexipage:defaultAppHomeTemplate</name>
+    </template>
+    <type>AppPage</type>
+</FlexiPage>

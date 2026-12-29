@@ -35,6 +35,6 @@ FinOpsStorageRetentionScheduler.scheduleNightly(30);
 ```
 This keeps `INFO` telemetry pruned after 30 days while retaining `CRITICAL` governance/incident records for 365 days and immediately emptying the Recycle Bin.
 
-## Step 5 — Add Command Center to Lightning App Page & Enable CI/CD Gate (Minutes 13–15)
-1. Open **Lightning App Builder** and place `finOpsCommandCenter`, `cfoChargebackMatrix`, and `invoiceDisputeAuditor` on your FinOps Lightning Page.
-2. Add `node scripts/cicd-credit-diff.mjs --git-diff origin/main` to your GitHub / GitLab / Azure DevOps PR pipeline to block runaway Flow/Prompt cost regressions before they reach Production.
+## Step 5 — Launch MeterWard FinOps in 1 Click & Enable CI/CD Gate (Minutes 13–15)
+1. Open the Salesforce **App Launcher (9-dot waffle)** and click **`MeterWard FinOps`** — the pre-built **`FinOps Command Center`** Lightning App Page loads immediately with all 3 modules (`finOpsCommandCenter`, `cfoChargebackMatrix`, and `invoiceDisputeAuditor`) ready out of the box (no manual Lightning App Builder assembly required).
+2. Add `node scripts/cicd-credit-diff.mjs --git-diff origin/main` to your Google Cloud Build, GitHub Actions, GitLab CI, Azure DevOps, Gearset, or Copado PR pipeline to block runaway Flow/Prompt cost regressions before they reach Production.

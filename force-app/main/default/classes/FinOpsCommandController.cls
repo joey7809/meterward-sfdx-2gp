@@ -566,8 +566,16 @@ public with sharing class FinOpsCommandController {
             }
 
             List<FinOps_Invoice_Discrepancy__c> rawRows;
-            String safePeriod = String.isNotBlank(invoicePeriod) ? invoicePeriod.trim() : null;
-            if (safePeriod != null && Pattern.matches('^\\d{4}-\\d{2}$', safePeriod)) {
+            Boolean hasValidPeriod = false;
+            String safePeriod = '';
+            if (invoicePeriod != null && String.isNotBlank(invoicePeriod)) {
+                String candidate = invoicePeriod.trim();
+                if (Pattern.matches('^\\d{4}-\\d{2}$', candidate)) {
+                    safePeriod = candidate;
+                    hasValidPeriod = true;
+                }
+            }
+            if (hasValidPeriod && String.isNotBlank(safePeriod)) {
                 rawRows = [
                     SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
                            Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,
@@ -727,7 +735,8 @@ public with sharing class FinOpsCommandController {
 
     private static List<FinOps_Chargeback_Snapshot__c> queryChargebackSnapshots(String safePeriod) {
         List<FinOps_Chargeback_Snapshot__c> clean = new List<FinOps_Chargeback_Snapshot__c>();
-        if (!Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isAccessible()) {
+        if (safePeriod == null || String.isBlank(safePeriod)
+            || !Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isAccessible()) {
             return clean;
         }
         List<FinOps_Chargeback_Snapshot__c> raw = [

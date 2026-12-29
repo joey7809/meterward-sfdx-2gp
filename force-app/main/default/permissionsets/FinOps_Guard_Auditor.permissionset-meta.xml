@@ -3,6 +3,10 @@
     <description>Strict read-only CFO and InfoSec auditor access to FinOps Audit Logs, Chargeback Snapshots, Invoice Discrepancies, and Digital Wallet Telemetry.</description>
     <hasActivationRequired>false</hasActivationRequired>
     <label>FinOps Guard Auditor</label>
+    <applicationVisibilities>
+        <application>MeterWard_FinOps</application>
+        <visible>true</visible>
+    </applicationVisibilities>
     <classAccesses>
         <apexClass>ISqlQueryGateway</apexClass>
         <enabled>true</enabled>
@@ -295,4 +299,8 @@
         <object>FinOps_Circuit_Trip__e</object>
         <viewAllRecords>false</viewAllRecords>
     </objectPermissions>
+    <tabSettings>
+        <tab>FinOps_Command_Center</tab>
+        <visibility>Visible</visibility>
+    </tabSettings>
 </PermissionSet>

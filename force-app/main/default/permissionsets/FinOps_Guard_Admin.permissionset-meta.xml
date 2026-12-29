@@ -3,6 +3,10 @@
     <description>Full operational administration for MeterWard FinOps Guard including circuit-breaker kill switch, storage retention purge, chargeback execution, and invoice dispute management (least-privilege without ModifyAllRecords).</description>
     <hasActivationRequired>false</hasActivationRequired>
     <label>FinOps Guard Admin</label>
+    <applicationVisibilities>
+        <application>MeterWard_FinOps</application>
+        <visible>true</visible>
+    </applicationVisibilities>
     <classAccesses>
         <apexClass>BotActivationResult</apexClass>
         <enabled>true</enabled>
@@ -339,4 +343,8 @@
         <object>FinOps_Circuit_Trip__e</object>
         <viewAllRecords>false</viewAllRecords>
     </objectPermissions>
+    <tabSettings>
+        <tab>FinOps_Command_Center</tab>
+        <visibility>Visible</visibility>
+    </tabSettings>
 </PermissionSet>

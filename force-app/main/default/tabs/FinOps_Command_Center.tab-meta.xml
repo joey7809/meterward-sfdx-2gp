@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomTab xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>MeterWard FinOps Guard Command Center, CFO Chargeback Matrix, and Forensic Invoice Dispute Auditor.</description>
+    <flexiPage>FinOps_Command_Center</flexiPage>
+    <label>FinOps Command Center</label>
+    <motif>Custom57: Building Block</motif>
+</CustomTab>
