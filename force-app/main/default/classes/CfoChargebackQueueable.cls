@@ -1,15 +1,17 @@
 /**
- * @description Monthly CFO Chargeback & Contract Optimizer Queueable.
+ * @description Monthly CFO Chargeback & Illustrative Contract Optimizer Queueable.
  *              Allocates Agentforce and Data 360 Flex Credit spend in USD by Department Cost Center
- *              and Business Unit, compares 3 Salesforce commercial contract models
- *              (Flex Credits PayGo/Commit vs Profile Pricing UE+ vs AELA Enterprise),
+ *              and Business Unit (explicitly tracking UNATTRIBUTED usage), evaluates configurable
+ *              ILLUSTRATIVE_ESTIMATE contract models (Flex PayGo/Commit vs Profile vs AELA),
  *              upserts idempotent FinOps_Chargeback_Snapshot__c records under USER_MODE,
- *              and exports FOCUS 1.0 / NetSuite / SAP GL CSV with formula-injection protection.
+ *              and exports Estimated Allocation CSV (FOCUS-Aligned — reconcile against vendor
+ *              invoice before ERP import) with OWASP formula-injection protection.
  */
 public with sharing class CfoChargebackQueueable implements Queueable, System.Finalizer {
 
-    // Calibrated to official 2026 Salesforce Flex Credit rate card (500 USD per 100k credits)
+    // Illustrative default modeling assumptions (configurable via ModelAssumptions — not contractual pricing)
     public static final Decimal PAYGO_USD_PER_CREDIT = 0.005;
+    public static final Decimal COMMIT_PACK_DISCOUNT_PCT = 10.0;
     public static final Decimal COMMIT_PACK_DISCOUNT_RATE = 0.90;
     public static final Decimal COMMIT_PACK_ANNUAL_CREDIT_THRESHOLD = 10000000;
     public static final Decimal PROFILE_PRICING_ANNUAL_PER_SEAT_USD = 1500.00;
@@ -17,45 +19,70 @@ public with sharing class CfoChargebackQueueable implements Queueable, System.Fi
     public static final Integer DEFAULT_ESTIMATED_SEATS = 25;
 
     private final String snapshotPeriod;
-    private final Integer licensedAgentSeats;
+    private final ModelAssumptions modelAssumptions;
     private final DigitalWalletTelemetryService telemetryService;
 
     /**
-     * @description Contract comparison output comparing Flex Credits vs Profile Pricing vs AELA.
+     * @description Configurable modeling assumptions for illustrative contract comparison (MW-18).
      */
-    public class ContractComparison {
+    public class ModelAssumptions {
+        /** @description Illustrative PayGo rate in USD per Flex Credit. */
+        public Decimal payGoUsdPerCredit;
+        /** @description Illustrative Commit Pack discount percentage (0-90). */
+        public Decimal commitDiscountPct;
+        /** @description Illustrative annual credit threshold to qualify for Commit Pack pricing. */
+        public Decimal commitAnnualCreditThreshold;
+        /** @description Illustrative annual per-seat cost for Profile Pricing (UE+). */
+        public Decimal profileAnnualPerSeatUsd;
+        /** @description Estimated number of licensed seats using Agentforce. */
+        public Integer activeSeats;
+        /** @description Illustrative annual floor threshold for an AELA Enterprise contract. */
+        public Decimal aelaAnnualFloorUsd;
+        /** @description Explicit basis tag (always ILLUSTRATIVE_ESTIMATE). */
+        public String comparisonBasis;
+
         /**
-         * @description Projected annual spend under Pay-As-You-Go Flex Credits.
+         * @description Initializes illustrative default modeling assumptions.
          */
-        @AuraEnabled public Decimal flexPayGoAnnualUsd { get; set; }
-        /**
-         * @description Projected annual spend under discounted Flex Credit Commit Pack terms.
-         */
-        @AuraEnabled public Decimal flexCommitAnnualUsd { get; set; }
-        /**
-         * @description Projected annual spend under Profile Pricing UE+ per-seat licensing.
-         */
-        @AuraEnabled public Decimal profilePricingAnnualUsd { get; set; }
-        /**
-         * @description Annual floor threshold for an AELA Enterprise contract.
-         */
-        @AuraEnabled public Decimal aelaThresholdAnnualUsd { get; set; }
-        /**
-         * @description Lowest-cost recommended Salesforce commercial contract model code.
-         */
-        @AuraEnabled public String recommendedModel { get; set; }
-        /**
-         * @description Estimated annual USD savings relative to Pay-As-You-Go Flex Credits.
-         */
-        @AuraEnabled public Decimal estimatedAnnualSavingsUsd { get; set; }
+        public ModelAssumptions() {
+            this.payGoUsdPerCredit = PAYGO_USD_PER_CREDIT;
+            this.commitDiscountPct = COMMIT_PACK_DISCOUNT_PCT;
+            this.commitAnnualCreditThreshold = COMMIT_PACK_ANNUAL_CREDIT_THRESHOLD;
+            this.profileAnnualPerSeatUsd = PROFILE_PRICING_ANNUAL_PER_SEAT_USD;
+            this.activeSeats = DEFAULT_ESTIMATED_SEATS;
+            this.aelaAnnualFloorUsd = AELA_ENTERPRISE_ANNUAL_FLOOR_USD;
+            this.comparisonBasis = CfoChargebackModelHelper.ILLUSTRATIVE_BASIS;
+        }
     }
 
     /**
-     * @description Production constructor targeting YYYY-MM billing period.
+     * @description Illustrative contract comparison output across Flex, Profile Pricing, and AELA.
+     */
+    public class ContractComparison {
+        /** @description Explicit basis tag distinguishing illustrative estimate from actual contract terms. */
+        public String comparisonBasis;
+        /** @description Human-readable summary of configurable assumptions used in this comparison. */
+        public String assumptionsSummary;
+        /** @description Illustrative annual spend under Pay-As-You-Go Flex Credits. */
+        public Decimal flexPayGoAnnualUsd;
+        /** @description Illustrative annual spend under discounted Flex Credit Commit Pack terms. */
+        public Decimal flexCommitAnnualUsd;
+        /** @description Illustrative annual spend under Profile Pricing UE+ per-seat licensing. */
+        public Decimal profilePricingAnnualUsd;
+        /** @description Illustrative annual floor threshold for an AELA Enterprise contract. */
+        public Decimal aelaThresholdAnnualUsd;
+        /** @description Lowest-cost illustrative commercial model code under configured assumptions. */
+        public String recommendedModel;
+        /** @description Illustrative annual USD savings relative to Pay-As-You-Go assumptions. */
+        public Decimal estimatedAnnualSavingsUsd;
+    }
+
+    /**
+     * @description Production constructor targeting YYYY-MM billing period with default assumptions.
      * @param period Billing period in YYYY-MM format (defaults to current UTC month).
      */
     public CfoChargebackQueueable(String period) {
-        this(period, DEFAULT_ESTIMATED_SEATS, new DigitalWalletTelemetryService());
+        this(period, new ModelAssumptions(), new DigitalWalletTelemetryService());
     }
 
     /**
@@ -69,8 +96,22 @@ public with sharing class CfoChargebackQueueable implements Queueable, System.Fi
         Integer seatCount,
         DigitalWalletTelemetryService service
     ) {
+        this(period, buildAssumptionsForSeats(seatCount), service);
+    }
+
+    /**
+     * @description Full constructor accepting configurable ModelAssumptions and telemetry gateway.
+     * @param period      Billing period in YYYY-MM format.
+     * @param assumptions Configurable ModelAssumptions for illustrative contract modeling.
+     * @param service     DigitalWalletTelemetryService instance.
+     */
+    public CfoChargebackQueueable(
+        String period,
+        ModelAssumptions assumptions,
+        DigitalWalletTelemetryService service
+    ) {
         this.snapshotPeriod = normalizePeriod(period);
-        this.licensedAgentSeats = (seatCount == null || seatCount <= 0) ? DEFAULT_ESTIMATED_SEATS : seatCount;
+        this.modelAssumptions = (assumptions == null) ? new ModelAssumptions() : assumptions;
         this.telemetryService = (service == null) ? new DigitalWalletTelemetryService() : service;
     }
 
@@ -87,7 +128,7 @@ public with sharing class CfoChargebackQueueable implements Queueable, System.Fi
         String errMsg = fCtx.getException() != null ? fCtx.getException().getMessage() : 'Unhandled chargeback failure';
         FinOps_Audit_Log__c errLog = new FinOps_Audit_Log__c(
             Bot_Api_Name__c = 'CFO_CHARGEBACK_FINALIZER',
-            Event_Type__c = 'DIGITAL_WALLET_SYNC',
+            Event_Type__c = 'TELEMETRY_SYNC',
             Severity__c = 'WARNING',
             Action_Taken__c = 'Chargeback Queueable Finalizer recorded unhandled async exception.',
             Reason_Detail__c = String.isBlank(errMsg) ? 'Unknown exception' : errMsg.left(1000),
@@ -125,18 +166,17 @@ public with sharing class CfoChargebackQueueable implements Queueable, System.Fi
 
         List<FinOps_Chargeback_Snapshot__c> snapshotsToUpsert = CfoChargebackModelHelper.buildSnapshots(
             this.snapshotPeriod,
-            this.licensedAgentSeats,
+            this.modelAssumptions,
             rollupCtx.rollups.values()
         );
         CfoChargebackModelHelper.upsertSnapshots(snapshotsToUpsert);
     }
 
     /**
-     * @description Evaluates annual cost across Flex Credits PayGo, Flex Commit Pack,
-     *              Profile Pricing (UE+ per-seat), and AELA Enterprise thresholds.
+     * @description Evaluates illustrative annual cost across commercial models using default assumptions.
      * @param projectedAnnualCredits Projected annual Flex Credits volume.
      * @param activeSeats            Estimated active seats using Agentforce.
-     * @return ContractComparison with lowest-cost contractual recommendation and savings.
+     * @return ContractComparison tagged ILLUSTRATIVE_ESTIMATE.
      */
     public static ContractComparison evaluateContractModels(
         Decimal projectedAnnualCredits,
@@ -146,10 +186,23 @@ public with sharing class CfoChargebackQueueable implements Queueable, System.Fi
     }
 
     /**
-     * @description Generates a FinOps FOCUS 1.0 / NetSuite / SAP GL compatible CSV string
-     *              with OWASP CSV Formula Injection neutralization.
+     * @description Evaluates illustrative annual cost using configurable ModelAssumptions.
+     * @param projectedAnnualCredits Projected annual Flex Credits volume.
+     * @param assumptions            Configurable discount %, seat rate, seat count, and AELA floor.
+     * @return ContractComparison tagged ILLUSTRATIVE_ESTIMATE.
+     */
+    public static ContractComparison evaluateContractModels(
+        Decimal projectedAnnualCredits,
+        ModelAssumptions assumptions
+    ) {
+        return CfoChargebackModelHelper.evaluateContractModels(projectedAnnualCredits, assumptions);
+    }
+
+    /**
+     * @description Generates a FOCUS 1.0 aligned Estimated Allocation CSV string with
+     *              BillingPeriodEnd and OWASP CSV Formula Injection neutralization.
      * @param snapshots List of FinOps_Chargeback_Snapshot__c records.
-     * @return RFC 4180 compliant, formula-safe CSV text.
+     * @return RFC 4180 compliant, formula-safe Estimated Allocation CSV text.
      */
     public static String generateFocusCsv(List<FinOps_Chargeback_Snapshot__c> snapshots) {
         return CfoChargebackModelHelper.generateFocusCsv(snapshots);
@@ -163,6 +216,14 @@ public with sharing class CfoChargebackQueueable implements Queueable, System.Fi
     @TestVisible
     private static String escapeCsvCell(String rawCell) {
         return CfoChargebackModelHelper.escapeCsvCell(rawCell);
+    }
+
+    private static ModelAssumptions buildAssumptionsForSeats(Integer seatCount) {
+        ModelAssumptions cfg = new ModelAssumptions();
+        if (seatCount != null && seatCount > 0) {
+            cfg.activeSeats = seatCount;
+        }
+        return cfg;
     }
 
     private static String normalizePeriod(String rawPeriod) {

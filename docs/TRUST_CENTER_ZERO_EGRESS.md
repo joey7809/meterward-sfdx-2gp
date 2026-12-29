@@ -1,129 +1,120 @@
-# MeterWard FinOps Guard — Zero-Egress Security Architecture & Trust Center
+# MeterWard FinOps Guard — Security Architecture, Operational Data Perimeter & Trust Brief
 
-**Document Purpose:** Executive InfoSec, Privacy & Procurement Security Brief for Enterprise and Mid-Market Salesforce Customers  
-**Product:** **MeterWard FinOps Guard v2.5.0** — Independent 100% On-Platform Salesforce 2GP FinOps Firewall, 15-Min Zero-Touch Watchdog, Native Bell/Email Alerts, Prebuilt Subflow, Pre-Deploy CI/CD Gate & Billing Auditor (`API v65.0`, Managed 2GP Namespace `fgd`, 1-Click Lightning App `MeterWard_FinOps`)  
-**Provider:** **MeterWard**, a B2B software division of **Clock & Comet Studio LLC** (Puerto Rico / US LLC)  
-**Interactive Browser Demo (Zero-Egress `connect-src 'none'`):** [https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)  
-**Classification:** Customer-Shareable Security & Architecture Overview
+**Document Purpose:** Technical InfoSec, Privacy & Architecture Review Brief for Salesforce Customers and Consultants  
+**Product:** **MeterWard FinOps Guard `v2.5.1-rc1`** — Independent On-Platform Salesforce 2GP FinOps Governance, Observe-Only Guardrail Framework, Scheduled Watchdog, Pre-Deploy CI/CD Estimator & Billing Variance Toolkit (`API v65.0`, Namespace `fgd`, Lightning App `MeterWard_FinOps`)  
+**Provider:** **MeterWard**, a B2B software division of **Clock & Comet Studio LLC** (Commonwealth of Puerto Rico, United States)  
+**Interactive Browser Demo (Illustrative Synthetic Data, CSP `connect-src 'none'`):** [https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)  
+**Classification:** Customer-Shareable Technical Overview (Pre-AppExchange Security Review Candidate)
 
----
-
-## 1. Executive Summary: The Zero-Egress Architectural Guarantee
-
-Most FinOps, AI observability, and SaaS spend-management tools require exporting Salesforce metadata, usage logs, or conversation telemetry to an external multi-tenant cloud database via OAuth Connected Apps, Remote Site Settings, or API tokens. That architecture immediately triggers a 6-to-16-week InfoSec vendor risk review, Data Processing Agreement (DPA) negotiations, sub-processor audits, external DAST penetration tests, and a mandatory **SOC 2 Type II** vendor gate.
-
-**MeterWard FinOps Guard v2.5.0 eliminates that entire attack surface by design.**
-
-The MeterWard Second-Generation Managed Package (2GP) executes **100% natively inside the customer's own Salesforce org** on Salesforce Hyperforce infrastructure — including v2.5.0 native Bell/Email alerting (`FinOpsAlertDispatcher`), the 15-minute Zero-Touch Watchdog (`FinOpsAnomalyWatchdogScheduler`), the prebuilt drag-and-drop Flow (`MeterWard_Budget_Check_Subflow`), and automated post-install setup (`FinOpsPostInstallHandler`). **Zero bytes of customer data, metadata, PII, prompts, or billing telemetry ever leave the customer's Salesforce trust boundary.**
-
-| Security Dimension | Traditional External FinOps SaaS | **MeterWard FinOps Guard v2.5.0 2GP (Zero-Egress)** |
-| :--- | :--- | :--- |
-| **Data Egress Outside Salesforce** | Continuous API extraction to vendor cloud | **0 bytes** (strictly in-org execution) |
-| **Outbound HTTP Callouts / Webhooks** | Required for alerts & telemetry ingestion | **0** (native `Messaging.CustomNotification` & `SingleEmailMessage` only) |
-| **Remote Site Settings** | Required for outbound HTTPS callouts | **0** (`*.remoteSite-meta.xml` absent) |
-| **Outbound Named / External Credentials** | Required for vendor API authentication | **0** (no outbound credentials packaged) |
-| **External Client Apps (ECA) / OAuth Backdoors** | Often required for background polling | **0** (zero external OAuth endpoints) |
-| **External Databases / Sub-Processors** | AWS/GCP/Snowflake + AI/logging sub-processors | **0** (zero external runtime infrastructure) |
-| **AppExchange BYO-DAST Scope** | Mandatory external DAST / pentest scan | **Full BYO-DAST Exemption** (pure on-platform, 0 external targets) |
-| **Safe-by-Default Rollout Posture** | Often requires invasive config day 1 | **100% `MONITOR_ONLY` Observe-Only default** + `Is_Allowlisted__c` + 3-min post-install |
-| **Data Kit Lock-In** | Often requires heavy Data Cloud schemas | **0** (pure Platform 2GP; read-only DLO query) |
-| **Compliance Inheritance** | Vendor must separately prove SOC 2 / ISO | **100% inherits customer's Salesforce trust boundary** |
+> **Compliance & Review Transparency Notice:**
+> - **AppExchange Security Review, Checkmarx SAST, and DAST Scope:** **PENDING** formal submission and determination via the Salesforce Partner Security Portal. This document does **not** claim AppExchange approval, certified security clearance, or a pre-granted BYO-DAST exemption.
+> - **Vendor Attestations:** Clock & Comet Studio LLC does **not** independently hold a SOC 2 Type II or ISO 27001 certification and does **not** claim "inherited SOC 2" vendor certification. Customer data stored in MeterWard custom objects remains inside the customer's Salesforce org under Salesforce's own infrastructure controls and customer agreements.
+> - **Live Org Validation:** Static/JS checks completed in CI Run #7 (`99.39%` LWC JS Jest statements, `0` Sev-1/Sev-2 Code Analyzer findings with `42` Sev-3/Sev-4 notices); live-org Apex compilation, Apex test coverage (`PENDING_LIVE_ORG`), and role-based runtime verification remain pending authorized org execution.
 
 ---
 
-## 2. Verifiable Zero-Egress Proof & AppExchange BYO-DAST Exemption
+## 1. Architectural Perimeter: Zero Outbound HTTP Callouts in Packaged Core + Explicit Operational Destinations (`MW-21`)
 
-Rather than asking InfoSec teams to trust marketing claims, every Zero-Egress guarantee can be verified deterministically inside Salesforce Setup and static analysis before installing into Production:
+Traditional external FinOps SaaS platforms continuously extract Salesforce metadata, usage logs, or conversation telemetry to vendor-operated cloud databases via OAuth Connected Apps, Remote Site Settings, and external APIs.
 
-1. **Zero Outbound Network Surface (Preserved 100% in v2.5.0):**
-   - **Setup -> Security -> Remote Site Settings:** `0` entries introduced by MeterWard.
-   - **Setup -> Security -> Named Credentials / External Credentials / CSP Trusted Sites:** `0` outbound endpoints introduced by MeterWard.
-   - **Apex, Flow & LWC Callout Verification:** Zero references to `Http`, `HttpRequest`, `HttpResponse`, `WebServiceCallout`, `callout:`, `fetch()`, `XMLHttpRequest`, or `WebSocket` anywhere in packaged Apex, Flow (`MeterWard_Budget_Check_Subflow`), or Lightning Web Components (`MeterWard_FinOps` app, 1-click Watchdog buttons, What-If Forecaster, 5/5 Readiness Checklist, Guided 3-Min Setup Modal, and Executive Brief Copy).
-   - **Zero-Egress Native Alerting (`FinOpsAlertDispatcher`):** Circuit-trip and Watchdog alerts use Salesforce's built-in `Messaging.CustomNotification` (`MeterWard_FinOps_Alert` desktop/mobile Bell) and native internal `Messaging.SingleEmailMessage` targeted strictly to `FinOps_Guard_Admin` users — zero external Slack/PagerDuty webhook callouts required.
-2. **Full AppExchange BYO-DAST Exemption:**
-   - Under Salesforce AppExchange Security Review policy, Bring-Your-Own Dynamic Application Security Testing (BYO-DAST) applies to external web applications, APIs, and off-platform services communicating with a Salesforce org.
-   - Because MeterWard FinOps Guard `v2.5.0` contains **zero off-platform endpoints, zero external APIs, zero outbound HTTP callouts, and zero third-party cloud infrastructure**, there is no external DAST attack surface to scan — preserving **full native BYO-DAST exemption**.
-   - Static, graph, Flow, and client-side security is verified continuously via **Salesforce Code Analyzer v5** (`AppExchange`, `Recommended:Security`, `pmd:Apex`, `sfge` Graph Engine, `flow`, `eslint`, `retire-js`, `regex`) plus `@salesforce-ux/slds-linter` (SLDS 2 / Cosmos compliance) with **0 Critical/High security findings and 0 SFGE violations**, backed by `docs/CHECKMARX_FALSE_POSITIVE_GUIDE.md` (`FP-01`–`FP-08`).
-3. **Strict Least-Privilege On-Platform Apex, RBAC & Safe Defaults:**
-   - Every production Apex class enforces explicit `with sharing` (including `global with sharing class FinOpsPostInstallHandler implements InstallHandler`), `WITH USER_MODE` / `AccessLevel.USER_MODE`, and `Security.stripInaccessible(...)`.
-   - All three custom objects deploy with `Private` Organization-Wide Defaults (OWD).
-   - All shipped `FinOps_Budget_Policy__mdt` templates deploy in non-blocking **`MONITOR_ONLY`** mode (`Auto_Kill_Enabled__c = false`) and support **`Is_Allowlisted__c`** critical-workflow protection — respected by both Layer 1 (`FinOpsGuardrailService` / `MeterWard_Budget_Check_Subflow`) and the 15-minute Zero-Touch Watchdog (`FinOpsAnomalyWatchdogScheduler`).
-   - Three cleanly separated least-privilege Permission Sets (zero `ModifyAllRecords` / `ViewAllRecords`):
-     - **`FinOps_Guard_Admin`:** `MeterWard_FinOps` app access, policy administration, Circuit-Breaker operations, Native Alert recipient eligibility, 15-Min Watchdog scheduling/scans, Storage Retention Purge (`FinOpsStorageRetentionBatch`), Chargeback execution, and automated Bot deactivation (explicitly verifying native **`Manage Bots`** before calling `ConnectApi.BotVersionActivation.updateVersionStatus`).
-     - **`FinOps_Guard_Auditor`:** Strictly **read-only** CFO / InfoSec visibility into dashboards, What-If Forecaster, CSV exports, and SHA-256 Forensic Dispute Packets.
-     - **`FinOps_Guard_Runtime_User`:** Strictly read-only Custom Metadata / Custom Setting access + publish-only access to `FinOps_Usage_Pulse__e` and `FinOps_Circuit_Trip__e` for Agentforce / Bot / Flow runtime callers (zero write access to Audit Logs or Circuit State).
-4. **2 KB/Record Salesforce Data Storage Governance:**
-   - `FinOpsPostInstallHandler` automatically schedules `FinOpsStorageRetentionScheduler` on fresh install; `FinOpsStorageRetentionBatch` purges `INFO`/`WARN` telemetry after `30` days (preserving `CRITICAL` governance/incident records for `365` days) and immediately calls `Database.emptyRecycleBin()` to prevent Recycle Bin bloat.
+**MeterWard FinOps Guard `v2.5.1-rc1` avoids operating an external vendor cloud backend.** Its packaged Apex, Flow, and LWC runtime (`force-app/`) contains **zero outbound HTTP callouts** and **zero vendor-hosted runtime servers**.
+
+To support an accurate, complete InfoSec threat model, the table below separates the **packaged on-platform core** from **five distinct operational destinations** where metadata, notifications, exports, or support files may travel under customer control:
+
+| Perimeter Component / Data Flow | Outbound HTTP Callouts to Vendor? | Actual Destination & Customer Controls |
+| :--- | :---: | :--- |
+| **1. Packaged Apex, Flow & LWC Core (`force-app/`)** | **0 (None)** | Executes strictly inside the subscriber's Salesforce org. `0` Remote Site Settings, `0` outbound Named/External Credentials, `0` CSP Trusted Sites, `0` External Client Apps, `0` `Http`/`HttpRequest`/`fetch()` calls. |
+| **2. Native Salesforce Email & Push Notifications (`FinOpsAlertDispatcher`)** | **0 to Vendor** | Uses Salesforce's native `Messaging.SingleEmailMessage` (routed through Salesforce email relays to recipient corporate mail servers) and `Messaging.CustomNotification` (delivered to Salesforce desktop/mobile push channels, including Apple APNs / Google FCM via Salesforce Mobile). Payloads are minimized to operational bot identifiers and numeric thresholds (zero CRM PII, zero chat prompts). |
+| **3. User-Initiated Browser Exports (CSV / JSON / Markdown / Print-to-PDF)** | **0 to Vendor** | When an authorized user downloads an Estimated Cost Allocation CSV, Potential Discrepancy Review Pack, or copies an Executive Brief, exported bytes leave Salesforce to the user's workstation and any downstream ERP, spreadsheet, email, or ticketing system chosen by the user. |
+| **4. Local Developer CLI & CI/CD Runners (`scripts/*.mjs` — MIT)** | **0 to Vendor** | Standalone MIT Node.js scripts (`sf-credit-leak-scanner.mjs`, `cicd-credit-diff.mjs`) execute on the customer's workstation or CI/CD runner (GitHub Actions, GitLab CI, Google Cloud Build, etc.). In `--target-org` mode, the local `sf` CLI communicates directly with Salesforce APIs under the customer's session. Generated HTML/JSON/Markdown reports reside in customer CI logs or PR comments. |
+| **5. Public Web Simulator (`meterward-simulator`)** | **Static Assets Only** | Hosted on GitHub Pages with strict CSP `connect-src 'none'`. Standard web/CDN HTTP access logs apply when a browser loads static HTML/CSS/JS; all calculations execute client-side using synthetic/illustrative fixtures (never connect production org data). |
+| **6. Future Commercial Support, Contracting & Billing** | **Separate Corporate Channel** | Voluntary support tickets, shared anonymized logs/screenshots, time-bounded Salesforce Subscriber Support Login Access, or commercial billing emails with Clock & Comet Studio LLC flow through standard corporate email/support/accounting systems outside the packaged runtime. |
 
 ---
 
-## 3. Why Zero-Egress Removes the Classic Mid-Market SOC 2 Type II Blocker
+## 2. Verifiable Static Controls & Security Review Posture
 
-Mid-market InfoSec teams rightly require **SOC 2 Type II** when a third-party SaaS vendor *hosts, stores, processes, or transmits customer data on vendor-controlled servers*. A SOC 2 Type II report audits a vendor's cloud infrastructure, server patching, production database access controls, backup encryption, and external network perimeter.
+InfoSec teams can independently verify the packaged metadata in a Sandbox or repository clone prior to evaluation:
 
-Because MeterWard FinOps Guard `v2.5.0` has **no external runtime infrastructure, no vendor cloud database, and zero network egress**:
-
-1. **No External Customer Data Processor Exists to Audit:** All runtime computation, alerting, Watchdog scanning, storage, encryption, authentication, and auditing execute exclusively inside the customer's already-approved Salesforce org.
-2. **Complete Compliance Boundary Inheritance:** All records created by MeterWard (`FinOps_Audit_Log__c`, `FinOps_Chargeback_Snapshot__c`, `FinOps_Invoice_Discrepancy__c`, `FinOps_Circuit_State__c`) reside natively inside the customer's Salesforce Hyperforce instance and automatically inherit:
-   - Salesforce's **SOC 1 / SOC 2 Type II / SOC 3** attestations
-   - **ISO 27001 / 27017 / 27018** certifications
-   - Regional **Hyperforce Data Residency** (US, EU, UK, APAC, Canada, etc.)
-   - **Salesforce Shield Platform Encryption** (at rest) and **TLS 1.2+/1.3** (in transit)
-   - **Salesforce Event Monitoring** and org-native **SSO / MFA / IP Restrictions**
-3. **Zero-Friction Evaluation:** Security and Architecture teams can inspect the live client-side simulator ([https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/), `connect-src 'none'`), run the MIT open-source **60-Second Credit Leak Scanner** locally (`0` org writes, `0` HTTP imports), or install the 2GP in an isolated Sandbox first to confirm zero outbound traffic before Production rollout.
+1. **Zero Outbound Callout Surface in Packaged Metadata (`force-app/`):**
+   - **Remote Site Settings / Named Credentials / External Credentials / CSP Trusted Sites / External Client Apps:** `0` files packaged.
+   - **Apex / Flow / LWC Network APIs:** `0` references to `Http`, `HttpRequest`, `HttpResponse`, `WebServiceCallout`, `callout:`, `fetch()`, `XMLHttpRequest`, or `WebSocket`.
+2. **AppExchange Security Review, Checkmarx & DAST Scope (Pending):**
+   - Because the packaged 2GP core contains zero off-platform endpoints, external APIs, or vendor cloud infrastructure, external-endpoint DAST may not apply to the on-platform package core.
+   - **Formal Confirmation Required:** Final DAST scoping, Checkmarx SAST review, and AppExchange Security Review approval remain **pending Salesforce Partner Security Portal review**.
+   - Pre-submission CI runs **Salesforce Code Analyzer v5** (`AppExchange`, `Recommended:Security`, `pmd`, `sfge`, `flow`, `eslint`, `retire-js`, `regex`) and `@salesforce-ux/slds-linter`. Note that `0` SFGE rows indicates no violations surfaced on analyzed entry points and does **not** constitute mathematical proof of 100% path coverage; all 42 Run #7 Sev-3/Sev-4 notices are tracked individually in `docs/CHECKMARX_FALSE_POSITIVE_GUIDE.md`.
+3. **On-Platform Access Control & Safe Defaults:**
+   - Production Apex classes declare explicit `with sharing`, execute SOQL/DML with `WITH USER_MODE` / `AccessLevel.USER_MODE`, and apply `Security.stripInaccessible(...)`.
+   - All three custom objects (`FinOps_Audit_Log__c`, `FinOps_Chargeback_Snapshot__c`, `FinOps_Invoice_Discrepancy__c`) deploy with `Private` OWD.
+   - Shipped `FinOps_Budget_Policy__mdt` records default strictly to non-blocking **`MONITOR_ONLY`** (`Auto_Kill_Enabled__c = false`) with **`Is_Allowlisted__c`** critical-workflow exemptions.
+   - Three least-privilege Permission Sets (zero `ModifyAllRecords` / `ViewAllRecords`):
+     - **`FinOps_Guard_Admin`:** App access, policy configuration, circuit management, Watchdog controls, storage retention, and alert recipient eligibility.
+     - **`FinOps_Guard_Auditor`:** Read-only access to dashboards, Estimated Cost Allocation CSVs, and Potential Discrepancy Review Packs.
+     - **`FinOps_Guard_Runtime_User`:** Least-privilege runtime guardrail/telemetry access separated from privileged Bot deactivation authority (`MW-06`).
+4. **Data Storage Governance (`2 KB/Record`):**
+   - `FinOpsStorageRetentionBatch` + `FinOpsStorageRetentionScheduler` prune aged `INFO`/`WARN` records and invoke `Database.emptyRecycleBin()`, with close-period and dispute-hold protections so active billing evidence is not prematurely deleted (`MW-18`).
 
 ---
 
-## 4. In-Org Data Footprint Inventory (Zero PII / PHI / PCI)
+## 3. Infrastructure Residency & Compliance Clarification (No "Inherited SOC 2" Claim)
 
-MeterWard stores **strictly operational FinOps metadata and aggregate consumption telemetry** — zero customer PII, zero end-user chat transcripts, zero LLM prompts, zero credentials, and zero payment card or health records:
+Because Clock & Comet Studio LLC does not operate a multi-tenant cloud backend for MeterWard's 2GP runtime:
 
-| Salesforce Artifact | API Name | Data Stored | Sensitivity |
+1. **Data Remains in Customer's Salesforce Org:** Operational FinOps configuration and telemetry records stored in MeterWard's custom objects reside exclusively inside the customer's Salesforce org, subject to the customer's existing Salesforce Master Subscription Agreement, Hyperforce data residency, Salesforce Shield Platform Encryption (if licensed by customer), TLS transport, SSO/MFA, and org IP restrictions.
+2. **No Vendor SOC 2 Type II Attestation:** Clock & Comet Studio LLC does **not** hold a SOC 2 Type II or ISO 27001 certification, and customers should **not** treat Salesforce's infrastructure attestations as a vendor SOC 2 report for Clock & Comet Studio LLC's software development lifecycle or future support operations.
+3. **Evaluation Path:** Security teams should validate the standalone MIT CLI locally (no org credentials required) and test the 2GP source/beta in an isolated Sandbox with `MONITOR_ONLY` enabled before any broader assessment.
+
+---
+
+## 4. In-Org Data Footprint Inventory
+
+MeterWard is designed to store strictly operational FinOps metadata and aggregate consumption telemetry — no customer CRM PII, end-user chat transcripts, LLM prompts, credentials, or payment/health records:
+
+| Salesforce Artifact | API Name | Data Stored | Sensitivity / Notes |
 | :--- | :--- | :--- | :--- |
-| Lightning App & Page | `MeterWard_FinOps`, `FinOps_Command_Center` | 1-click SLDS 2 / Cosmos Light & Dark executive shell (0 external assets) | UI Metadata Only |
-| Prebuilt Autolaunched Flow | `MeterWard_Budget_Check_Subflow` | Declarative Flow wrapper invoking `FinOpsGuardrailService.evaluateGuardrail` (`0` HTTP callouts) | Flow Metadata Only |
-| Native Custom Notification | `MeterWard_FinOps_Alert` | Desktop/Mobile Salesforce Bell alert definition dispatched via `FinOpsAlertDispatcher` (`0` external webhooks) | Notification Metadata |
-| Custom Metadata | `FinOps_Budget_Policy__mdt` | Daily/hourly credit caps, Bot API names, cost-center labels, `MONITOR_ONLY` default, `Is_Allowlisted__c` | Operational Config (Non-PII) |
-| Custom Metadata | `Flex_Credit_Rate_Card__mdt` | Winter '27 contractual unit credit rates (USD) and multipliers (`20`/`16`/`30`/`24` cr) | Operational Config (Non-PII) |
-| Hierarchy Custom Setting | `FinOps_Circuit_State__c` | Circuit tripped boolean, reason code, timestamp, hourly/daily numeric counter snapshots (initialized Observe-Only by `FinOpsPostInstallHandler`) | Operational State (Non-PII) |
-| Provider Free Platform Cache | `local.FinOpsGuard` (3 MB) | Sub-50 ms transient numeric counters keyed by SHA-256 alphanumeric hash | Transient Numeric Counter |
-| Platform Events | `FinOps_Usage_Pulse__e`, `FinOps_Circuit_Trip__e` | Async usage increment & circuit-trip trigger signals (`PublishImmediately`) | Operational Event (Non-PII) |
-| Scheduled Jobs | `FinOpsAnomalyWatchdogScheduler`, `FinOpsStorageRetentionScheduler` | 15-min Zero-Touch anomaly scan over unwrapped agents (`MeterWard_Watchdog_*`) & nightly storage pruning (`MeterWard_Nightly_Storage_Retention`) | On-Platform Schedulable |
-| Custom Objects (`Private` OWD) | `FinOps_Audit_Log__c`, `FinOps_Chargeback_Snapshot__c`, `FinOps_Invoice_Discrepancy__c` | Immutable kill-switch & Watchdog logs (auto-retained via `FinOpsStorageRetentionBatch`), BU USD rollups, SHA-256 Order Form variance logs | Internal FinOps Telemetry |
-| Data 360 DLO (Read-Only) | `TenantEnrichedUsageEvent__dll` | Unmetered read-only aggregate consumption query (`sfsqlquery` / `computeConsumption`) | Native Salesforce Billing Telemetry |
+| Lightning App & Page | `MeterWard_FinOps`, `FinOps_Command_Center` | SLDS 2 UI shell (zero external JS/CSS assets) | UI Metadata Only |
+| Prebuilt Flow | `MeterWard_Budget_Check_Subflow` | Declarative Flow wrapper over `FinOpsGuardrailService.evaluateGuardrail` | Flow Metadata Only |
+| Native Notification | `MeterWard_FinOps_Alert` | Desktop/Mobile Salesforce Bell definition (routed via Salesforce push channels) | Notification Metadata |
+| Custom Metadata | `FinOps_Budget_Policy__mdt` | Credit caps, `Target_Bot_Api_Name__c`, cost-center labels, `MONITOR_ONLY` default, `Is_Allowlisted__c` | Operational Config |
+| Custom Metadata | `Flex_Credit_Rate_Card__mdt` | Configurable contractual/list Flex Credit rates and unit multipliers | Operational Config |
+| Hierarchy Custom Setting | `FinOps_Circuit_State__c` | Circuit tripped flag, reason code, timestamp, counter snapshots | Operational State |
+| Platform Cache | `FinOpsGuard` | Transient numeric counters keyed by SHA-256 hash (capacity must be provisioned/verified in target org) | Transient Numeric Cache |
+| Platform Events | `FinOps_Usage_Pulse__e`, `FinOps_Circuit_Trip__e` | Async usage pulse and circuit-trip signaling (`PlatformEventSubscriberConfig` required) | Operational Events |
+| Scheduled Jobs | `FinOpsAnomalyWatchdogScheduler`, `FinOpsStorageRetentionScheduler` | 15-min scheduled telemetry scan (subject to upstream Wallet latency) & nightly storage retention | On-Platform Schedulable |
+| Custom Objects (`Private` OWD) | `FinOps_Audit_Log__c`, `FinOps_Chargeback_Snapshot__c`, `FinOps_Invoice_Discrepancy__c` | Governance/Watchdog logs, BU estimated allocations, potential billing variance records with SHA-256 field checksums | Internal FinOps Telemetry |
+| Data 360 DLO (Read-Only) | `TenantEnrichedUsageEvent__dll` | Read-only aggregate consumption query (live schema/edition validation pending authorized org) | Salesforce Billing Telemetry |
 
 ---
 
-## 5. Pre-Answered SIG-Lite / InfoSec Questionnaire (15 Most Frequent Questions)
+## 5. Pre-Answered Technical InfoSec Questionnaire (15 Frequent Questions)
 
-| # | InfoSec / Procurement Question | Direct Technical Answer |
+| # | InfoSec / Procurement Question | Direct, Honest Technical Answer |
 | :-: | :--- | :--- |
-| **1** | **Does any customer data, metadata, or telemetry leave our Salesforce org?** | **No — 0 bytes.** MeterWard `v2.5.0` contains zero Remote Site Settings, zero outbound Named Credentials, zero External Client Apps, and zero Apex/Flow/LWC outbound HTTP callouts. Even real-time alerts use native Salesforce Bell (`Messaging.CustomNotification`) and internal Email (`Messaging.SingleEmailMessage`). |
-| **2** | **Do you maintain a SOC 2 Type II or ISO 27001 certification, and is an external DAST required?** | MeterWard is a 100% On-Platform Salesforce 2GP with zero vendor-hosted servers or external endpoints. Runtime execution inherits 100% of Salesforce's SOC 2 Type II, ISO 27001, and Hyperforce trust controls, and qualifies for **AppExchange's full BYO-DAST exemption**. Security assurance is backed by official Salesforce Code Analyzer v5 reports (`0` SFGE, `0` Sev-1/2) and Checkmarx SAST documentation. |
-| **3** | **Please list all sub-processors and fourth-party vendors that touch customer data.** | **None for runtime data processing.** Customer org data is never transmitted to any sub-processor, webhook relay, analytics beacon, or third-party cloud. (Standard B2B invoicing/billing contact details are handled separately outside the product.) |
-| **4** | **How are authentication, SSO, MFA, and session timeouts handled?** | **100% delegated to the customer's Salesforce org.** Users authenticate exclusively through the customer's existing Identity Provider (Okta, Entra ID, Ping, etc.), Salesforce MFA policies, IP Login Ranges, and Session Security Settings. MeterWard introduces zero separate logins or passwords. |
-| **5** | **How is data encrypted in transit and at rest?** | All UI/API transport uses Salesforce's enforced **TLS 1.2+/1.3**. All stored FinOps configuration and audit records reside natively inside Salesforce and are fully compatible with **Salesforce Shield Platform Encryption** and Hyperforce disk encryption. |
-| **6** | **How are Role-Based Access Control (RBAC), CRUD/FLS, and Sharing enforced?** | Every production Apex class uses explicit `with sharing`, executes queries/DML in `WITH USER_MODE` / `AccessLevel.USER_MODE`, and applies `Security.stripInaccessible`. Custom objects default to `Private` OWD. Access is segmented across three least-privilege Permission Sets (`FinOps_Guard_Admin`, read-only `FinOps_Guard_Auditor`, publish-only `FinOps_Guard_Runtime_User`), and Bot deactivation verifies native `Manage Bots`. |
-| **7** | **Does the vendor retain persistent login access or a backdoor into our org?** | **Never.** Clock & Comet Studio LLC has zero access to customer orgs by default. Support visibility occurs only if a customer Administrator explicitly grants time-bounded Salesforce Subscriber Support Login Access and can be revoked immediately at any time. |
-| **8** | **What static and dynamic application security testing (SAST/DAST) is performed before release?** | Every release runs automated CI gates executing **Salesforce Code Analyzer v5** (`AppExchange`, `Recommended:Security`, `pmd:Apex`, `sfge`, `flow`, `eslint`, `retire-js`, `regex`), `@salesforce-ux/slds-linter` (SLDS 2 / Cosmos), LWC Jest coverage (`>= 99%`), and Apex unit/security tests under least-privilege `System.runAs` personas. External DAST is exempt under Zero-Egress BYO-DAST criteria. |
-| **9** | **Does the product send prompts to external LLMs or train AI models on our data?** | **No.** MeterWard performs zero external LLM API calls, ingests zero customer prompts or conversation transcripts, and performs zero AI/ML model training. It operates purely on numeric Flex Credit counters, metadata policies, and aggregate billing telemetry. |
-| **10** | **Do you collect or store PII, PHI, or PCI data? How is retention managed?** | **No PII, PHI, or PCI data is collected or stored.** Only numeric Flex Credit counts, Bot API names, department cost-center labels, and SHA-256 billing variance hashes are stored inside customer-owned Custom Objects. `FinOpsPostInstallHandler` automatically schedules `FinOpsStorageRetentionBatch`, which purges `INFO`/`WARN` telemetry after 30 days (emptying the Recycle Bin immediately) while keeping `CRITICAL` logs 365 days. |
-| **11** | **How are security vulnerabilities, patches, and upgrades delivered?** | Managed 2GP upgrades are cryptographically signed and distributed via Salesforce's native package upgrade pipeline. Customers retain full change-control governance (test in Sandbox first before deploying to Production). Critical security advisories carry a `<24-hour` triage and hotfix target. |
-| **12** | **What is the fail-safe behavior if Platform Cache experiences contention or an agent is not wrapped in Layer 1?** | All shipped policies default to non-blocking **`MONITOR_ONLY`** (`Auto_Kill_Enabled__c = false`), and critical flows can be protected with **`Is_Allowlisted__c = true`**. Layer 1 (`<50 ms` via `FinOpsGuardrailService` or `MeterWard_Budget_Check_Subflow`) reads Provider Free Platform Cache (`local.FinOpsGuard`) with automatic fallback to `FinOps_Circuit_State__c`. Additionally, v2.5.0's `FinOpsAnomalyWatchdogScheduler` scans **all active agents every 15 minutes** to catch even unwrapped Flows/Prompts without touching caller transactions. |
-| **13** | **Does the package support enterprise audit logging and SIEM integration?** | **Yes.** Every budget breach, allowlist bypass, Watchdog anomaly, circuit-breaker trip, storage purge, and automated Bot deactivation writes an immutable audit trail to `FinOps_Audit_Log__c` (actor, timestamp, BotVersion ID, threshold, reason), which customers can stream into Splunk, Datadog, or Microsoft Sentinel via native Salesforce Event Monitoring / Shield connectors. |
-| **14** | **Can our security team test the diagnostic and package safely before Production?** | **Yes.** Teams can inspect the client-side browser simulator ([https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)), run the MIT open-source `sf-credit-leak-scanner.mjs` locally (`0` network imports, `0` org writes) or `FinOpsLeakInspector.apex` (read-only Anonymous Apex, `0` DML), and validate the 2GP package inside a Sandbox first. |
-| **15** | **What happens upon contract termination or package uninstallation?** | Standard Salesforce 2GP uninstallation removes all packaged code and metadata cleanly from the org (with optional standard Salesforce data export beforehand). Because zero data ever leaves Salesforce, there is zero residual vendor data to purge or certify for destruction. |
+| **1** | **Does the packaged 2GP make outbound HTTP callouts to a vendor backend?** | **No.** The packaged Apex/Flow/LWC core contains `0` outbound HTTP callouts, `0` Remote Site Settings, `0` outbound Named Credentials, and `0` External Client Apps. Separate operational channels (Salesforce native email/push, user browser exports, local CLI/CI runners, and voluntary support tickets) are documented in Section 1. |
+| **2** | **Do you have SOC 2 Type II / ISO 27001, and has the app passed AppExchange Security Review / BYO-DAST exemption?** | **Not yet.** Clock & Comet Studio LLC does not independently hold SOC 2 Type II or ISO 27001. AppExchange Security Review, Checkmarx SAST review, and final DAST scoping remain **PENDING** Salesforce Partner Security Portal review. Runtime data in custom objects resides inside the customer's Salesforce org under Salesforce's own controls. |
+| **3** | **What sub-processors touch customer org data during normal runtime?** | **No vendor-operated runtime sub-processors.** Runtime execution occurs inside the customer's Salesforce org. Native email/push notifications use Salesforce's own messaging/push infrastructure; commercial billing, support email, or contracting workflows (if a customer engages Clock & Comet Studio LLC) use separate standard business services disclosed in our Privacy/Data Flow Addendum. |
+| **4** | **How are authentication, SSO, MFA, and session timeouts handled?** | **Delegated to the customer's Salesforce org.** Users authenticate through the customer's existing Identity Provider, Salesforce MFA, IP Login Ranges, and Session Security Settings. |
+| **5** | **How is data encrypted in transit and at rest?** | Transport and storage within Salesforce use the customer's Salesforce TLS 1.2+/1.3 and Hyperforce / Shield Platform Encryption configuration. Local CLI artifacts and user-downloaded exports are governed by the customer's endpoint and CI/CD security controls. |
+| **6** | **How are RBAC, CRUD/FLS, and Sharing enforced?** | Production Apex uses explicit `with sharing`, `WITH USER_MODE` / `AccessLevel.USER_MODE`, and `Security.stripInaccessible(...)`. Custom objects use `Private` OWD across 3 Permission Sets (`FinOps_Guard_Admin`, `FinOps_Guard_Auditor`, `FinOps_Guard_Runtime_User`) with zero `ModifyAllRecords` / `ViewAllRecords`. Live negative-role org tests remain pending authorized org access. |
+| **7** | **Does the vendor retain persistent access to our org?** | **No.** Clock & Comet Studio LLC has zero access to customer orgs unless an Administrator explicitly grants time-bounded Salesforce Subscriber Support Login Access, which can be revoked at any time. |
+| **8** | **What SAST / automated checks are performed before release?** | CI runs Salesforce Code Analyzer v5 (`AppExchange`, `Recommended:Security`, `pmd`, `sfge`, `flow`, `eslint`, `retire-js`, `regex`), `@salesforce-ux/slds-linter`, LWC Jest (`99.39%` JS statements in Run #7), and CLI tests. Checkmarx SAST and live-org Apex coverage (`PENDING_LIVE_ORG`) are required prior to commercial release. |
+| **9** | **Does MeterWard send prompts to external LLMs or train AI models?** | **No.** MeterWard makes zero LLM API calls, ingests zero customer chat transcripts or prompts, and performs zero AI/ML training. |
+| **10** | **Does the package collect PII, PHI, or PCI data?** | **Not by design.** Only numeric Flex Credit metrics, Bot API names, department cost-center labels, operational alert reasons (minimized), and SHA-256 field checksums are stored in customer-owned custom objects. Customer administrators remain responsible for not entering PII into custom metadata labels or reason fields. |
+| **11** | **How are upgrades and patches delivered?** | Managed 2GP upgrades follow Salesforce's standard package upgrade pipeline so customers retain Sandbox-first change control. |
+| **12** | **What is the fail-safe behavior if cache fails, telemetry lags, or an error occurs?** | All shipped policies default to **`MONITOR_ONLY`** (`Auto_Kill_Enabled__c = false`) and support **`Is_Allowlisted__c = true`**. Observe-Only paths are designed never to block business workflows; when upstream Digital Wallet / Data 360 telemetry fails or is stale, automated enforcement must suspend and report an unknown/degraded state rather than acting on false zeros. |
+| **13** | **Can audit logs feed our enterprise SIEM?** | Governance and anomaly events are stored in `FinOps_Audit_Log__c` inside Salesforce and can be ingested into external SIEM tools using the customer's existing Salesforce Event Monitoring / Shield integrations. |
+| **14** | **How can Security evaluate MeterWard before Production?** | Inspect the open-source MIT CLI (`scripts/sf-credit-leak-scanner.mjs`, `LICENSE-MIT-CLI.txt`) locally on a repo or anonymized sample (`0` org writes), review the synthetic web simulator, and deploy `v2.5.1-rc1` strictly in an isolated Sandbox in `MONITOR_ONLY` mode. |
+| **15** | **What happens upon uninstallation or termination?** | Standard Salesforce 2GP uninstallation removes packaged metadata from the org (customers can export desired records beforehand). No production CRM records reside on MeterWard servers; any support tickets or commercial billing records held by Clock & Comet Studio LLC are governed by the customer's MSA/Privacy Addendum retention terms. |
 
 ---
 
-## 6. InfoSec Verification Artifacts Included in Repository
+## 6. Related Technical Artifacts in Repository
 
-- **Salesforce Code Analyzer v5 Evidence Logs:** `docs/CLOUD_BUILD_VERIFICATION_EVIDENCE_v2.4.md` *(plus `v2.3` & `v2.2` — 0 Severity 1/2 findings, 0 SFGE, 0 SLDS 2)*
-- **Checkmarx & Code Analyzer v5 False-Positive Guide (`FP-01`–`FP-08`):** `docs/CHECKMARX_FALSE_POSITIVE_GUIDE.md` (covering v2.5.0 native alerting, `InstallHandler`, and all 11 PMD `ProtectSensitiveData` naming heuristics)
-- **Legal Terms, Zero-Egress Privacy Policy & Liability Boundary:** `docs/LEGAL_TERMS_AND_ZERO_EGRESS_PRIVACY.md`
-- **3-to-15-Minute Installation & `PlatformEventSubscriberConfig` Guide:** `docs/INSTALL_GUIDE_15MIN.md`
-- **Open-Source MIT Diagnostic Source Code:** `scripts/sf-credit-leak-scanner.mjs` and `scripts/FinOpsLeakInspector.apex`
+- **Checkmarx & Code Analyzer v5 Preparation Guide (`FP-01`–`FP-08` & 42 Run #7 Notices):** `docs/CHECKMARX_FALSE_POSITIVE_GUIDE.md`
+- **Legal Terms, Data-Flow Policy & Liability Boundary:** `docs/LEGAL_TERMS_AND_ZERO_EGRESS_PRIVACY.md`
+- **15–30-Minute Guided Setup & `PlatformEventSubscriberConfig` Guide:** `docs/INSTALL_GUIDE_15MIN.md`
+- **Standalone MIT CLI Source & License:** `LICENSE-MIT-CLI.txt`, `scripts/sf-credit-leak-scanner.mjs`, `scripts/cicd-credit-diff.mjs`, `scripts/FinOpsLeakInspector.apex`
 
 ---
 
-*Legal & Billing Entity Notice: **MeterWard** / **MeterWard FinOps Guard** is an independent B2B software division of **Clock & Comet Studio LLC**, a Limited Liability Company organized in the **Commonwealth of Puerto Rico, United States** (US LLC). Salesforce, AppExchange, Agentforce, Data 360, Data Cloud, Digital Wallet, Lightning, Apex, Hyperforce, Shield, and MuleSoft are trademarks of Salesforce, Inc. MeterWard is not affiliated with, sponsored by, or endorsed by Salesforce, Inc.*
+*Legal & Billing Entity Notice: **MeterWard** / **MeterWard FinOps Guard** is an independent B2B software division of **Clock & Comet Studio LLC**, a Limited Liability Company organized in the **Commonwealth of Puerto Rico, United States**. Salesforce, AppExchange, Agentforce, Data 360, Data Cloud, Digital Wallet, Lightning, Apex, Hyperforce, Shield, and MuleSoft are trademarks of Salesforce, Inc. MeterWard is not affiliated with, sponsored by, or endorsed by Salesforce, Inc.*

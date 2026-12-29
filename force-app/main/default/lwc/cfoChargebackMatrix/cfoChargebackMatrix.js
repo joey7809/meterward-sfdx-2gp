@@ -5,9 +5,55 @@ import getChargebackMatrix from '@salesforce/apex/FinOpsCommandController.getCha
 import exportChargebackCsv from '@salesforce/apex/FinOpsCommandController.exportChargebackCsv';
 import runChargebackNow from '@salesforce/apex/FinOpsCommandController.runChargebackNow';
 
+const EXPORT_DISCLAIMER =
+    'Estimated Allocation CSV (FOCUS-Aligned — Reconcile Against Invoice Before ERP Import)';
+
+const FOCUS_CSV_COLUMNS = [
+    'BillingPeriodStart',
+    'BillingPeriodEnd',
+    'ChargeCategory',
+    'SubAccountName',
+    'BusinessUnit',
+    'ResourceName',
+    'ConsumedQuantity',
+    'ConsumedUnit',
+    'BilledCost',
+    'BudgetUSD',
+    'VarianceUSD',
+    'BillingCurrency',
+    'ContractRecommendation',
+    'FlexAnnualUSD',
+    'ProfileAnnualUSD',
+    'AELAFloorUSD'
+];
+
 function getCurrentUtcPeriod() {
     const now = new Date();
     return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function parsePeriodParts(period) {
+    const match = /^(\d{4})-(\d{2})$/.exec(String(period || '').trim());
+    if (match) {
+        return { year: Number(match[1]), monthIndex: Number(match[2]) - 1 };
+    }
+    const now = new Date();
+    return { year: now.getUTCFullYear(), monthIndex: now.getUTCMonth() };
+}
+
+function formatUtcMonthStart(year, monthIndex) {
+    const dt = new Date(Date.UTC(year, monthIndex, 1));
+    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-01T00:00:00Z`;
+}
+
+function formatBillingPeriodStartUtc(period) {
+    const { year, monthIndex } = parsePeriodParts(period);
+    return formatUtcMonthStart(year, monthIndex);
+}
+
+function formatBillingPeriodEndUtc(period) {
+    const { year, monthIndex } = parsePeriodParts(period);
+    return formatUtcMonthStart(year, monthIndex + 1);
 }
 
 function buildRecentPeriodOptions(anchorPeriod) {
@@ -42,11 +88,11 @@ function formatUsd(val) {
 }
 
 /**
- * OWASP CSV Formula Injection Defense for NetSuite / SAP / Excel ERP Exports.
+ * OWASP CSV Formula Injection Defense for Estimated Allocation Exports.
  */
 function sanitizeCsvCell(value) {
-    const raw = value === null || value === undefined ? '' : String(value);
-    const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    const raw = value === null || value === undefined ? '' : String(value).replace(/[\r\n]/g, ' ');
+    const neutralized = /^[=+\-@\t]/.test(raw) ? `'${raw}` : raw;
     return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
@@ -91,6 +137,34 @@ export default class CfoChargebackMatrix extends LightningElement {
 
     get periodOptions() {
         return buildRecentPeriodOptions(this.selectedBillingPeriod);
+    }
+
+    get exportDisclaimerText() {
+        return this.matrix?.exportDisclaimer || EXPORT_DISCLAIMER;
+    }
+
+    get comparisonBasisLabel() {
+        return this.matrix?.comparisonBasis || 'ILLUSTRATIVE_ESTIMATE';
+    }
+
+    get modelAssumptionsSummary() {
+        return (
+            this.matrix?.modelAssumptionsSummary ||
+            'ILLUSTRATIVE_ESTIMATE — Configurable modeling assumptions only; confirm executed Order Form pricing before contracting.'
+        );
+    }
+
+    get hasUnattributedSpend() {
+        return (
+            Number(this.matrix?.totalUnattributedCredits || 0) > 0 ||
+            Number(this.matrix?.totalUnattributedUsd || 0) > 0
+        );
+    }
+
+    get formattedUnattributedSummary() {
+        const cr = formatNumber(this.matrix?.totalUnattributedCredits, 0);
+        const usd = formatUsd(this.matrix?.totalUnattributedUsd);
+        return `${cr} Flex Credits (${usd}) lacked Department Cost Center metadata and are aggregated under UNATTRIBUTED (never coerced to zero).`;
     }
 
     get formattedUnitCostPer1kActions() {
@@ -146,42 +220,43 @@ export default class CfoChargebackMatrix extends LightningElement {
     }
 
     get recommendedModelLabel() {
-        return this.matrix?.recommendedContractModel || 'FLEX_PAYGO';
+        return this.matrix?.recommendedContractModel || 'FLEX_CREDITS_PAYGO';
     }
 
     get recommendedBadgeText() {
-        return `RECOMMENDED: ${this.recommendedModelLabel}`;
+        return `${this.comparisonBasisLabel}: ${this.recommendedModelLabel}`;
     }
 
     get pricingModels() {
         const rec = String(this.matrix?.recommendedContractModel || '').toUpperCase();
-        const flexAnnual = rec.includes('COMMIT') && this.matrix?.flexCommitAnnualUsd !== undefined
-            ? this.matrix.flexCommitAnnualUsd
-            : this.matrix?.flexPayGoAnnualUsd;
+        const flexAnnual =
+            rec.includes('COMMIT') && this.matrix?.flexCommitAnnualUsd !== undefined
+                ? this.matrix.flexCommitAnnualUsd
+                : this.matrix?.flexPayGoAnnualUsd;
         const models = [
             {
                 id: 'flex',
                 testId: 'model-flex',
                 keyMatch: 'FLEX',
-                name: rec.includes('COMMIT') ? 'Flex Credits Commit Pack (-10%)' : 'Flex Credits Pay-As-You-Go',
+                name: rec.includes('COMMIT') ? 'Flex Credits Commit Pack (Illustrative)' : 'Flex Credits PayGo (Illustrative)',
                 annualUsd: flexAnnual,
-                notes: 'USD 500 per 100k credits (USD 0.005/credit). Optimal for variable or low-mid volume with MeterWard hard caps.'
+                notes: 'Illustrative list assumption (USD 0.005/credit). Confirm actual Order Form tier, commit volume, and marginal rate.'
             },
             {
                 id: 'profile',
                 testId: 'model-profile',
                 keyMatch: 'PROFILE',
-                name: 'Per-Seat Profile Pricing (UE+)',
+                name: 'Per-Seat Profile Pricing (Illustrative)',
                 annualUsd: this.matrix?.profilePricingAnnualUsd,
-                notes: 'Flat annual per-seat Agentforce licensing tier for steady high-volume internal workloads.'
+                notes: 'Illustrative per-seat licensing benchmark using configurable seat count and per-seat rate assumptions.'
             },
             {
                 id: 'aela',
                 testId: 'model-aela',
                 keyMatch: 'AELA',
-                name: 'Salesforce AELA Threshold',
+                name: 'Enterprise AELA Floor (Illustrative)',
                 annualUsd: this.matrix?.aelaThresholdAnnualUsd,
-                notes: 'Enterprise all-you-can-eat agreement threshold; requires renewal true-up audit protection.'
+                notes: 'Illustrative enterprise agreement threshold; actual AELA terms and renewal true-ups vary by contract.'
             }
         ];
 
@@ -204,7 +279,9 @@ export default class CfoChargebackMatrix extends LightningElement {
         const totalCost = Number(this.matrix?.totalAllocatedCostUsd || 0);
         return rawRows.map((row, index) => {
             const department =
-                row.departmentCostCenter || row.departmentName || row.costCenter || `Department ${index + 1}`;
+                row.departmentCostCenter || row.departmentName || row.costCenter || 'UNATTRIBUTED';
+            const businessUnit = row.businessUnit || (department === 'UNATTRIBUTED' ? 'Unattributed (Pending Allocation)' : 'Enterprise Platform');
+            const botApiName = row.botApiName || 'GENERAL_PLATFORM';
             const actions = Number(row.actionCount ?? row.totalActions ?? 0);
             const credits = Number(row.totalFlexCredits ?? row.flexCredits ?? row.totalCredits ?? 0);
             const costUsd = Number(row.allocatedCostUsd ?? row.usdCost ?? 0);
@@ -219,12 +296,18 @@ export default class CfoChargebackMatrix extends LightningElement {
             return {
                 key: row.id || `${department}-${index}`,
                 department,
+                businessUnit,
+                botApiName,
                 actions,
                 credits,
                 costUsd,
                 budgetUsd,
                 varianceUsd,
                 sharePct,
+                flexAnnualUsd: Number(row.flexAnnualUsd ?? this.matrix?.flexPayGoAnnualUsd ?? 0),
+                profileAnnualUsd: Number(row.profileAnnualUsd ?? this.matrix?.profilePricingAnnualUsd ?? 0),
+                aelaFloorUsd: Number(row.aelaFloorUsd ?? this.matrix?.aelaThresholdAnnualUsd ?? 0),
+                recommendedContractModel: row.recommendedContractModel || this.recommendedModelLabel,
                 formattedActions: formatNumber(actions, 0),
                 formattedCredits: formatNumber(credits, 0),
                 formattedCostUsd: formatUsd(costUsd),
@@ -288,43 +371,48 @@ export default class CfoChargebackMatrix extends LightningElement {
         }
     }
 
+    /**
+     * MW-19: Unified 16-column FOCUS 1.0 aligned Estimated Allocation CSV matching
+     * CfoChargebackModelHelper.generateFocusCsv(...) identically (including exclusive BillingPeriodEnd).
+     */
     buildClientFocusCsv() {
-        const header = [
-            'BillingPeriod',
-            'DepartmentCostCenter',
-            'ActionCount',
-            'FlexCredits',
-            'AllocatedCostUSD',
-            'BudgetUSD',
-            'VarianceUSD',
-            'CostSharePct',
-            'RecommendedContractModel'
-        ];
-        const lines = [header.map(sanitizeCsvCell).join(',')];
+        const periodStartUtc =
+            this.matrix?.billingPeriodStart || formatBillingPeriodStartUtc(this.selectedBillingPeriod);
+        const periodEndUtc =
+            this.matrix?.billingPeriodEnd || formatBillingPeriodEndUtc(this.selectedBillingPeriod);
+        const lines = [FOCUS_CSV_COLUMNS.join(',')];
         for (const row of this.filteredRows) {
             lines.push(
                 [
-                    this.selectedBillingPeriod,
-                    row.department,
-                    row.actions,
-                    row.credits,
+                    sanitizeCsvCell(periodStartUtc),
+                    sanitizeCsvCell(periodEndUtc),
+                    sanitizeCsvCell('Usage'),
+                    sanitizeCsvCell(row.department),
+                    sanitizeCsvCell(row.businessUnit),
+                    sanitizeCsvCell(row.botApiName),
+                    row.credits.toFixed(4),
+                    sanitizeCsvCell('FlexCredits'),
                     row.costUsd.toFixed(2),
                     row.budgetUsd.toFixed(2),
                     row.varianceUsd.toFixed(2),
-                    row.sharePct.toFixed(2),
-                    this.recommendedModelLabel
-                ]
-                    .map(sanitizeCsvCell)
-                    .join(',')
+                    sanitizeCsvCell('USD'),
+                    sanitizeCsvCell(row.recommendedContractModel),
+                    row.flexAnnualUsd.toFixed(2),
+                    row.profileAnnualUsd.toFixed(2),
+                    row.aelaFloorUsd.toFixed(2)
+                ].join(',')
             );
         }
-        return lines.join('\r\n');
+        return lines.join('\n');
     }
 
+    /**
+     * MW-22: Strictly uses LWS-allowlisted MIME types WITHOUT ";charset=..." parameters.
+     */
     triggerFileDownload(filename, content, mimeType) {
         const anchor = document.createElement('a');
         if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-            const blob = new Blob([content], { type: `${mimeType};charset=utf-8;` });
+            const blob = new Blob([content], { type: mimeType });
             const objectUrl = URL.createObjectURL(blob);
             anchor.href = objectUrl;
             anchor.download = filename;
@@ -334,7 +422,7 @@ export default class CfoChargebackMatrix extends LightningElement {
             }
             return;
         }
-        anchor.href = `data:${mimeType};charset=utf-8,${encodeURIComponent(content)}`;
+        anchor.href = `data:${mimeType},${encodeURIComponent(content)}`;
         anchor.download = filename;
         anchor.click();
     }
@@ -350,8 +438,8 @@ export default class CfoChargebackMatrix extends LightningElement {
             if (!csvContent || !csvContent.trim()) {
                 csvContent = this.buildClientFocusCsv();
             }
-            const fileName = `finops-chargeback-${this.selectedBillingPeriod}-netsuite-sap.csv`;
-            this.triggerFileDownload(fileName, csvContent, 'text/csv');
+            const fileName = `meterward-estimated-allocation-${this.selectedBillingPeriod}-focus.csv`;
+            this.triggerFileDownload(fileName, csvContent, 'text/plain');
 
             this.dispatchEvent(
                 new CustomEvent('csvexported', {
@@ -364,8 +452,8 @@ export default class CfoChargebackMatrix extends LightningElement {
             );
             this.dispatchEvent(
                 new ShowToastEvent({
-                    title: 'Accounting CSV Exported',
-                    message: `Downloaded ${fileName} (NetSuite / SAP FOCUS 1.0 compatible).`,
+                    title: 'Estimated Allocation CSV Exported',
+                    message: `Downloaded ${fileName}. ${this.exportDisclaimerText}.`,
                     variant: 'success'
                 })
             );

@@ -16,8 +16,8 @@
                                 MeterWard FinOps Command Center
                             </h1>
                             <p class="slds-text-body_small fgd-subtitle">
-                                100% On-Platform 2GP Firewall &bull; Zero-Egress (0 External Callouts) &bull;
-                                3-Layer Circuit Breaker &bull; {postureSummaryText}
+                                On-Platform 2GP Guardrails &bull; Zero-Egress Core (0 HTTP Callouts) &bull;
+                                {postureSummaryText}
                             </p>
                         </div>
                     </div>
@@ -26,7 +26,7 @@
                     class="slds-col slds-size_1-of-1 slds-medium-size_5-of-12 slds-grid slds-grid_align-end slds-grid_vertical-align-center fgd-header-controls"
                 >
                     <lightning-badge
-                        label="ZERO-EGRESS VERIFIED"
+                        label="ZERO-EGRESS CORE"
                         icon-name="utility:lock"
                         class="slds-m-right_small"
                     ></lightning-badge>
@@ -75,6 +75,7 @@
             <div
                 class="fgd-error-banner slds-p-around_small slds-m-bottom_medium"
                 role="alert"
+                aria-live="assertive"
                 data-testid="error-banner"
             >
                 <div class="slds-grid slds-grid_vertical-align-center">
@@ -101,16 +102,30 @@
         </template>
 
         <template lwc:if={summary}>
-            <!-- Sandbox-to-Production 16-Credit Leak Banner -->
+            <!-- Partial Retention Window Disclosure (e.g. Calendar QTD > INFO retention) -->
+            <template lwc:if={isPartialWindow}>
+                <div
+                    class="fgd-sandbox-banner slds-p-around_small slds-m-bottom_medium"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="partial-window-banner"
+                >
+                    <strong>Partial Telemetry Window:</strong>
+                    <span class="slds-m-left_xx-small">{windowCoverageNote}</span>
+                </div>
+            </template>
+
+            <!-- Sandbox-to-Production Shared Pool Activity Banner -->
             <template lwc:if={hasSandboxLeak}>
                 <div
                     class="fgd-sandbox-banner slds-p-around_small slds-m-bottom_medium"
                     role="status"
+                    aria-live="polite"
                     data-testid="sandbox-leak-banner"
                 >
                     <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
                         <div class="slds-col slds-size_1-of-1 slds-medium-size_9-of-12">
-                            <strong>Sandbox-to-Production Flex Credit Leak Active (16 cr / action):</strong>
+                            <strong>Sandbox Flex Credit Consumption Observed (Shared Pool):</strong>
                             <span class="slds-m-left_xx-small">{sandboxLeakMessage}</span>
                         </div>
                         <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12 slds-text-align_right">
@@ -127,10 +142,10 @@
                 class="slds-grid slds-wrap slds-gutters_small slds-m-bottom_medium"
                 data-testid="kpi-grid"
             >
-                <!-- KPI 1: Live Burn Rate -->
+                <!-- KPI 1: Observed Burn Rate -->
                 <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
                     <article class="fgd-kpi-tile slds-p-around_medium">
-                        <div class="slds-text-title_caps fgd-kpi-label">Live Burn Rate</div>
+                        <div class="slds-text-title_caps fgd-kpi-label">Observed Burn Rate</div>
                         <div class="fgd-kpi-value slds-m-top_x-small" data-testid="kpi-burn-usd">
                             {formattedBurnUsdPerHour}
                         </div>
@@ -165,28 +180,28 @@
                     </article>
                 </div>
 
-                <!-- KPI 3: Projected Monthly Spend & Wallet Balance -->
+                <!-- KPI 3: Projected Monthly Run-Rate & Wallet Balance -->
                 <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
                     <article class="fgd-kpi-tile slds-p-around_medium">
                         <div class="slds-text-title_caps fgd-kpi-label">Projected Monthly Run-Rate</div>
                         <div class="fgd-kpi-value slds-m-top_x-small" data-testid="kpi-projected-usd">
                             {formattedProjectedMonthlyUsd}
                         </div>
-                        <div class="slds-text-body_small fgd-muted slds-m-top_xx-small">
-                            Wallet Remaining: {formattedWalletRemaining} / {formattedWalletEntitled} credits
+                        <div class="slds-text-body_small fgd-muted slds-m-top_xx-small" data-testid="wallet-summary-text">
+                            {formattedWalletSummary}
                         </div>
                     </article>
                 </div>
 
-                <!-- KPI 4: Protection & Open Invoice Disputes -->
+                <!-- KPI 4: Enforcement Posture & Open Variances -->
                 <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
                     <article class="fgd-kpi-tile slds-p-around_medium">
-                        <div class="slds-text-title_caps fgd-kpi-label">Circuit State &amp; Disputes</div>
+                        <div class="slds-text-title_caps fgd-kpi-label">Circuit Posture &amp; Variances</div>
                         <div class="fgd-kpi-value slds-m-top_x-small" data-testid="kpi-tripped-count">
                             {trippedSummaryText}
                         </div>
                         <div class="slds-text-body_small fgd-muted slds-m-top_xx-small">
-                            Open Billing Disputes: {openDiscrepanciesCount} ({formattedDisputedUsd})
+                            Open Variances Pending Review: {openDiscrepanciesCount} ({formattedDisputedUsd})
                         </div>
                     </article>
                 </div>
@@ -200,10 +215,10 @@
             >
                 <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
                     <h2 class="slds-text-heading_small fgd-section-title">
-                        3-Layer Autonomous Circuit-Breaker Health
+                        3-Layer Guardrail &amp; Telemetry Posture
                     </h2>
                     <span class="slds-text-body_small fgd-muted">
-                        Honest Latency Telemetry (No Digital Wallet Hours-Long Blind Spot)
+                        Verify live latency and cron delivery inside your subscriber org
                     </span>
                 </div>
                 <div class="slds-grid slds-wrap slds-gutters_small">
@@ -245,7 +260,7 @@
                                     alternative-text="Storage Health"
                                     class="slds-m-right_x-small"
                                 ></lightning-icon>
-                                <strong class="fgd-section-title">Salesforce Data Storage Health (2 KB/record protected)</strong>
+                                <strong class="fgd-section-title">Salesforce Data Storage Health (35-Day Close Floor)</strong>
                                 <lightning-badge
                                     label={storageStatusLabel}
                                     class="slds-m-left_x-small"
@@ -272,10 +287,10 @@
                 </section>
             </template>
 
-            <!-- Ease-of-Use: 3-Minute Zero-Touch Governance, Watchdog & Onboarding Readiness Checklist -->
+            <!-- Live Readiness & Watchdog Checklist -->
             <section
                 class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
-                aria-label="Onboarding, Watchdog, and Governance Readiness Checklist"
+                aria-label="Live Governance Readiness and Watchdog Checklist"
                 data-testid="readiness-section"
             >
                 <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
@@ -287,7 +302,7 @@
                                 alternative-text="Readiness"
                                 class="slds-m-right_x-small"
                             ></lightning-icon>
-                            <strong class="fgd-section-title">3-Minute Zero-Touch Readiness &amp; Watchdog</strong>
+                            <strong class="fgd-section-title">Live Governance Readiness &amp; Watchdog</strong>
                             <lightning-badge
                                 label={readinessScoreBadge}
                                 class="slds-m-left_x-small"
@@ -295,7 +310,7 @@
                             ></lightning-badge>
                         </div>
                         <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
-                            Guided self-check verifying Zero-Egress compliance, policy posture, circuit layers, storage retention, and 15-min watchdog native alerts.
+                            Live verification of policies, Platform Cache, CronTrigger schedules, and alert metadata (unverified items flagged honestly).
                         </p>
                     </div>
                     <div class="slds-col slds-size_1-of-1 slds-large-size_6-of-12 fgd-toolbar-actions">
@@ -321,6 +336,7 @@
                             label={checklistToggleLabel}
                             variant="neutral"
                             onclick={handleToggleChecklist}
+                            aria-expanded={isChecklistOpen}
                             data-testid="toggle-checklist-btn"
                         ></lightning-button>
                     </div>
@@ -346,10 +362,10 @@
                 </template>
             </section>
 
-            <!-- High-Value Add-On: Interactive What-If Budget Forecaster & Safe Cap Preview -->
+            <!-- Interactive What-If Budget Forecaster (Illustrative Modeled Scenario) -->
             <section
                 class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
-                aria-label="What-If Budget Forecaster and Safe Cap Preview"
+                aria-label="What-If Budget Forecaster and Cap Preview"
                 data-testid="forecaster-section"
             >
                 <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
@@ -361,10 +377,10 @@
                                 alternative-text="Budget Forecaster"
                                 class="slds-m-right_x-small"
                             ></lightning-icon>
-                            <strong class="fgd-section-title">What-If Budget Forecaster &amp; Safe Cap Preview</strong>
+                            <strong class="fgd-section-title">What-If Budget Forecaster (Illustrative)</strong>
                         </div>
                         <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
-                            Model traffic growth or seasonal spikes before arming hard caps (0 extra SOQL, 0 extra Flex Credits).
+                            Model traffic growth scenarios against current daily caps before enabling hard stops.
                         </p>
                     </div>
                     <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12">
@@ -397,7 +413,7 @@
                     </div>
                     <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-m-bottom_x-small">
                         <div class="fgd-forecast-tile slds-p-around_small">
-                            <div class="slds-text-title_caps fgd-kpi-label">Overages Prevented by Hard Cap</div>
+                            <div class="slds-text-title_caps fgd-kpi-label">Modeled Cap Delta</div>
                             <div class="fgd-forecast-value fgd-tone-healthy slds-m-top_xx-small" data-testid="forecast-protected-usd">
                                 {formattedForecastProtectedUsd}
                             </div>
@@ -469,10 +485,10 @@
             >
                 <div class="slds-grid slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
                     <h2 class="slds-text-heading_small fgd-section-title">
-                        Protected Agentforce Agents ({agentCards.length})
+                        Configured Agentforce Policies ({agentCards.length})
                     </h2>
                     <span class="slds-text-body_small fgd-muted">
-                        1-Click Emergency Kill-Switch &bull; Real-Time Hourly &amp; Daily Quotas
+                        Emergency Kill-Switch Requests &bull; Hourly &amp; Daily Quotas
                     </span>
                 </div>
                 <template lwc:if={hasAgentCards}>
@@ -492,25 +508,26 @@
                 </template>
                 <template lwc:else>
                     <div class="fgd-empty-state slds-p-around_small">
-                        No FinOps_Budget_Policy__mdt records configured yet. Add a Custom Metadata policy to arm an agent.
+                        No FinOps_Budget_Policy__mdt records configured yet. Add a Custom Metadata policy to monitor or guard an agent.
                     </div>
                 </template>
             </section>
 
             <!-- Legal & Trademark Compliance Notice -->
             <footer class="slds-m-top_medium slds-text-align_center slds-text-body_small fgd-muted">
-                MeterWard FinOps Guard (2GP Zero-Egress) &bull; Policy automation operates strictly under subscriber admin control.
+                MeterWard FinOps Guard (2GP Zero-Egress Core) &bull; Policy automation operates strictly under subscriber admin control.
                 Independent software by Clock &amp; Comet Studio LLC; not affiliated with or endorsed by Salesforce, Inc.
             </footer>
         </template>
 
-        <!-- Built-In Interactive 4-Step 3-Minute Zero-Touch Setup Guide Modal -->
+        <!-- Built-In Guided Setup & Dynamic SDK Quick-Start Modal -->
         <template lwc:if={isGuideOpen}>
             <section
                 role="dialog"
                 tabindex="-1"
                 aria-modal="true"
                 aria-labelledby="fgd-guide-title"
+                aria-describedby="fgd-guide-desc"
                 class="slds-modal slds-fade-in-open"
                 onkeydown={handleGuideKeyDown}
                 data-testid="setup-guide-modal"
@@ -518,23 +535,37 @@
                 <div class="slds-modal__container">
                     <header class="slds-modal__header">
                         <h2 id="fgd-guide-title" class="slds-text-heading_medium">
-                            MeterWard 3-Minute Zero-Touch Setup &amp; SDK Quick-Start
+                            MeterWard Guided Setup &amp; SDK Quick-Start
                         </h2>
                     </header>
-                    <div class="slds-modal__content slds-p-around_medium">
+                    <div id="fgd-guide-desc" class="slds-modal__content slds-p-around_medium">
                         <ol class="fgd-guide-list">
                             <li class="slds-m-bottom_small">
-                                <strong>1. Automatic Post-Install Defaults (<code>FinOpsPostInstallHandler</code>):</strong>
-                                Fresh installs automatically initialize safe Observe-Only defaults (<code>MONITOR_ONLY</code>, <code>Is_Tripped__c = false</code>) and schedule nightly Recycle-Bin-free storage retention. Mark critical checkout/SLA agents with <code>Is_Allowlisted__c = true</code> before arming hard caps.
+                                <strong>1. Safe Observe-Only Defaults (<code>FinOpsPostInstallHandler</code>):</strong>
+                                Fresh installs initialize <code>MONITOR_ONLY</code> defaults (<code>Is_Tripped__c = false</code>) and schedule nightly storage retention (&gt;= 35-day close floor). Mark critical SLA workflows with <code>Is_Allowlisted__c = true</code> before arming hard stops.
                             </li>
                             <li class="slds-m-bottom_small">
-                                <strong>2. Enable 15-Min Zero-Touch Watchdog &amp; Native Bell/Email Alerts (Zero-Egress):</strong>
-                                Click <strong>Enable 15m Watchdog</strong> in the Command Center to guard even unwrapped agents automatically and dispatch <strong>Native Salesforce Bell (<code>MeterWard_FinOps_Alert</code>) &amp; Admin Email Alerts</strong> with 0 external HTTP callouts.
+                                <strong>2. Enable 15-Minute Watchdog Polling &amp; Native Alerts:</strong>
+                                Click <strong>Enable 15m Watchdog</strong> to schedule quarterly polling and verify <code>MeterWard_FinOps_Alert</code> Bell/Email delivery in your org. Note: 15 minutes is the cron polling cadence; Digital Wallet telemetry lag applies.
                             </li>
                             <li class="slds-m-bottom_small">
-                                <strong>3. Drag-and-Drop Subflow (<code>MeterWard_Budget_Check_Subflow</code>) or 0-Credit Apex SDK (&lt;50ms):</strong>
-                                Drop the prebuilt autolaunched flow <code>MeterWard_Budget_Check_Subflow</code> directly into any Agentforce Flow, or wrap custom Apex actions inline:
-                                <pre class="fgd-code-snippet slds-p-around_x-small slds-m-top_xx-small">{sdkQuickSnippet}</pre>
+                                <strong>3. Prebuilt Subflow (<code>MeterWard_Budget_Check_Subflow</code>) or Apex SDK:</strong>
+                                Drop <code>MeterWard_Budget_Check_Subflow</code> into your Agentforce Flow, or wrap custom Apex actions using your policy's exact <code>Target_Bot_Api_Name__c</code>:
+                                <template lwc:if={hasMatchingSnippetPolicy}>
+                                    <p class="slds-text-body_small fgd-tone-healthy slds-m-top_xx-small" data-testid="sdk-policy-match">
+                                        Matched active policy Target_Bot_Api_Name__c: {resolvedSnippetBotName}
+                                    </p>
+                                </template>
+                                <template lwc:else>
+                                    <div
+                                        class="fgd-error-banner slds-p-around_x-small slds-m-top_xx-small"
+                                        role="alert"
+                                        data-testid="sdk-policy-warning"
+                                    >
+                                        {snippetPolicyWarningText}
+                                    </div>
+                                </template>
+                                <pre class="fgd-code-snippet slds-p-around_x-small slds-m-top_xx-small" data-testid="sdk-code-snippet">{sdkQuickSnippet}</pre>
                                 <lightning-button
                                     label="Copy Apex SDK Snippet"
                                     icon-name="utility:copy"
@@ -545,8 +576,8 @@
                                 ></lightning-button>
                             </li>
                             <li>
-                                <strong>4. Bind PlatformEventSubscriberConfig &amp; Arm Policies:</strong>
-                                Assign a dedicated FinOps Integration User (holding <code>FinOps_Guard_Admin</code> + <code>Manage Bots</code>) to <code>FinOpsUsagePulseTrigger</code> and <code>FinOpsCircuitTripTrigger</code>, then graduate tested agents from <code>MONITOR_ONLY</code> to <code>HARD_STOP_AND_KILL</code>.
+                                <strong>4. Bind PlatformEventSubscriberConfig &amp; Graduate Tested Agents:</strong>
+                                Assign a dedicated FinOps Integration User (holding <code>FinOps_Guard_Admin</code> + <code>Manage Bots</code>) to <code>FinOpsUsagePulseTrigger</code> and <code>FinOpsCircuitTripTrigger</code>, validate in Sandbox, then graduate tested agents from <code>MONITOR_ONLY</code> to <code>HARD_STOP_AND_KILL</code>.
                             </li>
                         </ol>
                     </div>

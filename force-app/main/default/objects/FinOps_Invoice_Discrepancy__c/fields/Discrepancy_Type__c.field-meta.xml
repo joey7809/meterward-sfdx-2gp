@@ -39,6 +39,11 @@
                 <default>false</default>
                 <label>Orphan / Unattributed Usage Spike</label>
             </value>
+            <value>
+                <fullName>POTENTIAL_OVERLAP_NEEDS_REVIEW</fullName>
+                <default>false</default>
+                <label>Potential Overlap (Needs Human Review)</label>
+            </value>
         </valueSetDefinition>
     </valueSet>
 </CustomField>

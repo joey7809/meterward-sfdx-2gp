@@ -1,8 +1,9 @@
 /**
- * @description Row-level forensic billing reconciliation helper for InvoiceDisputeAuditService.
- *              Evaluates unit-price regressions, Sandbox-billed-as-Production overcharges,
- *              and 10x Flow/Trigger cascades, then delegates CXI double-billing correlation
- *              to InvoiceDisputeEvidenceHelper under strict with sharing.
+ * @description Row-level billing reconciliation helper for InvoiceDisputeAuditService.
+ *              Surfaces possible unit-price regressions, Sandbox-vs-Production variances,
+ *              Flow/Trigger fan-out variances, invoice-level Order Form variances, and delegates
+ *              CXI / Agentforce overlap screening to InvoiceDisputeEvidenceHelper under with sharing.
+ *              All outputs are explicitly labeled as possible variances pending human review (MW-20).
  */
 public with sharing class InvoiceDisputeAuditHelper {
 
@@ -42,7 +43,7 @@ public with sharing class InvoiceDisputeAuditHelper {
      * @param auditPeriod Billing period formatted YYYY-MM.
      * @param rows        Telemetry usage rows from TenantEnrichedUsageEvent__dll.
      * @param contract    Contractual Order Form parameters.
-     * @return List of detected FinOps_Invoice_Discrepancy__c findings.
+     * @return List of detected FinOps_Invoice_Discrepancy__c findings pending human review.
      */
     public static List<FinOps_Invoice_Discrepancy__c> evaluateTelemetryRows(
         String auditPeriod,
@@ -58,31 +59,68 @@ public with sharing class InvoiceDisputeAuditHelper {
         ctx.detectedAt = Datetime.now();
 
         for (DigitalWalletTelemetryService.TelemetryUsageRow row : rows) {
-            evaluateSingleRow(row, ctx);
+            if (row != null) {
+                evaluateSingleRow(row, ctx);
+            }
         }
         if (ctx.rates.cxiBundled == true) {
-            InvoiceDisputeEvidenceHelper.evaluateCxiDoubleBilling(ctx);
+            InvoiceDisputeEvidenceHelper.evaluateCxiPotentialOverlap(ctx);
         }
         return ctx.discrepancies;
     }
 
-    private static ContractRates resolveContractRates(InvoiceDisputeAuditService.OrderFormContract contract) {
-        InvoiceDisputeAuditService.OrderFormContract safe =
-            (contract == null) ? new InvoiceDisputeAuditService.OrderFormContract() : contract;
-        ContractRates rates = new ContractRates();
-        rates.orderFormReference = safe.orderFormReference;
-        rates.usdPerCredit = positiveOrDefault(
-            safe.contractedUsdPerCredit,
+    /**
+     * @description Evaluates an invoice-level Order Form credit comparison when contracted and
+     *              billed period totals are supplied by a FinOps Admin (MW-20).
+     * @param auditPeriod Billing period formatted YYYY-MM.
+     * @param contract    OrderFormContract containing optional contractedPeriodCredits and billedPeriodCredits.
+     * @return FinOps_Invoice_Discrepancy__c finding if billed exceeds contracted credits, else null.
+     */
+    public static FinOps_Invoice_Discrepancy__c evaluateInvoiceTotalsVariance(
+        String auditPeriod,
+        InvoiceDisputeAuditService.OrderFormContract contract
+    ) {
+        if (contract == null || contract.contractedPeriodCredits == null || contract.billedPeriodCredits == null) {
+            return null;
+        }
+        Decimal varianceCredits = (contract.billedPeriodCredits - contract.contractedPeriodCredits).setScale(4);
+        if (contract.contractedPeriodCredits < 0 || varianceCredits <= 0) {
+            return null;
+        }
+        Decimal rate = positiveOrDefault(
+            contract.contractedUsdPerCredit,
             InvoiceDisputeAuditService.DEFAULT_CONTRACT_USD_PER_CREDIT
         );
-        rates.sandboxStd = positiveOrDefault(
-            safe.sandboxCreditsPerAction,
-            InvoiceDisputeAuditService.SANDBOX_CONTRACT_CREDITS
-        );
-        rates.sandboxVoice = positiveOrDefault(
-            safe.sandboxVoiceCreditsPerAction,
-            InvoiceDisputeAuditService.SANDBOX_VOICE_CONTRACT_CREDITS
-        );
+        Decimal varianceUsd = (varianceCredits * rate).setScale(2);
+
+        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = new InvoiceDisputeEvidenceHelper.DiscrepancyInput();
+        input.auditPeriod = auditPeriod;
+        input.discrepancyType = 'RATE_CARD_MISMATCH';
+        input.severity = varianceUsd >= 1000 ? 'HIGH' : 'MEDIUM';
+        input.resourceName = 'PERIOD_INVOICE_RECONCILIATION';
+        input.costCenter = 'UNATTRIBUTED';
+        input.contractedCredits = contract.contractedPeriodCredits.setScale(4);
+        input.billedCredits = contract.billedPeriodCredits.setScale(4);
+        input.varianceCredits = varianceCredits;
+        input.disputedUsd = varianceUsd;
+        input.orderFormRef = contract.orderFormReference;
+        input.sourceRecordIds = new List<String>{ 'INVOICE_TOTAL|' + auditPeriod + '|' + contract.orderFormReference };
+        input.summary = 'Possible variance pending human review: period billed credits ('
+            + contract.billedPeriodCredits.setScale(0) + ') exceeded Order Form baseline ('
+            + contract.contractedPeriodCredits.setScale(0) + ') by ' + varianceCredits.setScale(0)
+            + ' credits at USD ' + rate.setScale(6) + '/credit. Verify invoice credits and adjustments.';
+        input.detectedAt = Datetime.now();
+        return InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input);
+    }
+
+    private static ContractRates resolveContractRates(InvoiceDisputeAuditService.OrderFormContract contract) {
+        InvoiceDisputeAuditService.OrderFormContract safe =
+            contract == null ? new InvoiceDisputeAuditService.OrderFormContract() : contract;
+        ContractRates rates = new ContractRates();
+        rates.orderFormReference = safe.orderFormReference;
+        rates.usdPerCredit = positiveOrDefault(safe.contractedUsdPerCredit, InvoiceDisputeAuditService.DEFAULT_CONTRACT_USD_PER_CREDIT);
+        rates.sandboxStd = positiveOrDefault(safe.sandboxCreditsPerAction, InvoiceDisputeAuditService.SANDBOX_CONTRACT_CREDITS);
+        rates.sandboxVoice = positiveOrDefault(safe.sandboxVoiceCreditsPerAction, InvoiceDisputeAuditService.SANDBOX_VOICE_CONTRACT_CREDITS);
         rates.cxiBundled = safe.cxiBundledWithAgentforce;
         return rates;
     }
@@ -91,10 +129,13 @@ public with sharing class InvoiceDisputeAuditHelper {
         DigitalWalletTelemetryService.TelemetryUsageRow row,
         RowEvaluationContext ctx
     ) {
-        if (row == null) {
-            return;
+        if (String.isNotBlank(row.correlationKey)) {
+            String cKey = row.correlationKey.trim();
+            if (!ctx.byCorrelationKey.containsKey(cKey)) {
+                ctx.byCorrelationKey.put(cKey, new List<DigitalWalletTelemetryService.TelemetryUsageRow>());
+            }
+            ctx.byCorrelationKey.get(cKey).add(row);
         }
-        indexCorrelationRow(row, ctx.byCorrelationKey);
 
         RowMetrics metrics = new RowMetrics();
         metrics.row = row;
@@ -107,87 +148,54 @@ public with sharing class InvoiceDisputeAuditHelper {
         checkTriggerCascade(metrics, ctx);
     }
 
-    private static void indexCorrelationRow(
-        DigitalWalletTelemetryService.TelemetryUsageRow row,
-        Map<String, List<DigitalWalletTelemetryService.TelemetryUsageRow>> byCorrelationKey
-    ) {
-        if (String.isBlank(row.correlationKey)) {
-            return;
-        }
-        String cKey = row.correlationKey.trim();
-        if (!byCorrelationKey.containsKey(cKey)) {
-            byCorrelationKey.put(cKey, new List<DigitalWalletTelemetryService.TelemetryUsageRow>());
-        }
-        byCorrelationKey.get(cKey).add(row);
-    }
-
     private static void checkRateRegression(RowMetrics m, RowEvaluationContext ctx) {
         if (m.billedRate <= (ctx.rates.usdPerCredit * 1.01)) {
             return;
         }
         Decimal overchargeUsd = (m.billedCredits * (m.billedRate - ctx.rates.usdPerCredit)).setScale(2);
-        Decimal equivalentExcessCredits = (overchargeUsd / ctx.rates.usdPerCredit).setScale(4);
-
-        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = new InvoiceDisputeEvidenceHelper.DiscrepancyInput();
-        input.auditPeriod = ctx.auditPeriod;
-        input.discrepancyType = 'DATA360_REGRESSION';
+        Decimal excessCredits = (overchargeUsd / ctx.rates.usdPerCredit).setScale(4);
+        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = initRowInput(m, ctx, 'DATA360_REGRESSION');
         input.severity = overchargeUsd >= 1000 ? 'CRITICAL' : 'HIGH';
-        input.resourceName = m.row.resourceApiName;
-        input.costCenter = m.row.departmentCostCenter;
         input.contractedCredits = m.billedCredits;
-        input.billedCredits = m.billedCredits + equivalentExcessCredits;
-        input.varianceCredits = equivalentExcessCredits;
+        input.billedCredits = m.billedCredits + excessCredits;
+        input.varianceCredits = excessCredits;
         input.disputedUsd = overchargeUsd;
-        input.orderFormRef = ctx.rates.orderFormReference;
-        input.summary = 'Unit rate regression detected: billed at USD ' + m.billedRate.setScale(6)
-            + '/credit vs Order Form USD ' + ctx.rates.usdPerCredit.setScale(6)
+        input.summary = 'Possible variance pending human review — unit rate deviation: telemetry rate USD '
+            + m.billedRate.setScale(6) + '/credit vs Order Form baseline USD ' + ctx.rates.usdPerCredit.setScale(6)
             + '/credit on ' + m.row.eventDate + ' (' + m.billedCredits.setScale(0) + ' credits).';
-        input.detectedAt = ctx.detectedAt;
         ctx.discrepancies.add(InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input));
     }
 
     private static void checkSandboxRate(RowMetrics m, RowEvaluationContext ctx) {
-        if (String.isBlank(m.row.environmentType)
-            || !m.row.environmentType.toUpperCase().contains('SANDBOX')) {
+        if (!String.valueOf(m.row.environmentType).toUpperCase().contains('SANDBOX')) {
             return;
         }
-        Boolean isVoiceRow = String.isNotBlank(m.row.actionType)
-            && m.row.actionType.toUpperCase().contains('VOICE');
-        Decimal expectedPerAction = isVoiceRow ? ctx.rates.sandboxVoice : ctx.rates.sandboxStd;
-        if ((m.billedCredits / m.actions) <= (expectedPerAction + 0.5)) {
-            return;
-        }
+        Decimal expectedPerAction = String.valueOf(m.row.actionType).toUpperCase().contains('VOICE')
+            ? ctx.rates.sandboxVoice
+            : ctx.rates.sandboxStd;
         Decimal expectedCredits = (m.actions * expectedPerAction).setScale(4);
         Decimal varianceCredits = Math.max(0, m.billedCredits - expectedCredits - m.claimedVarianceCredits).setScale(4);
-        if (varianceCredits <= 0) {
+        if ((m.billedCredits / m.actions) <= (expectedPerAction + 0.5) || varianceCredits <= 0) {
             return;
         }
         m.claimedVarianceCredits += varianceCredits;
         Decimal disputedUsd = (varianceCredits * ctx.rates.usdPerCredit).setScale(2);
-
-        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = new InvoiceDisputeEvidenceHelper.DiscrepancyInput();
-        input.auditPeriod = ctx.auditPeriod;
-        input.discrepancyType = 'SANDBOX_BILLED_AS_PROD';
+        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = initRowInput(m, ctx, 'SANDBOX_BILLED_AS_PROD');
         input.severity = disputedUsd >= 500 ? 'HIGH' : 'MEDIUM';
-        input.resourceName = m.row.resourceApiName;
-        input.costCenter = m.row.departmentCostCenter;
         input.contractedCredits = expectedCredits;
         input.billedCredits = m.billedCredits;
         input.varianceCredits = varianceCredits;
         input.disputedUsd = disputedUsd;
-        input.orderFormRef = ctx.rates.orderFormReference;
-        input.summary = 'Sandbox environment metered at ' + (m.billedCredits / m.actions).setScale(2)
-            + ' credits/action vs contractual ' + expectedPerAction
-            + ' credits/action across ' + m.actions.setScale(0) + ' sandbox executions.';
-        input.detectedAt = ctx.detectedAt;
+        input.summary = 'Possible variance pending human review — sandbox rate: metered at '
+            + (m.billedCredits / m.actions).setScale(2) + ' credits/action vs reference '
+            + expectedPerAction + ' credits/action across ' + m.actions.setScale(0) + ' sandbox executions.';
         ctx.discrepancies.add(InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input));
     }
 
     private static void checkTriggerCascade(RowMetrics m, RowEvaluationContext ctx) {
-        if (m.row.triggeredDownstreamFlow != true || String.isBlank(m.row.actionType)) {
-            return;
-        }
-        if (!m.row.actionType.toUpperCase().contains('SIMPLE') || (m.billedCredits / m.actions) < 18.0) {
+        if (m.row.triggeredDownstreamFlow != true
+            || !String.valueOf(m.row.actionType).toUpperCase().contains('SIMPLE')
+            || (m.billedCredits / m.actions) < 18.0) {
             return;
         }
         Decimal expectedCredits = (m.actions * 2.0).setScale(4);
@@ -197,22 +205,33 @@ public with sharing class InvoiceDisputeAuditHelper {
         }
         m.claimedVarianceCredits += varianceCredits;
         Decimal disputedUsd = (varianceCredits * ctx.rates.usdPerCredit).setScale(2);
-
-        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = new InvoiceDisputeEvidenceHelper.DiscrepancyInput();
-        input.auditPeriod = ctx.auditPeriod;
-        input.discrepancyType = 'TRIGGER_10X_OVERCHARGE';
+        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = initRowInput(m, ctx, 'TRIGGER_10X_OVERCHARGE');
         input.severity = disputedUsd >= 1000 ? 'CRITICAL' : 'HIGH';
-        input.resourceName = m.row.resourceApiName;
-        input.costCenter = m.row.departmentCostCenter;
         input.contractedCredits = expectedCredits;
         input.billedCredits = m.billedCredits;
         input.varianceCredits = varianceCredits;
         input.disputedUsd = disputedUsd;
-        input.orderFormRef = ctx.rates.orderFormReference;
-        input.summary = 'Simple topic action escalated 10x (' + (m.billedCredits / m.actions).setScale(1)
-            + ' credits/action) due to unguarded downstream Flow/Apex trigger.';
-        input.detectedAt = ctx.detectedAt;
+        input.summary = 'Possible variance pending human review — downstream Flow/Apex fan-out metered at '
+            + (m.billedCredits / m.actions).setScale(1) + ' credits/action. Confirm rate card tier before disputing.';
         ctx.discrepancies.add(InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input));
+    }
+
+    private static InvoiceDisputeEvidenceHelper.DiscrepancyInput initRowInput(
+        RowMetrics m,
+        RowEvaluationContext ctx,
+        String discrepancyType
+    ) {
+        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = new InvoiceDisputeEvidenceHelper.DiscrepancyInput();
+        input.auditPeriod = ctx.auditPeriod;
+        input.discrepancyType = discrepancyType;
+        input.resourceName = m.row.resourceApiName;
+        input.costCenter = m.row.departmentCostCenter;
+        input.orderFormRef = ctx.rates.orderFormReference;
+        input.detectedAt = ctx.detectedAt;
+        input.sourceRecordIds = new List<String>{
+            String.valueOf(m.row.eventDate) + '|' + String.valueOf(m.row.resourceApiName) + '|' + String.valueOf(m.row.correlationKey)
+        };
+        return input;
     }
 
     private static Decimal positiveOrDefault(Decimal value, Decimal fallback) {

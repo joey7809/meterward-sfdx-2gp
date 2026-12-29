@@ -1,101 +1,95 @@
-# MeterWard FinOps Guard v2.5.0 — 3-to-15-Minute Production Installation Guide
+# MeterWard FinOps Guard v2.5.1-rc1 — 15–30-Minute Guided Setup & Sandbox Validation Guide
 
-**Product:** MeterWard FinOps Guard `v2.5.0` (Pure-Platform Salesforce 2GP — API v65.0, Namespace `fgd`)  
-**Provider:** MeterWard, a division of **Clock & Comet Studio LLC** (Puerto Rico / US LLC)  
-**Interactive Browser Walkthrough (No Org Login):** [https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)
+**Product:** MeterWard FinOps Guard `v2.5.1-rc1` (Salesforce 2GP Source Candidate — API v65.0, Namespace `fgd`)  
+**Provider:** MeterWard, a division of **Clock & Comet Studio LLC** (Commonwealth of Puerto Rico, United States)  
+**Interactive Browser Walkthrough (Illustrative Demo — No Org Login):** [https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)
 
----
-
-## Prerequisites
-
-- Salesforce Enterprise, Performance, Unlimited, or Developer Edition org (API v65.0+)
-- Salesforce CLI (`@salesforce/cli`) for source/2GP installation, or AppExchange Managed Package install link
-- **Zero-Egress Ready:** Zero external servers, zero firewall rules, zero Remote Site Settings, zero outbound Named Credentials, zero External Client Apps, and **0 outbound HTTP callouts** (even v2.5.0 native Bell/Email alerts and the 15-minute Watchdog run 100% on-platform, qualifying for full AppExchange BYO-DAST exemption; see `docs/TRUST_CENTER_ZERO_EGRESS.md`)
+> **Pre-Production Notice:** AppExchange Security Review, Checkmarx SAST review, and DAST scoping remain **PENDING** Salesforce Partner Security Portal review. Install `v2.5.1-rc1` strictly in an isolated **Developer Edition or Sandbox org** in **`MONITOR_ONLY`** mode first. Do not enable automated deactivation (`HARD_STOP_AND_KILL`) until telemetry reconciliation, concurrent reservations, notification delivery, and recovery procedures have been verified in your target org.
 
 ---
 
-## Step 1 — 3-Minute Zero-Touch Install (`FinOpsPostInstallHandler`) (Minutes 0–3)
+## Prerequisites & Realistic Timeline (15–30 Minutes Guided Setup)
 
-Install the MeterWard `v2.5.0` 2GP Managed Package for **Admins Only** first — or run the 1-click deploy script from your SFDX repository:
+- Salesforce Sandbox, Developer Edition, Enterprise, Performance, or Unlimited org (API v65.0+). Note that Digital Wallet `computeConsumption` and Data 360 `TenantEnrichedUsageEvent__dll` require licensed editions/features; Developer Edition orgs without Data 360 / Digital Wallet will report telemetry as unavailable rather than measured zero.
+- Salesforce CLI (`@salesforce/cli`) for source/2GP beta deployment.
+- **Data Perimeter Note (`MW-21`):** The packaged Apex/Flow/LWC core contains **0 outbound HTTP callouts**, **0 Remote Site Settings**, **0 outbound Named Credentials**, and **0 External Client Apps**. Native Salesforce notifications (`Messaging.CustomNotification`, `Messaging.SingleEmailMessage`), user-initiated CSV/JSON/Markdown exports, and local CLI/CI runners use their own customer-controlled destinations (see `docs/TRUST_CENTER_ZERO_EGRESS.md`).
+- **Setup Scope:** `FinOpsPostInstallHandler` automates initial org defaults and nightly storage retention scheduling on fresh 2GP installs; **15–30 minutes of guided Salesforce Administrator configuration** is still required to assign Permission Sets, configure Private OWD Sharing Rules, bind `PlatformEventSubscriberConfig`, calibrate policies, optionally schedule the 15-minute Watchdog, and wire inline Flows/Apex.
+
+---
+
+## Step 1 — Install Package & Verify Post-Install Defaults (Minutes 0–5)
+
+Install the `v2.5.1-rc1` 2GP Beta into a Sandbox for **Admins Only** — or deploy source to an isolated Developer Edition / Sandbox org:
 
 ```powershell
-.\scripts\deploy-and-verify-org.ps1 -OrgAlias meterward-prod -ScheduleRetention -ScheduleWatchdog
+.\scripts\deploy-and-verify-org.ps1 -OrgAlias meterward-sandbox -ScheduleRetention -ScheduleWatchdog
 ```
 
-**What `FinOpsPostInstallHandler` automates on fresh 2GP install (0 manual clicks):**
-1. Initializes safe Observe-Only `FinOps_Circuit_State__c` org defaults (`Is_Tripped__c = false`) via `Security.stripInaccessible` / `AccessLevel.USER_MODE`.
-2. Idempotently schedules the nightly Recycle-Bin-free storage retention job (`MeterWard_Nightly_Storage_Retention`, 30-day `INFO`/`WARN` purge, 365-day `CRITICAL` audit preservation) in a fail-soft block so restricted orgs never experience install errors.
-3. All shipped `FinOps_Budget_Policy__mdt` templates deploy strictly in **`MONITOR_ONLY`** mode (`Auto_Kill_Enabled__c = false`), so installation never interrupts live agents or Flows.
+**What `FinOpsPostInstallHandler` automates on fresh 2GP install (when registered via `postInstallScript`):**
+1. Initializes safe Observe-Only `FinOps_Circuit_State__c` org defaults (`Is_Tripped__c = false`) using `Security.stripInaccessible` and `AccessLevel.USER_MODE`.
+2. Idempotently schedules the nightly Recycle-Bin-free storage retention job (`MeterWard_Nightly_Storage_Retention`) and records explicit status if permissions or org limits caused partial/degraded setup.
+3. All shipped `FinOps_Budget_Policy__mdt` records deploy strictly in **`MONITOR_ONLY`** mode (`Auto_Kill_Enabled__c = false`).
+4. **Admin Verification Required:** Open **Setup -> Scheduled Jobs** and **Setup -> Custom Settings -> `FinOps_Circuit_State__c`** to verify that defaults and scheduled jobs actually initialized (do not assume silent success on restricted orgs).
 
 ---
 
-## Step 2 — Assign Least-Privilege Permission Sets & Sharing (Minutes 3–6)
+## Step 2 — Assign Least-Privilege Permission Sets & Private OWD Sharing (Minutes 5–12)
 
-MeterWard enforces `Private` OWD and `WITH USER_MODE` CRUD/FLS across three cleanly separated Permission Sets (zero `ModifyAllRecords` or `ViewAllRecords`):
+MeterWard enforces `Private` OWD and `WITH USER_MODE` CRUD/FLS across three separated Permission Sets (zero `ModifyAllRecords` or `ViewAllRecords`):
 
-- Assign **`FinOps_Guard_Admin`** to Salesforce Architects / FinOps Administrators (grants `MeterWard_FinOps` app access, Circuit-Breaker management, Native Alert recipient eligibility, 15-Min Watchdog controls, Storage Retention Purge, and Chargeback execution).
-- Assign **`FinOps_Guard_Auditor`** to CFO / Finance / InfoSec stakeholders (strictly read-only access to `MeterWard_FinOps`, KPI dashboards, What-If Forecaster, CSV exports, and SHA-256 Forensic Dispute Packets).
-- Assign **`FinOps_Guard_Runtime_User`** to Agentforce / Einstein Bot / Flow integration users invoking `FinOpsGuardrailService` or `MeterWard_Budget_Check_Subflow` at runtime (strictly read-only metadata/setting access + publish-only access to `FinOps_Usage_Pulse__e` and `FinOps_Circuit_Trip__e` — zero write access to Audit Logs or Circuit State).
-- For Layer 2 autonomous Bot deactivation (`ConnectApi.BotVersionActivation`), ensure the designated FinOps Integration/Admin user also holds Salesforce's native **`Manage Bots`** permission.
-- **Private OWD Auditor Visibility:** Because all three custom objects ship with `Private` OWD, create a Read-Only Owner-Based or Criteria-Based Sharing Rule sharing `FinOps_Audit_Log__c`, `FinOps_Chargeback_Snapshot__c`, and `FinOps_Invoice_Discrepancy__c` records owned by the FinOps Integration User with your `FinOps Auditors` Public Group.
-
----
-
-## Step 2b — Configure `PlatformEventSubscriberConfig` (CRITICAL — Do Not Run Triggers as `Automated Process`)
-
-By default, Salesforce executes Platform Event triggers as the `Automated Process` user, which lacks custom Permission Sets (`FinOps_Guard_Admin`) and `Manage Bots`, causing `USER_MODE` DML, native alert recipient resolution, and Layer 2 kill-switch actions to fail closed.
-
-1. Create or choose a dedicated FinOps Integration User holding **`FinOps_Guard_Admin`** + **`Manage Bots`**.
-2. Deploy or configure `PlatformEventSubscriberConfig` (via Tooling API or **Setup -> Platform Events**) binding both **`FinOpsUsagePulseTrigger`** and **`FinOpsCircuitTripTrigger`** to that dedicated FinOps Integration User (`batchSize = 200`).
+- Assign **`FinOps_Guard_Admin`** to Salesforce Architects / FinOps Administrators (grants `MeterWard_FinOps` app access, policy/circuit operations, Native Alert recipient eligibility, 15-Min Watchdog scheduling, Storage Retention Purge, and Chargeback execution).
+- Assign **`FinOps_Guard_Auditor`** to Finance / InfoSec stakeholders (read-only access to dashboards, Estimated Cost Allocation CSV exports, and Potential Discrepancy Review Packs).
+- Assign **`FinOps_Guard_Runtime_User`** to Agentforce / Einstein Bot / Flow integration users invoking Layer 1 guardrails (read-only metadata/setting access + telemetry pulse publishing; separated from privileged deactivation authority under `MW-06`).
+- For optional Layer 2 autonomous Bot deactivation (`ConnectApi.BotVersionActivation`), verify the designated FinOps Integration/Admin user holds the required Salesforce **`Manage Bots`** / Einstein Bots permissions in your org edition and test deactivation + manual reactivation in Sandbox first.
+- **Private OWD Auditor Visibility:** Because `FinOps_Audit_Log__c`, `FinOps_Chargeback_Snapshot__c`, and `FinOps_Invoice_Discrepancy__c` ship with `Private` OWD, create Read-Only Owner-Based or Criteria-Based Sharing Rules sharing records owned by the FinOps Integration User with your `FinOps Auditors` Public Group.
 
 ---
 
-## Step 3 — Activate Zero-Touch 15-Min Watchdog & Verify Native Alerts (Minutes 6–9)
+## Step 3 — Configure `PlatformEventSubscriberConfig` (CRITICAL — Minutes 12–17)
 
-MeterWard `v2.5.0` protects **every active agent in your org — even unwrapped Flows and Prompt Templates that never called Layer 1 `checkBudget()`** — through two native Zero-Egress engines:
+By default, Salesforce executes Platform Event triggers as the `Automated Process` user, which lacks custom Permission Sets (`FinOps_Guard_Admin`), lacks `Manage Bots`, and **cannot send emails via `Messaging.SingleEmailMessage` from a Platform Event trigger**.
 
-1. **Enable the 15-Minute Watchdog (`FinOpsAnomalyWatchdogScheduler`):**
-   - **Option A (1-Click UI):** Open **`MeterWard FinOps`** from the App Launcher and click **`Enable 15m Watchdog`** (or click **`Run Watchdog Scan`** for an immediate manual scan).
-   - **Option B (Deploy Script / Anonymous Apex):** Pass `-ScheduleWatchdog` to `deploy-and-verify-org.ps1` or run once in Anonymous Apex:
-     ```apex
-     FinOpsAnomalyWatchdogScheduler.scheduleEvery15Minutes();
-     ```
-   - This idempotently schedules 4 quarterly cron jobs (`MeterWard_Watchdog_00`, `_15`, `_30`, `_45`) — or call `FinOpsAnomalyWatchdogScheduler.scheduleHourly()` for hourly checks.
-   - **Safe Enforcement Logic:** In `MONITOR_ONLY` mode or when `Is_Allowlisted__c = true`, the Watchdog **never stops the agent** — it logs an audit row and sends a native Bell/Email alert. When armed in `HARD_STOP_AND_KILL` (non-allowlisted), it publishes `FinOps_Circuit_Trip__e` to trigger Layer 2 deactivation automatically.
-2. **Verify Native Bell & Email Alerts (`FinOpsAlertDispatcher` + `MeterWard_FinOps_Alert`):**
-   - Confirm **`MeterWard_FinOps_Alert`** is active under **Setup -> Notification Builder -> Custom Notifications** (desktop + mobile enabled).
-   - Every user assigned `FinOps_Guard_Admin` automatically receives deduplicated Salesforce Bell notifications (and optional internal Salesforce email via `Messaging.SingleEmailMessage`) on circuit trips and Watchdog anomalies — with **0 external webhooks and 0 HTTP callouts**.
+1. Provision or designate a dedicated FinOps Integration User holding **`FinOps_Guard_Admin`** (plus **`Manage Bots`** only if Layer 2 deactivation is being evaluated in Sandbox).
+2. Configure `PlatformEventSubscriberConfig` (via Tooling API or **Setup -> Platform Events**) binding both **`FinOpsUsagePulseTrigger`** and **`FinOpsCircuitTripTrigger`** to that dedicated integration user (`batchSize = 200`).
+3. Verify end-to-end alert delivery (Salesforce Bell notification + internal email) using a controlled Sandbox test event and confirm actual receipt by a `FinOps_Guard_Admin` user.
 
 ---
 
-## Step 4 — Drag-and-Drop Inline Protection with `MeterWard_Budget_Check_Subflow` & Allowlists (Minutes 9–12)
+## Step 4 — Calibrate Policies, Platform Cache, Optional Watchdog & Subflow (Minutes 17–25)
 
-1. Navigate to **Setup -> Custom Metadata Types -> `FinOps_Budget_Policy__mdt` -> Manage Records**.
-2. Confirm initial policies run in **`MONITOR_ONLY`** mode (`Auto_Kill_Enabled__c = false`) during your 7-day baseline window, and mark mission-critical checkout, clinical, or SLA-bound agents with **`Is_Allowlisted__c = true`** so they log `GUARDRAIL_ALLOWLIST_BYPASS` warnings instead of ever halting live operations.
-3. For `<50 ms`, **0-extra-Flex-Credit** inline protection inside any Agentforce or Service Flow (zero Apex code required):
+1. **Provision Platform Cache Capacity:** Confirm Platform Cache allocation for the packaged partition (`FinOpsGuard`) under **Setup -> Platform Cache** and verify whether cache reads/writes succeed or fall back to durable org storage (`MW-09`).
+2. **Verify `Target_Bot_Api_Name__c` Alignment (`MW-23`):** Navigate to **Setup -> Custom Metadata Types -> `FinOps_Budget_Policy__mdt` -> Manage Records**. Confirm that the `Target_Bot_Api_Name__c` value (e.g., `Agentforce_Service_Agent`) matches the exact `botApiName` passed by your Flow or Apex caller — do **not** pass the metadata record `DeveloperName` (e.g., `Service_Agent_Production`) unless they are identical.
+3. **Keep `MONITOR_ONLY` Active During Baseline Calibration:** Retain **`Action_Mode__c = MONITOR_ONLY`** (`Auto_Kill_Enabled__c = false`) during your initial Sandbox and Production observation window, and mark critical checkout, clinical, or SLA-bound agents with **`Is_Allowlisted__c = true`**.
+4. **Optional — Schedule the 15-Minute Anomaly Watchdog (`FinOpsAnomalyWatchdogScheduler`):**
+   - Open **`MeterWard FinOps`** from the App Launcher and click **`Enable 15m Watchdog`** (or run `FinOpsAnomalyWatchdogScheduler.scheduleEvery15Minutes();` in Anonymous Apex).
+   - **Important Timing Expectation:** The Watchdog runs on a 15-minute cron schedule (`:00`, `:15`, `:30`, `:45`), **not** a guaranteed 15-minute end-to-end detection SLA. Upstream Salesforce Digital Wallet / Data 360 usage feeds can lag by hours; when upstream telemetry is unavailable, stale, or returns an error, the Watchdog records an unknown/degraded telemetry state and suspends automated enforcement.
+   - Note that Layer 2 `BotVersion` deactivation applies only to supported Bot/Agent versions and does **not** terminate already-running Data 360 transforms.
+5. **Optional — Wire `MeterWard_Budget_Check_Subflow` into a Sandbox Flow:**
    - Open your Flow in **Flow Builder** -> add a **Subflow** element -> select **`MeterWard_Budget_Check_Subflow`**.
-   - Pass inputs (`botApiName`, `botVersionId`, `actionType`, `actionUnits`, `triggersFlowOrApex`, `correlationId`) and branch on the returned `allowed` boolean (or show `fallbackMessage` if capped).
-4. Verify nightly Recycle-Bin-free Data Storage pruning (`FinOpsStorageRetentionScheduler.scheduleNightly(30)`) is scheduled under **Setup -> Scheduled Jobs** (auto-scheduled on fresh 2GP install by `FinOpsPostInstallHandler`).
+   - Pass `botApiName` (matching `Target_Bot_Api_Name__c`), `botVersionId`, `actionType`, `actionUnits`, `triggersFlowOrApex`, and `correlationId`.
+   - Measure full end-to-end transaction latency (p50/p95/p99 across cold cache, warm cache, and fallback paths) inside your Sandbox before relying on inline guardrails in Production.
+6. **Confirm Retention Window Alignment with Finance Close (`MW-18`):** Review the scheduled `FinOpsStorageRetentionBatch` window so `INFO`/`WARN` telemetry is never purged before monthly financial close or while an invoice variance review is open.
 
 ---
 
-## Step 5 — Launch `MeterWard FinOps` in 1 Click & Enable Pre-Deploy CI/CD Gate (Minutes 12–15)
+## Step 5 — Launch `MeterWard FinOps` & Configure Advisory Pre-Deploy CI/CD Gate (Minutes 25–30)
 
-1. Open the Salesforce **App Launcher (9-dot waffle)** and click **`MeterWard FinOps`** (`MeterWard_FinOps` Lightning App). The pre-built **`FinOps Command Center`** Lightning App Page loads immediately in **SLDS 2 / Cosmos Light** (with full **Cosmos Dark** org theme compatibility) assembling `finOpsCommandCenter`, `cfoChargebackMatrix`, and `invoiceDisputeAuditor` — zero manual App Builder setup required.
-2. Verify rollout health in seconds using the built-in v2.5.0 tools:
-   - **3-Minute FinOps Readiness Checklist (`5/5 READY`):** Click **Inspect Checklist** to confirm all 5 gates: Zero-Egress compliance, safe policy posture, 3-layer circuit health, automated storage retention, and **Zero-Touch 15-Min Watchdog & Native Alerts**.
-   - **Setup Guide Modal (`3-Minute Zero-Touch Setup`):** Click **Setup Guide** for the drag-and-drop `MeterWard_Budget_Check_Subflow` walkthrough and 1-click copy of the zero-credit `FinOpsGuardrailService.checkBudget()` Apex SDK snippet.
-   - **What-If Budget Forecaster & Copy Executive Brief:** Model `1.0x`–`3.0x` growth scenarios before arming hard caps, and copy a Markdown telemetry digest for Slack, Teams, or CFO email.
-3. Add `node scripts/cicd-credit-diff.mjs --git-diff origin/main` to your **Google Cloud Build**, **GitHub Actions**, **GitLab CI**, **Azure DevOps**, **Gearset**, or **Copado** PR pipeline to block 10x Flow/Trigger escalations, Prompt Builder loops, and idle Data 360 streams before Production.
+1. Open the Salesforce **App Launcher (9-dot waffle)** and open **`MeterWard FinOps`** (`FinOps_Command_Center`).
+2. Inspect the **Readiness Checklist** — verify live checks for Platform Cache availability, `PlatformEventSubscriberConfig` identity, Watchdog cron last/next run timestamps, upstream telemetry freshness, and verified alert delivery (items without live verification remain marked **Unverified**).
+3. Add the MIT local CLI estimator in **advisory mode first** to your CI/CD pipeline (GitHub Actions, GitLab CI, Google Cloud Build, Azure DevOps, Gearset, or Copado), supplying your own contractual rate card and observed volumes:
+   ```bash
+   node scripts/cicd-credit-diff.mjs --git-diff origin/main --mode advisory
+   ```
+   Move from advisory warnings to blocking PR checks only after calibrating false-positive rates against your repository's actual Flows, Prompt Templates, and Data Streams.
 
 ---
 
 ## Related Documentation
 
-- **InfoSec & Zero-Egress Trust Center (BYO-DAST & SIG-Lite):** `docs/TRUST_CENTER_ZERO_EGRESS.md`
-- **AppExchange Checkmarx / Code Analyzer v5 False-Positive Guide (`FP-01`–`FP-08`):** `docs/CHECKMARX_FALSE_POSITIVE_GUIDE.md`
-- **Legal Terms & Zero-Egress Privacy Policy:** `docs/LEGAL_TERMS_AND_ZERO_EGRESS_PRIVACY.md`
+- **InfoSec Data-Perimeter Architecture Brief & SIG-Lite Notes:** `docs/TRUST_CENTER_ZERO_EGRESS.md`
+- **AppExchange Checkmarx / Code Analyzer v5 Preparation Guide (`FP-01`–`FP-08`):** `docs/CHECKMARX_FALSE_POSITIVE_GUIDE.md`
+- **Legal Terms, Data-Flow Policy & Liability Boundary:** `docs/LEGAL_TERMS_AND_ZERO_EGRESS_PRIVACY.md`
 
 ---
 
-*MeterWard FinOps Guard is an independent software product by **Clock & Comet Studio LLC** (Puerto Rico / US LLC) and is not affiliated with, sponsored by, or endorsed by Salesforce, Inc.*
+*MeterWard FinOps Guard is an independent software product by **Clock & Comet Studio LLC** (Commonwealth of Puerto Rico, United States) and is not affiliated with, sponsored by, or endorsed by Salesforce, Inc.*

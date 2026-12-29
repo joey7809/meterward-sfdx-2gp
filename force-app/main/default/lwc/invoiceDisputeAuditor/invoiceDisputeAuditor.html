@@ -1,5 +1,5 @@
 <template>
-    <section class="fgd-shell" aria-label="Forensic Invoice Dispute Auditor">
+    <section class="fgd-shell" aria-label="Invoice Review and Evidence Auditor">
         <!-- Header -->
         <header class="fgd-header slds-p-around_medium slds-m-bottom_medium">
             <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
@@ -8,16 +8,16 @@
                         <lightning-icon
                             icon-name="standard:search"
                             size="medium"
-                            alternative-text="Forensic Invoice Auditor"
+                            alternative-text="Invoice Review Auditor"
                             class="slds-m-right_small"
                         ></lightning-icon>
                         <div>
                             <h1 class="slds-text-heading_medium fgd-title">
-                                Forensic Invoice vs Order Form Auditor
+                                Invoice Variance &amp; Order Form Reviewer
                             </h1>
                             <p class="slds-text-body_small fgd-muted">
-                                Independent Billing Reconciliation &bull; CXI / Data 360 Double-Billing Detection &bull;
-                                SHA-256 Dispute Evidence Packet
+                                Possible Variances Pending Human Review &bull; Period Reconciliation &bull;
+                                Canonical SHA-256 Export Digest
                             </p>
                         </div>
                     </div>
@@ -65,18 +65,73 @@
             <div
                 class="fgd-error-banner slds-p-around_small slds-m-bottom_medium"
                 role="alert"
+                aria-live="assertive"
                 data-testid="auditor-error"
             >
                 {errorMessage}
             </div>
         </template>
 
-        <!-- CXI / Data 360 Double-Billing High-Severity Detection Banner -->
-        <template lwc:if={hasCxiDoubleBilling}>
+        <!-- Production Period Reconciliation Trigger Panel (MW-20) -->
+        <section
+            class="fgd-section slds-p-around_medium slds-m-bottom_medium"
+            aria-label="Run Period Invoice Reconciliation"
+            data-testid="reconciliation-panel"
+        >
+            <div class="slds-grid slds-wrap slds-gutters_small slds-grid_vertical-align-end">
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12">
+                    <lightning-input
+                        type="number"
+                        name="contractedCredits"
+                        label="Contracted Credits (Optional)"
+                        placeholder="e.g. 500000"
+                        value={contractedCreditsInput}
+                        onchange={handleContractedCreditsChange}
+                        data-testid="contracted-credits-input"
+                    ></lightning-input>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12">
+                    <lightning-input
+                        type="number"
+                        name="billedCredits"
+                        label="Billed Credits (Optional)"
+                        placeholder="e.g. 620000"
+                        value={billedCreditsInput}
+                        onchange={handleBilledCreditsChange}
+                        data-testid="billed-credits-input"
+                    ></lightning-input>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12">
+                    <lightning-input
+                        type="number"
+                        step="0.0001"
+                        name="unitPriceUsd"
+                        label="Unit Price (USD / Credit)"
+                        value={unitPriceUsdInput}
+                        onchange={handleUnitPriceChange}
+                        data-testid="unit-price-input"
+                    ></lightning-input>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12 slds-text-align_right">
+                    <lightning-button
+                        label={reconcileButtonLabel}
+                        icon-name="utility:sync"
+                        variant="brand-outline"
+                        onclick={handleRunReconciliation}
+                        disabled={reconcileDisabled}
+                        data-testid="run-reconciliation-btn"
+                    ></lightning-button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Potential CXI / Data 360 Co-Occurrence Review Banner (MW-20) -->
+        <template lwc:if={hasPotentialOverlap}>
             <div
                 class="fgd-cxi-alert slds-p-around_medium slds-m-bottom_medium"
                 role="status"
-                data-testid="cxi-double-billing-banner"
+                aria-live="polite"
+                data-testid="cxi-overlap-banner"
             >
                 <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
                     <div class="slds-col slds-size_1-of-1 slds-medium-size_9-of-12">
@@ -85,23 +140,23 @@
                                 icon-name="utility:warning"
                                 variant="warning"
                                 size="small"
-                                alternative-text="Double billing detected"
+                                alternative-text="Potential overlap needs review"
                                 class="slds-m-right_x-small"
                             ></lightning-icon>
                             <strong>
-                                CXI / Data 360 Double-Billing Anomaly Detected ({cxiAnomalyCount} items)
+                                Potential CXI / Data 360 Overlap Flagged for Human Review ({cxiOverlapCount} items)
                             </strong>
                         </div>
                         <p class="slds-text-body_small slds-m-top_xx-small">
-                            Duplicate credit metering or post-release billing regression detected between
-                            TenantEnrichedUsageEvent__dll telemetry and invoiced Flex Credit totals.
+                            Possible variance pending human review — co-occurrence does not establish double billing.
+                            Verify Order Form bundling and vendor invoice lines before submitting any billing claim.
                         </p>
                     </div>
                     <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12 slds-text-align_right">
                         <div class="fgd-cxi-amount" data-testid="cxi-overcharge-usd">
-                            {formattedCxiOverchargeUsd}
+                            {formattedCxiOverlapUsd}
                         </div>
-                        <span class="slds-text-body_small fgd-muted">CXI / Data 360 Exposure</span>
+                        <span class="slds-text-body_small fgd-muted">Variance Pending Review</span>
                     </div>
                 </div>
             </div>
@@ -110,7 +165,7 @@
         <!-- Loading -->
         <template lwc:if={isLoading}>
             <div class="fgd-spinner-region" data-testid="auditor-spinner">
-                <lightning-spinner alternative-text="Loading forensic invoice audit" size="medium"></lightning-spinner>
+                <lightning-spinner alternative-text="Loading invoice variance ledger" size="medium"></lightning-spinner>
             </div>
         </template>
 
@@ -118,29 +173,29 @@
         <div class="slds-grid slds-wrap slds-gutters_small slds-m-bottom_medium">
             <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-m-bottom_small">
                 <article class="fgd-kpi-card slds-p-around_medium">
-                    <div class="slds-text-title_caps fgd-muted">Total Disputed Overcharge</div>
+                    <div class="slds-text-title_caps fgd-muted">Total Variance Pending Review</div>
                     <div class="fgd-kpi-value fgd-tone-danger slds-m-top_x-small" data-testid="total-disputed-usd">
                         {formattedTotalDisputedUsd}
                     </div>
                     <div class="slds-text-body_small fgd-muted">
-                        Across {discrepancyCount} forensic findings
+                        Across {discrepancyCount} flagged items (confirm against invoice)
                     </div>
                 </article>
             </div>
             <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-m-bottom_small">
                 <article class="fgd-kpi-card slds-p-around_medium">
-                    <div class="slds-text-title_caps fgd-muted">Unexplained Credit Variance</div>
+                    <div class="slds-text-title_caps fgd-muted">Unreconciled Credit Variance</div>
                     <div class="fgd-kpi-value slds-m-top_x-small" data-testid="total-variance-credits">
                         {formattedTotalVarianceCredits}
                     </div>
                     <div class="slds-text-body_small fgd-muted">
-                        Billed vs Contracted Order Form Flex Credits
+                        Billed vs Order Form Reference Credits
                     </div>
                 </article>
             </div>
             <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-m-bottom_small">
                 <article class="fgd-kpi-card slds-p-around_medium">
-                    <div class="slds-text-title_caps fgd-muted">Selected for Dispute Packet</div>
+                    <div class="slds-text-title_caps fgd-muted">Selected for Review Packet</div>
                     <div class="fgd-kpi-value slds-m-top_x-small" data-testid="selected-claim-usd">
                         {formattedSelectedDisputedUsd}
                     </div>
@@ -151,11 +206,11 @@
             </div>
         </div>
 
-        <!-- Forensic Discrepancies Table -->
-        <section class="fgd-section slds-p-around_medium slds-m-bottom_medium" aria-label="Discrepancies Table">
+        <!-- Variance Review Table -->
+        <section class="fgd-section slds-p-around_medium slds-m-bottom_medium" aria-label="Invoice Variance Ledger">
             <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
                 <h2 class="slds-text-heading_small fgd-title">
-                    Forensic Discrepancy Ledger ({filteredDiscrepancies.length})
+                    Invoice Variance Review Ledger ({filteredDiscrepancies.length})
                 </h2>
                 <div class="fgd-severity-filter">
                     <lightning-combobox
@@ -174,7 +229,7 @@
                 <div class="fgd-table-scroll">
                     <table
                         class="slds-table slds-table_cell-buffer slds-table_bordered"
-                        aria-label="Invoice Discrepancy Forensic Table"
+                        aria-label="Invoice Variance Review Table"
                         data-testid="discrepancies-table"
                     >
                         <thead>
@@ -189,14 +244,14 @@
                                         data-testid="select-all-checkbox"
                                     ></lightning-input>
                                 </th>
-                                <th scope="col">Type &amp; Resource</th>
+                                <th scope="col">Classification &amp; Resource</th>
                                 <th scope="col">Order Form</th>
                                 <th scope="col">Contracted Cr</th>
                                 <th scope="col">Billed Cr</th>
                                 <th scope="col">Variance Cr</th>
-                                <th scope="col">Disputed (USD)</th>
+                                <th scope="col">Est. Variance (USD)</th>
                                 <th scope="col">Severity</th>
-                                <th scope="col">Evidence Hash</th>
+                                <th scope="col">Payload Digest (SHA-256)</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -238,38 +293,41 @@
             </template>
             <template lwc:else>
                 <div class="fgd-empty-state slds-p-around_small" data-testid="empty-discrepancies">
-                    No invoice discrepancies detected for period {selectedInvoicePeriod} matching the selected severity filter.
+                    No invoice variance records found for period {selectedInvoicePeriod} matching the selected severity filter.
                 </div>
             </template>
         </section>
 
-        <!-- Generated Forensic Dispute Evidence Packet Preview & Download -->
+        <!-- Generated Review Evidence Packet Preview & LWS-Safe Download -->
         <template lwc:if={generatedPacket}>
             <section
                 class="fgd-section fgd-packet-panel slds-p-around_medium"
-                aria-label="Generated Forensic Dispute Evidence Packet"
+                aria-label="Generated Invoice Review Evidence Packet"
                 data-testid="dispute-packet-panel"
             >
                 <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
                     <div>
                         <h2 class="slds-text-heading_small fgd-title">
-                            Forensic Dispute Evidence Packet Ready — {generatedPacket.packetId}
+                            Review Evidence Packet Ready — {generatedPacket.packetId}
                         </h2>
                         <p class="slds-text-body_small fgd-muted">
-                            Order Form: {generatedPacket.orderFormRef} &bull; Claim Total: {formattedPacketClaimUsd}
-                            &bull; SHA-256: <code class="fgd-hash">{generatedPacket.combinedEvidenceHash}</code>
+                            Order Form: {generatedPacket.orderFormRef} &bull; Variance Pending Review: {formattedPacketClaimUsd}
+                        </p>
+                        <p class="slds-text-body_small fgd-muted" data-testid="digest-integrity-label">
+                            <strong>{integrityDigestLabel}:</strong>
+                            <code class="fgd-hash slds-m-left_xx-small">{generatedPacket.combinedEvidenceHash}</code>
                         </p>
                     </div>
                     <div class="fgd-controls">
                         <lightning-button
-                            label="Download Markdown Brief (.md)"
+                            label="Download Review Brief (.md)"
                             icon-name="utility:download"
                             variant="brand"
                             onclick={handleDownloadPacketMarkdown}
                             data-testid="download-packet-md-btn"
                         ></lightning-button>
                         <lightning-button
-                            label="Download Audit JSON"
+                            label="Download Canonical JSON"
                             icon-name="utility:file"
                             variant="neutral"
                             onclick={handleDownloadPacketJson}

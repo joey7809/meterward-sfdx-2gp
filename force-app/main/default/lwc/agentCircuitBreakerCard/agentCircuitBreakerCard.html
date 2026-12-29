@@ -29,13 +29,13 @@
                 </div>
             </div>
 
-            <!-- Honest Latency Badges (Anti-Hype Engineering Standard) -->
+            <!-- Execution Path Badges -->
             <div class="fgd-latency-strip slds-m-bottom_small" data-testid="latency-badges">
                 <span class="fgd-chip fgd-chip-inline" data-testid="inline-latency-badge">
                     <lightning-icon
                         icon-name="utility:routing_offline"
                         size="xx-small"
-                        alternative-text="Inline latency"
+                        alternative-text="Inline guardrail path"
                         class="slds-m-right_xx-small"
                     ></lightning-icon>
                     {inlineLatencyText}
@@ -44,7 +44,7 @@
                     <lightning-icon
                         icon-name="utility:clock"
                         size="xx-small"
-                        alternative-text="Bot deactivation latency"
+                        alternative-text="Async bot deactivation path"
                         class="slds-m-right_xx-small"
                     ></lightning-icon>
                     {deactivationLatencyText}
@@ -59,6 +59,7 @@
                 <div
                     class="fgd-tripped-notice slds-p-around_x-small slds-m-bottom_small"
                     role="status"
+                    aria-live="polite"
                     data-testid="tripped-notice"
                 >
                     <strong>Circuit Tripped:</strong> {trippedReasonText}
@@ -98,6 +99,7 @@
                 <div
                     class="fgd-inline-error slds-p-around_x-small slds-m-bottom_small"
                     role="alert"
+                    aria-live="assertive"
                     data-testid="card-error"
                 >
                     {errorMessage}
@@ -112,7 +114,7 @@
                 <div class="fgd-action-group">
                     <template lwc:if={effectiveAgent.isTripped}>
                         <lightning-button
-                            label="Re-Arm Circuit"
+                            label="Re-Arm Local Circuit"
                             variant="neutral"
                             icon-name="utility:undo"
                             onclick={openResetModal}
@@ -122,7 +124,7 @@
                     </template>
                     <template lwc:else>
                         <lightning-button
-                            label="Emergency Kill-Switch"
+                            label="Request Kill-Switch"
                             variant="destructive"
                             icon-name="utility:stop"
                             onclick={openKillModal}
@@ -140,13 +142,14 @@
             </div>
         </template>
 
-        <!-- Accessible Confirmation Modal (Kill-Switch or Re-Arm) -->
+        <!-- Accessible Confirmation Modal (Kill-Switch Request or Local Reset) -->
         <template lwc:if={isModalOpen}>
             <section
                 role="dialog"
                 tabindex="-1"
                 aria-modal="true"
                 aria-labelledby="fgd-modal-heading"
+                aria-describedby="fgd-modal-desc"
                 class="slds-modal slds-fade-in-open"
                 onkeydown={handleModalKeyDown}
                 data-testid="confirmation-modal"
@@ -157,13 +160,13 @@
                             {modalTitle}
                         </h2>
                     </header>
-                    <div class="slds-modal__content slds-p-around_medium">
+                    <div id="fgd-modal-desc" class="slds-modal__content slds-p-around_medium">
                         <p class="slds-m-bottom_small">{modalDescription}</p>
                         <div class="fgd-modal-latency-box slds-p-around_small slds-m-bottom_small">
-                            <strong>Execution Guarantees:</strong>
+                            <strong>Async Lifecycle Notes:</strong>
                             <ul class="slds-list_dotted slds-m-top_xx-small">
-                                <li>Layer 1 Inline Wrapper blocks guarded actions in &lt;50ms (0 extra Flex Credits).</li>
-                                <li>Layer 2 BotVersionActivation Queueable sets BotVersion InActive in ~1-3s.</li>
+                                <li>Layer 1 flags local inline circuit state immediately for wrapped Flows/Apex.</li>
+                                <li>Layer 2 enqueues AgentKillSwitchQueueable; confirm final BotVersion.Status in audit logs.</li>
                             </ul>
                         </div>
                         <lightning-textarea

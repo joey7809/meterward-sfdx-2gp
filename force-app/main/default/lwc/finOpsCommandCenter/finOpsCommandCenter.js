@@ -7,11 +7,14 @@ import runStoragePurgeNow from '@salesforce/apex/FinOpsCommandController.runStor
 import runWatchdogScanNow from '@salesforce/apex/FinOpsCommandController.runWatchdogScanNow';
 import scheduleWatchdogNow from '@salesforce/apex/FinOpsCommandController.scheduleWatchdogNow';
 
+const DEFAULT_POLICY_TARGET_BOT = 'Agentforce_Service_Agent';
+const MIN_RETENTION_FLOOR_DAYS = 35;
+
 const TIMEFRAME_OPTIONS = [
     { label: 'Last 24 Hours', value: '24H' },
     { label: 'Last 7 Days', value: '7D' },
     { label: 'Last 30 Days', value: '30D' },
-    { label: 'Quarter to Date', value: 'QTD' }
+    { label: 'Quarter to Date (UTC)', value: 'QTD' }
 ];
 
 const GROWTH_SCENARIO_OPTIONS = [
@@ -20,14 +23,6 @@ const GROWTH_SCENARIO_OPTIONS = [
     { label: '2.0x New Agentforce Rollout (2x)', value: '2.0' },
     { label: '3.0x Uncapped Spike Stress Test (3x)', value: '3.0' }
 ];
-
-const SDK_QUICK_SNIPPET = [
-    'FinOpsGuardrailService.GuardrailRequest req = new FinOpsGuardrailService.GuardrailRequest();',
-    "req.botApiName = 'Service_Agent_Production';",
-    'req.actionUnits = requests.size();',
-    'FinOpsGuardrailService.GuardrailDecision decision = FinOpsGuardrailService.checkBudget(req);',
-    'if (!decision.allowed) { return fallbackResponses; }'
-].join('\n');
 
 function formatNumber(val, decimals = 0) {
     const num = Number(val);
@@ -118,8 +113,30 @@ export default class FinOpsCommandCenter extends LightningElement {
         return GROWTH_SCENARIO_OPTIONS;
     }
 
+    get resolvedSnippetBotName() {
+        const activeCard = this.agentCards.find((card) => card && card.botApiName && card.botApiName.trim());
+        return activeCard ? activeCard.botApiName.trim() : DEFAULT_POLICY_TARGET_BOT;
+    }
+
+    get hasMatchingSnippetPolicy() {
+        const targetLower = this.resolvedSnippetBotName.toLowerCase();
+        return this.agentCards.some(
+            (card) => card && card.botApiName && card.botApiName.trim().toLowerCase() === targetLower
+        );
+    }
+
+    get snippetPolicyWarningText() {
+        return `Warning: No active FinOps_Budget_Policy__mdt matches "${this.resolvedSnippetBotName}" in this org yet. Verify Target_Bot_Api_Name__c in Custom Metadata before deploying this snippet.`;
+    }
+
     get sdkQuickSnippet() {
-        return SDK_QUICK_SNIPPET;
+        return [
+            'FinOpsGuardrailService.GuardrailRequest req = new FinOpsGuardrailService.GuardrailRequest();',
+            `req.botApiName = '${this.resolvedSnippetBotName}';`,
+            'req.actionUnits = requests.size();',
+            'FinOpsGuardrailService.GuardrailDecision decision = FinOpsGuardrailService.checkBudget(req);',
+            'if (!decision.allowed) { return fallbackResponses; }'
+        ].join('\n');
     }
 
     get forecastMultiplier() {
@@ -135,17 +152,35 @@ export default class FinOpsCommandCenter extends LightningElement {
         return formatUsd(this.forecastMonthlyUsd);
     }
 
+    get walletRemainingCredits() {
+        return this.summary?.wallet?.remainingCredits ?? this.summary?.walletRemainingCredits ?? 0;
+    }
+
+    get walletEntitledCredits() {
+        return this.summary?.wallet?.entitledCredits ?? this.summary?.walletEntitledCredits ?? 0;
+    }
+
+    get walletVerified() {
+        if (this.summary?.wallet && typeof this.summary.wallet.available === 'boolean') {
+            return this.summary.wallet.available;
+        }
+        return Number(this.walletEntitledCredits) > 0;
+    }
+
     get forecastWalletRunwayText() {
-        const remaining = Number(this.summary?.walletRemainingCredits || 0);
+        if (!this.walletVerified) {
+            return 'Unverified (Digital Wallet Unavailable)';
+        }
+        const remaining = Number(this.walletRemainingCredits || 0);
         const dailyBurn = Number(this.summary?.dailyCreditsConsumed || 0) * this.forecastMultiplier;
         if (remaining <= 0) {
             return 'Wallet Exhausted (Overages Active)';
         }
         if (dailyBurn <= 0) {
-            return '365+ days (Low Burn)';
+            return '365+ days (Low Modeled Burn)';
         }
         const days = Math.max(1, Math.round(remaining / dailyBurn));
-        return `${formatNumber(days, 0)} days remaining`;
+        return `${formatNumber(days, 0)} days remaining (modeled)`;
     }
 
     get formattedForecastProtectedUsd() {
@@ -195,18 +230,28 @@ export default class FinOpsCommandCenter extends LightningElement {
         return formatUsd(this.summary?.projectedMonthlyUsd);
     }
 
-    get formattedWalletRemaining() {
-        return formatNumber(this.summary?.walletRemainingCredits, 0);
+    get formattedWalletSummary() {
+        if (!this.walletVerified) {
+            return 'Digital Wallet: Unverified (configure computeConsumption)';
+        }
+        return `Wallet Remaining: ${formatNumber(this.walletRemainingCredits, 0)} / ${formatNumber(this.walletEntitledCredits, 0)} credits`;
     }
 
-    get formattedWalletEntitled() {
-        return formatNumber(this.summary?.walletEntitledCredits, 0);
+    get enforcedHardStopCount() {
+        if (this.summary?.enforcedHardStopCount !== undefined && this.summary?.enforcedHardStopCount !== null) {
+            return Number(this.summary.enforcedHardStopCount);
+        }
+        const total = Number(this.summary?.activePoliciesCount || 0);
+        const observe = Number(this.summary?.observeOnlyPoliciesCount || 0);
+        const allowlisted = Number(this.summary?.allowlistedPoliciesCount || 0);
+        return Math.max(0, total - observe - allowlisted);
     }
 
     get trippedSummaryText() {
         const tripped = Number(this.summary?.trippedCircuitsCount || 0);
-        const total = Number(this.summary?.activePoliciesCount || 0);
-        return `${tripped} Tripped / ${total} Armed`;
+        const enforced = this.enforcedHardStopCount;
+        const observe = Number(this.summary?.observeOnlyPoliciesCount || 0);
+        return `${tripped} Tripped / ${enforced} Enforced (${observe} Observe-Only)`;
     }
 
     get openDiscrepanciesCount() {
@@ -218,9 +263,21 @@ export default class FinOpsCommandCenter extends LightningElement {
     }
 
     get postureSummaryText() {
+        const enforced = this.enforcedHardStopCount;
         const observe = Number(this.summary?.observeOnlyPoliciesCount || 0);
         const allowlisted = Number(this.summary?.allowlistedPoliciesCount || 0);
-        return `Observe-Only: ${observe} | Allowlisted: ${allowlisted}`;
+        return `Enforced: ${enforced} | Observe-Only: ${observe} | Allowlisted: ${allowlisted}`;
+    }
+
+    get isPartialWindow() {
+        return this.summary?.isPartialWindow === true;
+    }
+
+    get windowCoverageNote() {
+        return (
+            this.summary?.windowCoverageNote ||
+            `Partial window: INFO telemetry retention covers fewer days than the selected ${this.selectedTimeframe} period.`
+        );
     }
 
     get hasSandboxLeak() {
@@ -232,8 +289,8 @@ export default class FinOpsCommandCenter extends LightningElement {
     get sandboxLeakMessage() {
         const cr = formatNumber(this.summary?.sandboxCreditsConsumed, 0);
         return this.summary?.sandboxOrgDetected
-            ? `Sandbox org auto-detected via zero-SOQL DomainParser. ${cr} Flex Credits drawn from production pool in ${this.selectedTimeframe}.`
-            : `${cr} Sandbox Flex Credits drained production pool in ${this.selectedTimeframe} (blind in native Digital Wallet).`;
+            ? `Sandbox org detected via DomainParser. ${cr} Flex Credits logged against shared pool in ${this.selectedTimeframe}.`
+            : `${cr} Sandbox Flex Credits observed in ${this.selectedTimeframe} (verify shared production pool allocation).`;
     }
 
     get formattedSandboxLeakUsd() {
@@ -275,46 +332,50 @@ export default class FinOpsCommandCenter extends LightningElement {
         return this.isSchedulingWatchdog ? 'Scheduling 15m Watchdog...' : 'Enable 15m Watchdog';
     }
 
+    get effectiveRetentionDays() {
+        const configured = Number(this.summary?.storageHealth?.retentionDays || MIN_RETENTION_FLOOR_DAYS);
+        return Math.max(MIN_RETENTION_FLOOR_DAYS, configured);
+    }
+
     get storageSummaryText() {
         const sh = this.summary?.storageHealth;
         if (!sh) return '';
         const kb = formatNumber(sh.estimatedStorageKb, 0);
         const rows = formatNumber(sh.totalRecordsCount, 0);
         const suffix = sh.countCapped ? '+' : '';
-        const days = Number(sh.retentionDays || 30);
-        return `Footprint: ~${kb} KB across ${rows}${suffix} records | INFO retention: ${days}d (Recycle-Bin-free purge) | Governance logs: 365d`;
+        return `Footprint: ~${kb} KB across ${rows}${suffix} records | INFO retention: ${this.effectiveRetentionDays}d floor (close & dispute holds active) | Governance logs: 365d`;
     }
 
     get circuitLayers() {
-        const l1 = this.summary?.layer1Status || 'ACTIVE';
-        const l2 = this.summary?.layer2Status || 'ARMED';
-        const l3 = this.summary?.layer3Status || 'ACTIVE';
+        const l1 = this.summary?.layer1Status || 'UNVERIFIED';
+        const l2 = this.summary?.layer2Status || 'UNVERIFIED';
+        const l3 = this.summary?.layer3Status || 'UNVERIFIED';
         return [
             {
                 id: 'layer1',
                 testId: 'layer-1-card',
                 title: 'Layer 1 — Inline Guardrail',
                 statusLabel: l1,
-                latencyText: '<50ms inline interception • 0 extra Flex Credits',
-                mechanism: 'Provider Free Platform Cache (local.FinOpsGuard) + Hierarchy Custom Setting fallback',
+                latencyText: 'Inline evaluation (measure live p50/p95 in subscriber org)',
+                mechanism: 'Org Cache partition (local.FinOpsGuard) + durable counter fallback',
                 cardClass: this.computeLayerCardClass(l1)
             },
             {
                 id: 'layer2',
                 testId: 'layer-2-card',
-                title: 'Layer 2 — Autonomous Bot Kill-Switch',
+                title: 'Layer 2 — Async BotVersion Queue',
                 statusLabel: l2,
-                latencyText: '~1-3s async bot deactivation',
+                latencyText: 'Asynchronous deactivation (confirm BotVersion.Status in audit log)',
                 mechanism: 'FinOps_Circuit_Trip__e -> AgentKillSwitchQueueable -> ConnectApi.BotVersionActivation',
                 cardClass: this.computeLayerCardClass(l2)
             },
             {
                 id: 'layer3',
                 testId: 'layer-3-card',
-                title: 'Layer 3 — Forensic Reconciliation',
+                title: 'Layer 3 — Reconciliation & Polling',
                 statusLabel: l3,
-                latencyText: 'Daily 0-credit telemetry reconciliation',
-                mechanism: 'TenantEnrichedUsageEvent__dll + Digital Wallet computeConsumption vs Order Form',
+                latencyText: '15-minute polling cadence (subject to Digital Wallet telemetry lag)',
+                mechanism: 'TenantEnrichedUsageEvent__dll + Digital Wallet computeConsumption',
                 cardClass: this.computeLayerCardClass(l3)
             }
         ];
@@ -322,10 +383,16 @@ export default class FinOpsCommandCenter extends LightningElement {
 
     computeLayerCardClass(status) {
         const upper = String(status || '').toUpperCase();
-        if (upper.includes('TRIP') || upper.includes('ERROR') || upper.includes('BLOCK')) {
+        if (upper.includes('TRIP') || upper.includes('ERROR') || upper.includes('BLOCK') || upper.includes('KILL_REQUESTED')) {
             return 'fgd-layer-card fgd-layer-card-danger slds-p-around_small';
         }
-        if (upper.includes('WARN') || upper.includes('DEGRAD') || upper.includes('UNMAP')) {
+        if (
+            upper.includes('WARN') ||
+            upper.includes('DEGRAD') ||
+            upper.includes('UNVERIF') ||
+            upper.includes('OBSERVE') ||
+            upper.includes('FALLBACK')
+        ) {
             return 'fgd-layer-card fgd-layer-card-warning slds-p-around_small';
         }
         return 'fgd-layer-card fgd-layer-card-healthy slds-p-around_small';
@@ -383,88 +450,86 @@ export default class FinOpsCommandCenter extends LightningElement {
     }
 
     get readinessItems() {
+        const serverItems = this.summary?.readinessItems;
+        const rawItems =
+            Array.isArray(serverItems) && serverItems.length > 0 ? serverItems : this.buildFallbackReadinessItems();
+
+        return rawItems.map((item, idx) => {
+            const normalizedStatus = String(item.status || 'UNVERIFIED').toUpperCase();
+            const isReady = normalizedStatus === 'READY';
+            const nextRunNote = item.nextScheduledRun ? ` Next scheduled run: ${item.nextScheduledRun}.` : '';
+            return {
+                id: item.id || `readiness-${idx}`,
+                title: item.title || `Readiness Check ${idx + 1}`,
+                detail: `${item.detail || 'Verification pending.'}${nextRunNote}`,
+                statusLabel: normalizedStatus,
+                passed: isReady,
+                rowClass: isReady
+                    ? 'fgd-alert-item fgd-alert-healthy slds-p-around_small slds-m-bottom_x-small'
+                    : 'fgd-alert-item fgd-alert-warning slds-p-around_small slds-m-bottom_x-small'
+            };
+        });
+    }
+
+    buildFallbackReadinessItems() {
         const policies = Number(this.summary?.activePoliciesCount || 0);
+        const enforced = this.enforcedHardStopCount;
         const observe = Number(this.summary?.observeOnlyPoliciesCount || 0);
         const allowlisted = Number(this.summary?.allowlistedPoliciesCount || 0);
-        const l1 = String(this.summary?.layer1Status || 'ACTIVE').toUpperCase();
-        const l2 = String(this.summary?.layer2Status || 'ARMED').toUpperCase();
-        const l3 = String(this.summary?.layer3Status || 'ACTIVE').toUpperCase();
-        const layersReady =
-            !l1.includes('ERROR') && !l1.includes('DEGRAD') && !l2.includes('ERROR') && !l2.includes('DEGRAD');
-        const sh = this.summary?.storageHealth;
-        const storageStatus = String(sh?.healthStatus || 'OPTIMAL').toUpperCase();
-        const storageReady = !sh || (storageStatus !== 'WARNING' && storageStatus !== 'PRUNE_RECOMMENDED');
-        const watchdogAlertsReady = !l3.includes('ALERTS PENDING') && !l3.includes('ALERT_WARN');
-
-        const items = [
+        return [
             {
-                id: 'zero-egress',
-                passed: true,
-                title: '1. Zero-Egress Boundary Verified',
-                detail: '0 external callouts, 0 Remote Site Settings, 0 Named Credentials — inherits your Salesforce SOC 2 / Shield controls.'
+                id: 'zero-egress-security',
+                title: '1. Zero-Egress Core & AppExchange Review',
+                status: 'UNVERIFIED',
+                detail: 'Core Apex/LWC contains 0 outbound HTTP callouts; AppExchange Security Review and subscriber org egress perimeter require external confirmation.'
             },
             {
-                id: 'policies',
-                passed: policies > 0,
-                title: '2. Budget Policies & Safe Observe-Only Posture',
+                id: 'budget-policies',
+                title: '2. Budget Policies & Enforcement Posture',
+                status: policies > 0 && enforced > 0 ? 'READY' : 'WARNING',
                 detail:
                     policies > 0
-                        ? `${policies} policies configured (${observe} Observe-Only, ${allowlisted} Allowlisted critical flows).`
-                        : 'Add at least one FinOps_Budget_Policy__mdt record in Setup -> Custom Metadata Types.'
+                        ? `${policies} active policy(ies): ${enforced} Enforced Hard-Stop, ${observe} Observe-Only, ${allowlisted} Allowlisted.`
+                        : '0 active FinOps_Budget_Policy__mdt records detected.'
             },
             {
-                id: 'circuit-layers',
-                passed: layersReady,
-                title: '3. 3-Layer Circuit-Breaker & Cache Readiness',
-                detail: layersReady
-                    ? `Layer 1 (${l1}) + Layer 2 (${l2}) armed (<50ms inline wrapper + ~1-3s autonomous deactivation).`
-                    : `Review degraded layer state (L1: ${l1}, L2: ${l2}) and verify PlatformEventSubscriberConfig user permissions.`
+                id: 'cache-health',
+                title: '3. Platform Cache & Guardrail Counter Health',
+                status: 'UNVERIFIED',
+                detail: 'Live Platform Cache verification data was not returned; inspect active policies in org.'
             },
             {
                 id: 'storage-retention',
-                passed: storageReady,
-                title: '4. Automated Data Storage Retention (2 KB/record)',
-                detail: sh
-                    ? `Current footprint ~${formatNumber(sh.estimatedStorageKb, 0)} KB with ${Number(sh.retentionDays || 30)}-day Recycle-Bin-free INFO purge.`
-                    : 'Schedule FinOpsStorageRetentionScheduler.scheduleNightly(30) to bound long-term Salesforce Data Storage.'
+                title: '4. Nightly Storage Retention (>=35d Floor)',
+                status: 'NOT_SCHEDULED',
+                detail: 'CronTrigger verification unavailable; confirm MeterWard_Nightly_Storage_Retention is scheduled.'
             },
             {
-                id: 'watchdog-native-alerts',
-                passed: watchdogAlertsReady,
-                failStatusLabel: 'WARNING',
-                title: '5. Zero-Touch 15-Min Watchdog & Native Alerts',
-                detail: watchdogAlertsReady
-                    ? 'Native Salesforce Bell & Admin Email alerts active (Zero-Egress) with automatic 15-minute watchdog protection for unwrapped agents.'
-                    : 'Deploy MeterWard_FinOps_Alert notification type and enable the 15-minute watchdog for Bell/Email alerts and unwrapped-agent protection.'
+                id: 'watchdog-alerts',
+                title: '5. 15-Minute Watchdog & Native Alerts',
+                status: 'NOT_SCHEDULED',
+                detail: 'CronTrigger and MeterWard_FinOps_Alert status not verified; enable 15m Watchdog and test delivery.'
             }
         ];
-
-        return items.map((item) => ({
-            ...item,
-            statusLabel: item.passed ? 'READY' : item.failStatusLabel || 'ACTION NEEDED',
-            rowClass: item.passed
-                ? 'fgd-alert-item fgd-alert-healthy slds-p-around_small slds-m-bottom_x-small'
-                : 'fgd-alert-item fgd-alert-warning slds-p-around_small slds-m-bottom_x-small'
-        }));
     }
 
     get readinessScoreBadge() {
         const items = this.readinessItems;
         const readyCount = items.filter((item) => item.passed).length;
-        return `${readyCount}/${items.length} READY`;
+        return `${readyCount}/${items.length} VERIFIED`;
     }
 
     buildExecutiveBriefMarkdown() {
         return [
             `# MeterWard FinOps Executive Brief (${this.selectedTimeframe})`,
-            `- **Live Burn Rate:** ${this.formattedBurnUsdPerHour} (${this.formattedBurnCreditsPerHour} Flex Credits/hr)`,
+            `- **Modeled Burn Rate:** ${this.formattedBurnUsdPerHour} (${this.formattedBurnCreditsPerHour} Flex Credits/hr)`,
             `- **Daily Utilization:** ${this.formattedDailyUtilizationPct} (${this.formattedDailyCreditsConsumed} / ${this.formattedDailyCreditCap} cap)`,
-            `- **Projected Monthly Spend:** ${this.formattedProjectedMonthlyUsd}`,
-            `- **Wallet Remaining:** ${this.formattedWalletRemaining} / ${this.formattedWalletEntitled} Flex Credits`,
-            `- **Circuit State:** ${this.trippedSummaryText} (${this.postureSummaryText})`,
-            `- **Sandbox Leak Exposure (16 cr/action):** ${this.formattedSandboxLeakUsd}`,
-            `- **Open Billing Disputes:** ${this.openDiscrepanciesCount} (${this.formattedDisputedUsd})`,
-            `- **Readiness Score:** ${this.readinessScoreBadge} | Zero-Egress 2GP Verified`
+            `- **Projected Monthly Run-Rate (Illustrative):** ${this.formattedProjectedMonthlyUsd}`,
+            `- **${this.formattedWalletSummary}**`,
+            `- **Circuit Posture:** ${this.trippedSummaryText} (${this.postureSummaryText})`,
+            `- **Sandbox Pool Activity:** ${this.formattedSandboxLeakUsd}`,
+            `- **Open Invoice Variances Pending Review:** ${this.openDiscrepanciesCount} (${this.formattedDisputedUsd})`,
+            `- **Readiness Checks:** ${this.readinessScoreBadge} | Zero-Egress Core (0 HTTP Callouts)`
         ].join('\n');
     }
 
@@ -480,27 +545,39 @@ export default class FinOpsCommandCenter extends LightningElement {
 
     handleOpenGuide() {
         this.isGuideOpen = true;
+        Promise.resolve().then(() => {
+            const closeBtn = this.template.querySelector('[data-testid="close-guide-btn"]');
+            if (closeBtn && typeof closeBtn.focus === 'function') {
+                closeBtn.focus();
+            }
+        });
     }
 
     handleCloseGuide() {
         this.isGuideOpen = false;
+        Promise.resolve().then(() => {
+            const trigger = this.template.querySelector('[data-testid="setup-guide-btn"]');
+            if (trigger && typeof trigger.focus === 'function') {
+                trigger.focus();
+            }
+        });
     }
 
     handleGuideKeyDown(event) {
         if (event.key === 'Escape') {
-            this.isGuideOpen = false;
+            this.handleCloseGuide();
         }
     }
 
     async handleCopySdkSnippet() {
         try {
             if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-                await navigator.clipboard.writeText(SDK_QUICK_SNIPPET);
+                await navigator.clipboard.writeText(this.sdkQuickSnippet);
             }
             this.dispatchEvent(
                 new ShowToastEvent({
                     title: 'Apex SDK Snippet Copied',
-                    message: 'Copied 0-credit FinOpsGuardrailService.checkBudget() wrapper snippet.',
+                    message: `Copied FinOpsGuardrailService.checkBudget() snippet targeting ${this.resolvedSnippetBotName}.`,
                     variant: 'success'
                 })
             );
@@ -526,7 +603,7 @@ export default class FinOpsCommandCenter extends LightningElement {
             this.dispatchEvent(
                 new ShowToastEvent({
                     title: 'Executive Brief Copied',
-                    message: `Copied ${this.selectedTimeframe} FinOps Markdown summary for Slack, Teams, or CFO email.`,
+                    message: `Copied ${this.selectedTimeframe} FinOps Markdown summary.`,
                     variant: 'success'
                 })
             );
@@ -576,12 +653,12 @@ export default class FinOpsCommandCenter extends LightningElement {
     async handleRunStoragePurge() {
         this.isPurging = true;
         try {
-            const days = Number(this.summary?.storageHealth?.retentionDays || 30);
+            const days = this.effectiveRetentionDays;
             await runStoragePurgeNow({ retentionDays: days });
             this.dispatchEvent(
                 new ShowToastEvent({
                     title: 'Storage Retention Purge Queued',
-                    message: `Pruning INFO telemetry older than ${days} days (Recycle Bin emptied automatically).`,
+                    message: `Pruning closed, non-disputed INFO telemetry older than ${days} days (35-day minimum floor enforced).`,
                     variant: 'success'
                 })
             );
@@ -606,11 +683,11 @@ export default class FinOpsCommandCenter extends LightningElement {
             const evaluated = Number((await runWatchdogScanNow()) || 0);
             const message =
                 evaluated > 0
-                    ? `Evaluated ${formatNumber(evaluated, 0)} burn-rate anomaly signal(s) across active agents; native Bell/Email alerts updated.`
+                    ? `Evaluated ${formatNumber(evaluated, 0)} burn-rate anomaly signal(s) across active agents.`
                     : 'Watchdog scan complete: 0 burn-rate anomalies detected across active agents.';
             this.dispatchEvent(
                 new ShowToastEvent({
-                    title: 'Zero-Touch Watchdog Scan Complete',
+                    title: 'Watchdog Scan Complete',
                     message,
                     variant: 'success'
                 })
@@ -636,8 +713,8 @@ export default class FinOpsCommandCenter extends LightningElement {
             const jobCount = Number((await scheduleWatchdogNow()) || 0);
             this.dispatchEvent(
                 new ShowToastEvent({
-                    title: '15-Minute Watchdog Enabled',
-                    message: `${formatNumber(jobCount, 0)} quarterly Zero-Touch Watchdog job(s) scheduled (00/15/30/45) with native Bell & Email alerts.`,
+                    title: '15-Minute Watchdog Scheduled',
+                    message: `${formatNumber(jobCount, 0)} quarterly Watchdog polling job(s) scheduled (00/15/30/45).`,
                     variant: 'success'
                 })
             );

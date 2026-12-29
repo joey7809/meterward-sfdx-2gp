@@ -1,68 +1,56 @@
 /**
  * @description Internal helper for FinOpsCommandController owning CFO Chargeback Matrix queries,
- *              FOCUS CSV export, forensic invoice discrepancy queries (with literal SOQL null guards),
- *              Dispute Evidence Packet generation, and safe AuraHandledException construction.
- *              Strictly enforces 'with sharing', WITH USER_MODE, and Security.stripInaccessible.
+ *              FOCUS-aligned Estimated Allocation CSV export (MW-18, MW-19), production invoice
+ *              reconciliation execution (MW-20), invoice variance queries (with literal SOQL null
+ *              guards), canonical Evidence Packet generation, and top-level DTO mapping (MW-22).
  */
 public with sharing class FinOpsCommandFinanceHelper {
 
     /**
-     * @description Builds the monthly CFO Chargeback Matrix and Contract Optimizer summary.
-     * @param billingPeriod Target YYYY-MM billing period (defaults to current UTC month).
-     * @return ChargebackMatrixSummary with per-department rows, contract comparison, and FOCUS CSV.
+     * @description Parameter object capturing user-supplied inputs for period invoice reconciliation.
      */
-    public static FinOpsCommandController.ChargebackMatrixSummary buildChargebackMatrix(String billingPeriod) {
-        String safePeriod = normalizePeriod(billingPeriod);
-        FinOpsCommandController.ChargebackMatrixSummary summary =
-            new FinOpsCommandController.ChargebackMatrixSummary();
-        summary.billingPeriod = safePeriod;
-        summary.totalActions = 0;
-        summary.totalFlexCredits = 0;
-        summary.totalAllocatedCostUsd = 0;
-        summary.totalBudgetUsd = 0;
-        summary.totalVarianceUsd = 0;
-        summary.rows = new List<FinOpsCommandController.ChargebackRow>();
+    public class ReconciliationInput {
+        public String invoicePeriod;
+        public String orderFormRef;
+        public Decimal contractedCredits;
+        public Decimal billedCredits;
+        public Decimal unitPriceUsd;
+    }
 
-        Decimal totalActions = 0;
-        Decimal totalFlexCredits = 0;
-        Decimal totalAllocatedCostUsd = 0;
-        Decimal totalBudgetUsd = 0;
-        Decimal totalVarianceUsd = 0;
+    /**
+     * @description Builds the monthly CFO Chargeback Matrix and illustrative contract optimizer DTO.
+     * @param billingPeriod Target YYYY-MM billing period (defaults to current UTC month).
+     * @return FinOpsChargebackMatrixDto with department rows, unattributed totals, and FOCUS CSV.
+     */
+    public static FinOpsChargebackMatrixDto buildChargebackMatrix(String billingPeriod) {
+        String safePeriod = normalizePeriod(billingPeriod);
+        FinOpsChargebackMatrixDto summary = new FinOpsChargebackMatrixDto();
+        summary.billingPeriod = safePeriod;
+        summary.billingPeriodStart = CfoChargebackModelHelper.formatBillingPeriodStartUtc(safePeriod);
+        summary.billingPeriodEnd = CfoChargebackModelHelper.formatBillingPeriodEndUtc(safePeriod);
+        summary.exportDisclaimer = CfoChargebackModelHelper.EXPORT_DISCLAIMER;
+        summary.rows = new List<FinOpsChargebackRowDto>();
 
         List<FinOps_Chargeback_Snapshot__c> cleanSnapshots = queryChargebackSnapshots(safePeriod);
-        for (FinOps_Chargeback_Snapshot__c snap : cleanSnapshots) {
-            FinOpsCommandController.ChargebackRow row = mapChargebackRow(snap);
-            summary.rows.add(row);
-            totalActions += zeroIfNull(row.totalActions);
-            totalFlexCredits += zeroIfNull(row.totalFlexCredits);
-            totalAllocatedCostUsd += zeroIfNull(row.allocatedCostUsd);
-            totalBudgetUsd += zeroIfNull(row.budgetUsd);
-            totalVarianceUsd += zeroIfNull(row.varianceUsd);
-        }
-
-        summary.totalActions = totalActions;
-        summary.totalFlexCredits = totalFlexCredits;
-        summary.totalAllocatedCostUsd = totalAllocatedCostUsd;
-        summary.totalBudgetUsd = totalBudgetUsd;
-        summary.totalVarianceUsd = totalVarianceUsd;
-
-        CfoChargebackQueueable.ContractComparison orgComparison =
-            CfoChargebackQueueable.evaluateContractModels(
-                totalFlexCredits * 12,
-                CfoChargebackQueueable.DEFAULT_ESTIMATED_SEATS
-            );
-        summary.flexPayGoAnnualUsd = orgComparison.flexPayGoAnnualUsd;
-        summary.flexCommitAnnualUsd = orgComparison.flexCommitAnnualUsd;
-        summary.profilePricingAnnualUsd = orgComparison.profilePricingAnnualUsd;
-        summary.aelaThresholdAnnualUsd = orgComparison.aelaThresholdAnnualUsd;
-        summary.recommendedContractModel = orgComparison.recommendedModel;
-        summary.estimatedAnnualSavingsUsd = orgComparison.estimatedAnnualSavingsUsd;
+        populateChargebackTotals(summary, cleanSnapshots);
+        CfoChargebackQueueable.ContractComparison comp = CfoChargebackQueueable.evaluateContractModels(
+            summary.totalFlexCredits * 12,
+            new CfoChargebackQueueable.ModelAssumptions()
+        );
+        summary.comparisonBasis = comp.comparisonBasis;
+        summary.modelAssumptionsSummary = comp.assumptionsSummary;
+        summary.flexPayGoAnnualUsd = comp.flexPayGoAnnualUsd;
+        summary.flexCommitAnnualUsd = comp.flexCommitAnnualUsd;
+        summary.profilePricingAnnualUsd = comp.profilePricingAnnualUsd;
+        summary.aelaThresholdAnnualUsd = comp.aelaThresholdAnnualUsd;
+        summary.recommendedContractModel = comp.recommendedModel;
+        summary.estimatedAnnualSavingsUsd = comp.estimatedAnnualSavingsUsd;
         summary.focusCsvContent = CfoChargebackQueueable.generateFocusCsv(cleanSnapshots);
         return summary;
     }
 
     /**
-     * @description Exports sanitized FOCUS 1.0 CSV for the specified billing period.
+     * @description Exports formula-safe Estimated Allocation CSV (FOCUS-Aligned) for a billing period.
      * @param billingPeriod Target YYYY-MM billing period.
      * @return Formula-safe CSV string.
      */
@@ -76,9 +64,8 @@ public with sharing class FinOpsCommandFinanceHelper {
      * @return Validated YYYY-MM billing period string.
      */
     public static String validateAndNormalizeChargebackPeriod(String billingPeriod) {
-        Boolean canWrite = Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isCreateable()
-            && Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isUpdateable();
-        if (!canWrite) {
+        if (!Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isCreateable()
+            || !Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isUpdateable()) {
             throw newAuraException(
                 'Access denied: FinOps Guard Admin permissions required to run chargeback allocation.'
             );
@@ -87,86 +74,83 @@ public with sharing class FinOpsCommandFinanceHelper {
     }
 
     /**
-     * @description Queries forensic invoice discrepancies under USER_MODE with explicit null check
+     * @description Queries invoice variance records under USER_MODE with explicit null check
      *              directly enclosing the parameterized SOQL bind for SFGE verification.
      * @param invoicePeriod Optional YYYY-MM audit period filter.
-     * @return List of namespace-safe InvoiceDiscrepancyDto records.
+     * @return List of top-level FinOpsInvoiceDiscrepancyDto records.
      */
-    public static List<FinOpsCommandController.InvoiceDiscrepancyDto> fetchInvoiceDiscrepancies(String invoicePeriod) {
-        List<FinOpsCommandController.InvoiceDiscrepancyDto> results =
-            new List<FinOpsCommandController.InvoiceDiscrepancyDto>();
+    public static List<FinOpsInvoiceDiscrepancyDto> fetchInvoiceDiscrepancies(String invoicePeriod) {
+        List<FinOpsInvoiceDiscrepancyDto> results = new List<FinOpsInvoiceDiscrepancyDto>();
         if (!Schema.sObjectType.FinOps_Invoice_Discrepancy__c.isAccessible()) {
             return results;
         }
-
-        String safePeriod = null;
-        if (String.isNotBlank(invoicePeriod)) {
-            String candidate = invoicePeriod.trim();
-            if (Pattern.matches('^\\d{4}-\\d{2}$', candidate)) {
-                safePeriod = candidate;
-            }
-        }
-
-        List<FinOps_Invoice_Discrepancy__c> rawRows;
-        if (safePeriod != null) {
-            rawRows = [
-                SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
-                       Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,
-                       Billed_Credits__c, Variance_Credits__c, Disputed_Amount_USD__c,
-                       Order_Form_Reference__c, Evidence_Hash__c, Evidence_Summary__c, Detected_At__c
-                FROM FinOps_Invoice_Discrepancy__c
-                WHERE Audit_Period__c = :safePeriod
-                WITH USER_MODE
-                ORDER BY Disputed_Amount_USD__c DESC
-                LIMIT 200
-            ];
-        } else {
-            rawRows = [
-                SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
-                       Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,
-                       Billed_Credits__c, Variance_Credits__c, Disputed_Amount_USD__c,
-                       Order_Form_Reference__c, Evidence_Hash__c, Evidence_Summary__c, Detected_At__c
-                FROM FinOps_Invoice_Discrepancy__c
-                WITH USER_MODE
-                ORDER BY Detected_At__c DESC
-                LIMIT 200
-            ];
-        }
-
-        SObjectAccessDecision readDecision = Security.stripInaccessible(AccessType.READABLE, rawRows);
-        for (SObject sobj : readDecision.getRecords()) {
+        List<FinOps_Invoice_Discrepancy__c> rawRows = queryDiscrepancyRows(parseOptionalPeriod(invoicePeriod));
+        for (SObject sobj : Security.stripInaccessible(AccessType.READABLE, rawRows).getRecords()) {
             results.add(mapDiscrepancyDto((FinOps_Invoice_Discrepancy__c) sobj));
         }
         return results;
     }
 
     /**
-     * @description Builds a tamper-evident Forensic Dispute Evidence Packet for selected discrepancies.
+     * @description Executes production period invoice reconciliation via InvoiceDisputeAuditService
+     *              after enforcing Admin create/read permissions (MW-20).
+     * @param input     ReconciliationInput containing period, Order Form ref, and optional invoice totals.
+     * @param telemetry DigitalWalletTelemetryService instance.
+     * @return List of persisted FinOpsInvoiceDiscrepancyDto items flagged for human review.
+     */
+    public static List<FinOpsInvoiceDiscrepancyDto> runPeriodReconciliation(
+        ReconciliationInput input,
+        DigitalWalletTelemetryService telemetry
+    ) {
+        if (!Schema.sObjectType.FinOps_Invoice_Discrepancy__c.isCreateable()
+            || !Schema.sObjectType.FinOps_Invoice_Discrepancy__c.isAccessible()) {
+            throw newAuraException(
+                'Access denied: FinOps Guard Admin permissions required to run period invoice reconciliation.'
+            );
+        }
+        ReconciliationInput safeIn = input == null ? new ReconciliationInput() : input;
+        String safePeriod = normalizePeriod(safeIn.invoicePeriod);
+        InvoiceDisputeAuditService.OrderFormContract contract = new InvoiceDisputeAuditService.OrderFormContract();
+        contract.orderFormReference = String.isBlank(safeIn.orderFormRef) ? ('OF-' + safePeriod) : safeIn.orderFormRef.trim().left(80);
+        contract.contractedUsdPerCredit = safeIn.unitPriceUsd;
+        contract.contractedPeriodCredits = safeIn.contractedCredits;
+        contract.billedPeriodCredits = safeIn.billedCredits;
+
+        List<FinOpsInvoiceDiscrepancyDto> dtos = new List<FinOpsInvoiceDiscrepancyDto>();
+        for (FinOps_Invoice_Discrepancy__c rec :
+            new InvoiceDisputeAuditService(telemetry).auditPeriodAgainstOrderForm(safePeriod, contract, true)) {
+            dtos.add(mapDiscrepancyDto(rec));
+        }
+        return dtos;
+    }
+
+    /**
+     * @description Builds a canonical Invoice Review & Evidence Packet for selected discrepancies.
      * @param discrepancyIds List of FinOps_Invoice_Discrepancy__c record Ids.
      * @param orderFormRef   Customer Order Form reference string.
      * @param telemetry      DigitalWalletTelemetryService instance.
-     * @return DisputePacketResult ready for display or export in LWC.
+     * @return Top-level FinOpsDisputePacketDto ready for display or LWS-safe export in LWC.
      */
-    public static FinOpsCommandController.DisputePacketResult buildDisputeEvidencePacket(
+    public static FinOpsDisputePacketDto buildDisputeEvidencePacket(
         List<Id> discrepancyIds,
         String orderFormRef,
         DigitalWalletTelemetryService telemetry
     ) {
         if (discrepancyIds == null || discrepancyIds.isEmpty()) {
-            throw newAuraException('Select at least one billing discrepancy to generate a Dispute Packet.');
+            throw newAuraException('Select at least one variance record to generate a Review Evidence Packet.');
         }
-
-        InvoiceDisputeAuditService auditSvc = new InvoiceDisputeAuditService(telemetry);
         InvoiceDisputeAuditService.DisputeEvidencePacket packet =
-            auditSvc.generateDisputeEvidencePacket(discrepancyIds, orderFormRef);
+            new InvoiceDisputeAuditService(telemetry).generateDisputeEvidencePacket(discrepancyIds, orderFormRef);
 
-        FinOpsCommandController.DisputePacketResult result = new FinOpsCommandController.DisputePacketResult();
+        FinOpsDisputePacketDto result = new FinOpsDisputePacketDto();
         result.packetId = packet.packetId;
         result.orderFormRef = packet.orderFormRef;
         result.generatedAt = packet.generatedAt;
         result.discrepancyCount = packet.discrepancyCount;
         result.totalDisputedUsd = packet.totalDisputedUsd;
         result.combinedEvidenceHash = packet.combinedEvidenceHash;
+        result.hashIntegrityLabel = packet.hashIntegrityLabel;
+        result.ruleVersion = packet.ruleVersion;
         result.markdownReport = packet.markdownReport;
         result.jsonPayload = packet.jsonPayload;
         return result;
@@ -183,10 +167,70 @@ public with sharing class FinOpsCommandFinanceHelper {
         return ex;
     }
 
+    private static void populateChargebackTotals(
+        FinOpsChargebackMatrixDto summary,
+        List<FinOps_Chargeback_Snapshot__c> cleanSnapshots
+    ) {
+        Decimal actions = 0;
+        Decimal credits = 0;
+        Decimal usd = 0;
+        Decimal budget = 0;
+        Decimal variance = 0;
+        Decimal unattrCr = 0;
+        Decimal unattrUsd = 0;
+
+        for (FinOps_Chargeback_Snapshot__c snap : cleanSnapshots) {
+            FinOpsChargebackRowDto row = mapChargebackRow(snap);
+            summary.rows.add(row);
+            actions += row.totalActions;
+            credits += row.totalFlexCredits;
+            usd += row.allocatedCostUsd;
+            budget += row.budgetUsd;
+            variance += row.varianceUsd;
+            if (row.isUnattributed == true) {
+                unattrCr += row.totalFlexCredits;
+                unattrUsd += row.allocatedCostUsd;
+            }
+        }
+
+        summary.totalActions = actions;
+        summary.totalFlexCredits = credits;
+        summary.totalAllocatedCostUsd = usd;
+        summary.totalBudgetUsd = budget;
+        summary.totalVarianceUsd = variance;
+        summary.totalUnattributedCredits = unattrCr.setScale(4);
+        summary.totalUnattributedUsd = unattrUsd.setScale(2);
+    }
+
+    private static List<FinOps_Invoice_Discrepancy__c> queryDiscrepancyRows(String safePeriod) {
+        if (safePeriod != null) {
+            return [
+                SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
+                       Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,
+                       Billed_Credits__c, Variance_Credits__c, Disputed_Amount_USD__c,
+                       Order_Form_Reference__c, Evidence_Hash__c, Evidence_Summary__c, Detected_At__c
+                FROM FinOps_Invoice_Discrepancy__c
+                WHERE Audit_Period__c = :safePeriod
+                WITH USER_MODE
+                ORDER BY Disputed_Amount_USD__c DESC
+                LIMIT 200
+            ];
+        }
+        return [
+            SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
+                   Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,
+                   Billed_Credits__c, Variance_Credits__c, Disputed_Amount_USD__c,
+                   Order_Form_Reference__c, Evidence_Hash__c, Evidence_Summary__c, Detected_At__c
+            FROM FinOps_Invoice_Discrepancy__c
+            WITH USER_MODE
+            ORDER BY Detected_At__c DESC
+            LIMIT 200
+        ];
+    }
+
     private static List<FinOps_Chargeback_Snapshot__c> queryChargebackSnapshots(String safePeriod) {
         List<FinOps_Chargeback_Snapshot__c> clean = new List<FinOps_Chargeback_Snapshot__c>();
-        Boolean canRead = Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isAccessible();
-        if (safePeriod == null || !canRead) {
+        if (safePeriod == null || !Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isAccessible()) {
             return clean;
         }
         List<FinOps_Chargeback_Snapshot__c> raw = [
@@ -201,18 +245,20 @@ public with sharing class FinOpsCommandFinanceHelper {
             ORDER BY Allocated_Cost_USD__c DESC
             LIMIT 500
         ];
-        SObjectAccessDecision readDecision = Security.stripInaccessible(AccessType.READABLE, raw);
-        for (SObject sobj : readDecision.getRecords()) {
+        for (SObject sobj : Security.stripInaccessible(AccessType.READABLE, raw).getRecords()) {
             clean.add((FinOps_Chargeback_Snapshot__c) sobj);
         }
         return clean;
     }
 
-    private static FinOpsCommandController.ChargebackRow mapChargebackRow(FinOps_Chargeback_Snapshot__c snap) {
-        FinOpsCommandController.ChargebackRow row = new FinOpsCommandController.ChargebackRow();
+    private static FinOpsChargebackRowDto mapChargebackRow(FinOps_Chargeback_Snapshot__c snap) {
+        FinOpsChargebackRowDto row = new FinOpsChargebackRowDto();
         row.id = snap.Id;
         row.snapshotPeriod = snap.Snapshot_Period__c;
-        row.departmentCostCenter = snap.Department_Cost_Center__c;
+        row.isUnattributed = CfoChargebackRollupHelper.isUnattributedCostCenter(snap.Department_Cost_Center__c);
+        row.departmentCostCenter = row.isUnattributed
+            ? CfoChargebackRollupHelper.UNATTRIBUTED_COST_CENTER
+            : snap.Department_Cost_Center__c;
         row.businessUnit = snap.Business_Unit__c;
         row.botApiName = snap.Bot_Api_Name__c;
         row.totalActions = zeroIfNull(snap.Total_Actions__c);
@@ -220,17 +266,23 @@ public with sharing class FinOpsCommandFinanceHelper {
         row.allocatedCostUsd = zeroIfNull(snap.Allocated_Cost_USD__c);
         row.budgetUsd = zeroIfNull(snap.Budget_USD__c);
         row.varianceUsd = zeroIfNull(snap.Variance_USD__c);
+        row.flexAnnualUsd = zeroIfNull(snap.Flex_Model_Projected_Annual_USD__c);
+        row.profileAnnualUsd = zeroIfNull(snap.Profile_Pricing_Annual_USD__c);
+        row.aelaFloorUsd = zeroIfNull(snap.AELA_Threshold_Annual_USD__c);
         row.recommendedContractModel = snap.Recommended_Contract_Model__c;
         row.focusExportKey = snap.Focus_Export_Key__c;
         return row;
     }
 
-    private static FinOpsCommandController.InvoiceDiscrepancyDto mapDiscrepancyDto(FinOps_Invoice_Discrepancy__c rec) {
-        FinOpsCommandController.InvoiceDiscrepancyDto dto = new FinOpsCommandController.InvoiceDiscrepancyDto();
+    private static FinOpsInvoiceDiscrepancyDto mapDiscrepancyDto(FinOps_Invoice_Discrepancy__c rec) {
+        FinOpsInvoiceDiscrepancyDto dto = new FinOpsInvoiceDiscrepancyDto();
         dto.id = rec.Id;
         dto.name = rec.Name;
         dto.auditPeriod = rec.Audit_Period__c;
         dto.discrepancyType = rec.Discrepancy_Type__c;
+        dto.reviewClassification = InvoiceDisputeEvidenceHelper.POTENTIAL_OVERLAP_TYPE.equals(rec.Discrepancy_Type__c)
+            ? InvoiceDisputeEvidenceHelper.POTENTIAL_OVERLAP_TYPE
+            : 'POSSIBLE_VARIANCE_PENDING_REVIEW';
         dto.severity = rec.Severity__c;
         dto.status = rec.Status__c;
         dto.resourceApiName = rec.Resource_Api_Name__c;
@@ -246,9 +298,16 @@ public with sharing class FinOpsCommandFinanceHelper {
         return dto;
     }
 
+    private static String parseOptionalPeriod(String invoicePeriod) {
+        if (String.isNotBlank(invoicePeriod) && Pattern.matches('^\\d{4}-\\d{2}$', invoicePeriod.trim())) {
+            return invoicePeriod.trim();
+        }
+        return null;
+    }
+
     private static String normalizePeriod(String rawPeriod) {
-        Boolean validPeriod = String.isNotBlank(rawPeriod) && Pattern.matches('^\\d{4}-\\d{2}$', rawPeriod.trim());
-        return validPeriod ? rawPeriod.trim() : Datetime.now().formatGmt('yyyy-MM');
+        String parsed = parseOptionalPeriod(rawPeriod);
+        return parsed == null ? Datetime.now().formatGmt('yyyy-MM') : parsed;
     }
 
     private static Decimal zeroIfNull(Decimal value) {

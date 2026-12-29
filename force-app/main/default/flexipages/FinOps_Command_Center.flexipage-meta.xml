@@ -1,6 +1,70 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <FlexiPage xmlns="http://soap.sforce.com/2006/04/metadata">
-    <description>MeterWard FinOps Guard 1-Click Lightning App Page combining Live Command Center, CFO Chargeback Matrix, and Forensic Invoice Dispute Auditor.</description>
+    <description>MeterWard FinOps Guard role-separated Lightning App Page organizing Operations &amp; Guardrails, Finance &amp; Chargeback, and Invoice Review &amp; Evidence into dedicated tabs.</description>
+    <flexiPageRegions>
+        <itemInstances>
+            <componentInstance>
+                <componentInstanceProperties>
+                    <name>tabs</name>
+                    <value>finOpsRoleTabsFacet</value>
+                </componentInstanceProperties>
+                <componentName>flexipage:tabset</componentName>
+                <identifier>flexipage_tabset_finOps</identifier>
+            </componentInstance>
+        </itemInstances>
+        <name>main</name>
+        <type>Region</type>
+    </flexiPageRegions>
+    <flexiPageRegions>
+        <itemInstances>
+            <componentInstance>
+                <componentInstanceProperties>
+                    <name>active</name>
+                    <value>true</value>
+                </componentInstanceProperties>
+                <componentInstanceProperties>
+                    <name>body</name>
+                    <value>tabOpsGuardrails</value>
+                </componentInstanceProperties>
+                <componentInstanceProperties>
+                    <name>title</name>
+                    <value>Operations &amp; Guardrails</value>
+                </componentInstanceProperties>
+                <componentName>flexipage:tab</componentName>
+                <identifier>flexipage_tab_ops_guardrails</identifier>
+            </componentInstance>
+        </itemInstances>
+        <itemInstances>
+            <componentInstance>
+                <componentInstanceProperties>
+                    <name>body</name>
+                    <value>tabFinanceChargeback</value>
+                </componentInstanceProperties>
+                <componentInstanceProperties>
+                    <name>title</name>
+                    <value>Finance &amp; Chargeback</value>
+                </componentInstanceProperties>
+                <componentName>flexipage:tab</componentName>
+                <identifier>flexipage_tab_finance_chargeback</identifier>
+            </componentInstance>
+        </itemInstances>
+        <itemInstances>
+            <componentInstance>
+                <componentInstanceProperties>
+                    <name>body</name>
+                    <value>tabInvoiceReview</value>
+                </componentInstanceProperties>
+                <componentInstanceProperties>
+                    <name>title</name>
+                    <value>Invoice Review &amp; Evidence</value>
+                </componentInstanceProperties>
+                <componentName>flexipage:tab</componentName>
+                <identifier>flexipage_tab_invoice_review</identifier>
+            </componentInstance>
+        </itemInstances>
+        <name>finOpsRoleTabsFacet</name>
+        <type>Facet</type>
+    </flexiPageRegions>
     <flexiPageRegions>
         <itemInstances>
             <componentInstance>
@@ -8,20 +72,28 @@
                 <identifier>c_finOpsCommandCenter1</identifier>
             </componentInstance>
         </itemInstances>
+        <name>tabOpsGuardrails</name>
+        <type>Facet</type>
+    </flexiPageRegions>
+    <flexiPageRegions>
         <itemInstances>
             <componentInstance>
                 <componentName>c:cfoChargebackMatrix</componentName>
                 <identifier>c_cfoChargebackMatrix1</identifier>
             </componentInstance>
         </itemInstances>
+        <name>tabFinanceChargeback</name>
+        <type>Facet</type>
+    </flexiPageRegions>
+    <flexiPageRegions>
         <itemInstances>
             <componentInstance>
                 <componentName>c:invoiceDisputeAuditor</componentName>
                 <identifier>c_invoiceDisputeAuditor1</identifier>
             </componentInstance>
         </itemInstances>
-        <name>main</name>
-        <type>Region</type>
+        <name>tabInvoiceReview</name>
+        <type>Facet</type>
     </flexiPageRegions>
     <masterLabel>FinOps Command Center</masterLabel>
     <template>

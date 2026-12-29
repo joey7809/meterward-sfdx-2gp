@@ -1,6 +1,7 @@
 /**
  * @description Nightly Schedulable wrapper for FinOpsStorageRetentionBatch.
- *              Keeps MeterWard's Salesforce Data Storage footprint bounded automatically.
+ *              Keeps MeterWard's Salesforce Data Storage footprint bounded while honoring
+ *              the 35-day minimum INFO retention floor and financial-close / dispute holds.
  */
 public with sharing class FinOpsStorageRetentionScheduler implements Schedulable {
 
@@ -10,20 +11,21 @@ public with sharing class FinOpsStorageRetentionScheduler implements Schedulable
     private final Integer retentionDays;
 
     /**
-     * @description Default constructor using FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS.
+     * @description Default constructor using FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS (35d).
      */
     public FinOpsStorageRetentionScheduler() {
         this(FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS);
     }
 
     /**
-     * @description Constructs a scheduler with an explicit INFO telemetry retention window.
+     * @description Constructs a scheduler with an explicit INFO telemetry retention window (clamped >= 35d).
      * @param infoRetentionDays Number of days to retain INFO telemetry logs before pruning.
      */
     public FinOpsStorageRetentionScheduler(Integer infoRetentionDays) {
-        this.retentionDays = (infoRetentionDays == null)
+        Integer requested = (infoRetentionDays == null)
             ? FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS
             : infoRetentionDays;
+        this.retentionDays = Math.max(FinOpsStorageRetentionBatch.MIN_INFO_RETENTION_DAYS, requested);
     }
 
     /**
@@ -36,7 +38,7 @@ public with sharing class FinOpsStorageRetentionScheduler implements Schedulable
 
     /**
      * @description Convenience helper to schedule nightly storage pruning at 02:15 org time.
-     * @param infoRetentionDays Retention window in days for INFO telemetry rows.
+     * @param infoRetentionDays Retention window in days for INFO telemetry rows (enforced >= 35d).
      * @return CronTrigger job Id.
      */
     public static Id scheduleNightly(Integer infoRetentionDays) {

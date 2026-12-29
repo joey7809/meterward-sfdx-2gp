@@ -35,21 +35,30 @@ jest.mock(
 
 const MOCK_MATRIX = {
     billingPeriod: '2026-12',
+    billingPeriodStart: '2026-12-01T00:00:00Z',
+    billingPeriodEnd: '2027-01-01T00:00:00Z',
     totalActions: 84000,
     totalFlexCredits: 1680000,
     totalAllocatedCostUsd: 8400.0,
+    totalUnattributedCredits: 20000,
+    totalUnattributedUsd: 100.0,
     totalBudgetUsd: 7500.0,
     totalVarianceUsd: 900.0,
+    comparisonBasis: 'ILLUSTRATIVE_ESTIMATE',
+    modelAssumptionsSummary: 'ILLUSTRATIVE_ESTIMATE — Configurable assumptions applied.',
     flexPayGoAnnualUsd: 100800.0,
     profilePricingAnnualUsd: 78000.0,
     aelaThresholdAnnualUsd: 145000.0,
-    recommendedContractModel: 'PROFILE_PRICING',
+    recommendedContractModel: 'PROFILE_PRICING_UE',
     estimatedAnnualSavingsUsd: 22800.0,
+    exportDisclaimer: 'Estimated Allocation CSV (FOCUS-Aligned — Reconcile Against Invoice Before ERP Import)',
     focusCsvContent: '',
     rows: [
         {
             id: 'row-1',
             departmentCostCenter: 'Customer Support',
+            businessUnit: 'Customer Operations',
+            botApiName: 'Agentforce_Service_Agent',
             totalActions: 52000,
             totalFlexCredits: 1040000,
             allocatedCostUsd: 5200.0,
@@ -59,6 +68,8 @@ const MOCK_MATRIX = {
         {
             id: 'row-2',
             departmentCostCenter: '=Sales Ops',
+            businessUnit: 'Revenue & Sales',
+            botApiName: 'Agentforce_SDR_Outbound',
             actionCount: 32000,
             flexCredits: 640000,
             allocatedCostUsd: 3200.0,
@@ -99,7 +110,7 @@ describe('c-cfo-chargeback-matrix', () => {
         jest.clearAllMocks();
     });
 
-    it('renders Apex totalFlexCredits, unit cost per 1k actions, comparator, and dynamic period change', async () => {
+    it('renders allocated totals, unattributed spend disclosure, illustrative disclaimer, and dynamic period change', async () => {
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
         });
@@ -110,6 +121,11 @@ describe('c-cfo-chargeback-matrix', () => {
         await flushPromises();
 
         expect(element.shadowRoot.querySelector('[data-testid="total-allocated-usd"]').textContent).toContain('USD 8,400.00');
+        expect(element.shadowRoot.querySelector('[data-testid="export-disclaimer-text"]').textContent).toContain(
+            'Estimated Allocation CSV (FOCUS-Aligned — Reconcile Against Invoice Before ERP Import)'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="unattributed-banner"]').textContent).toContain('UNATTRIBUTED');
+        expect(element.shadowRoot.querySelector('[data-testid="recommended-model-badge"]').label).toContain('ILLUSTRATIVE_ESTIMATE');
         const rows = element.shadowRoot.querySelectorAll('[data-testid="chargeback-row"]');
         expect(rows.length).toBe(2);
         expect(rows[0].textContent).toContain('1,040,000');
@@ -120,7 +136,7 @@ describe('c-cfo-chargeback-matrix', () => {
         expect(getChargebackMatrix.getLastConfig()).toEqual({ billingPeriod: '2026-11' });
     });
 
-    it('handles negative/zero variance, empty rows, and search filtering cleanly', async () => {
+    it('handles negative/zero variance, UNATTRIBUTED fallback row, and search filtering cleanly', async () => {
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
         });
@@ -130,13 +146,20 @@ describe('c-cfo-chargeback-matrix', () => {
             ...MOCK_MATRIX,
             totalActions: 0,
             totalAllocatedCostUsd: 0,
+            totalUnattributedCredits: 0,
+            totalUnattributedUsd: 0,
             totalVarianceUsd: -250,
             recommendedContractModel: '',
+            comparisonBasis: '',
+            modelAssumptionsSummary: '',
+            exportDisclaimer: '',
             rows: [{}]
         });
         await flushPromises();
 
         expect(element.shadowRoot.querySelector('[data-testid="total-variance-usd"]').className).toContain('fgd-tone-healthy');
+        expect(element.shadowRoot.querySelector('[data-testid="unattributed-banner"]')).toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="chargeback-row"]').textContent).toContain('UNATTRIBUTED');
 
         const search = element.shadowRoot.querySelector('[data-testid="department-filter"]');
         search.dispatchEvent(new CustomEvent('change', { detail: { value: 'nonexistent-bu' } }));
@@ -144,7 +167,7 @@ describe('c-cfo-chargeback-matrix', () => {
         expect(element.shadowRoot.querySelector('[data-testid="empty-rows-state"]')).not.toBeNull();
     });
 
-    it('exports OWASP formula-neutralized CSV and pre-built server CSV, and handles export/recalc errors', async () => {
+    it('exports unified 16-col FOCUS 1.0 CSV with BillingPeriodEnd, OWASP neutralization, and strict LWS-safe text/plain Blob MIME type', async () => {
         exportChargebackCsv.mockResolvedValue('');
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
@@ -154,40 +177,57 @@ describe('c-cfo-chargeback-matrix', () => {
         element.addEventListener('csvexported', exportSpy);
         document.body.appendChild(element);
 
-        getChargebackMatrix.emit(MOCK_MATRIX);
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            billingPeriodStart: '',
+            billingPeriodEnd: ''
+        });
         await flushPromises();
 
+        // Fallback data URI path (when URL.createObjectURL is unavailable)
         element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
         await flushPromises();
 
         expect(exportChargebackCsv).toHaveBeenCalledWith({ billingPeriod: '2026-12' });
         expect(exportSpy).toHaveBeenCalledTimes(1);
+        expect(lastAnchor.href.startsWith('data:text/plain,')).toBe(true);
+        expect(lastAnchor.href).not.toContain('charset=');
         const decodedCsv = decodeURIComponent(lastAnchor.href.split(',')[1]);
+        expect(decodedCsv).toContain(
+            'BillingPeriodStart,BillingPeriodEnd,ChargeCategory,SubAccountName,BusinessUnit,ResourceName,ConsumedQuantity,ConsumedUnit,BilledCost,BudgetUSD,VarianceUSD,BillingCurrency,ContractRecommendation,FlexAnnualUSD,ProfileAnnualUSD,AELAFloorUSD'
+        );
+        expect(decodedCsv).toContain('"2026-12-01T00:00:00Z","2027-01-01T00:00:00Z"');
         expect(decodedCsv).toContain('"\'=Sales Ops"');
 
-        // Verify LWS Blob/createObjectURL download path when available
+        // MW-22: LWS Blob path MUST strictly use 'text/plain' with ZERO ';charset=' parameter
         const origCreate = URL.createObjectURL;
         const origRevoke = URL.revokeObjectURL;
-        URL.createObjectURL = jest.fn(() => 'blob:mock-chargeback');
+        let capturedBlob = null;
+        URL.createObjectURL = jest.fn((blobArg) => {
+            capturedBlob = blobArg;
+            return 'blob:mock-chargeback';
+        });
         URL.revokeObjectURL = jest.fn();
         try {
-            exportChargebackCsv.mockResolvedValueOnce('BillingPeriod,DepartmentCostCenter\r\n2026-12,Support');
+            exportChargebackCsv.mockResolvedValueOnce(
+                'BillingPeriodStart,BillingPeriodEnd\n"2026-12-01T00:00:00Z","2027-01-01T00:00:00Z"'
+            );
             element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
             await flushPromises();
             expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+            expect(capturedBlob.type).toBe('text/plain');
+            expect(capturedBlob.type).not.toContain('charset');
             expect(lastAnchor.href).toBe('blob:mock-chargeback');
         } finally {
             URL.createObjectURL = origCreate;
             URL.revokeObjectURL = origRevoke;
         }
 
-        // Export error path
         exportChargebackCsv.mockRejectedValueOnce({ body: { message: 'CSV export throttled' } });
         element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="chargeback-error"]').textContent).toContain('CSV export throttled');
 
-        // Recalculate success & failure paths
         runChargebackNow.mockResolvedValueOnce('707000000000001AAA');
         element.shadowRoot.querySelector('[data-testid="recalculate-btn"]').click();
         await flushPromises();
@@ -215,7 +255,11 @@ describe('c-cfo-chargeback-matrix', () => {
         jest.useFakeTimers();
         const origCreate = URL.createObjectURL;
         const origRevoke = URL.revokeObjectURL;
-        URL.createObjectURL = jest.fn(() => 'blob:mock-prebuilt-csv');
+        let capturedBlob = null;
+        URL.createObjectURL = jest.fn((blobArg) => {
+            capturedBlob = blobArg;
+            return 'blob:mock-prebuilt-csv';
+        });
         URL.revokeObjectURL = jest.fn();
 
         try {
@@ -225,47 +269,46 @@ describe('c-cfo-chargeback-matrix', () => {
             element.defaultBillingPeriod = '2026-12';
             document.body.appendChild(element);
 
-            // FLEX_COMMIT model with flexCommitAnnualUsd, pre-built focusCsvContent, null rows, NaN credits
             getChargebackMatrix.emit({
                 ...MOCK_MATRIX,
                 totalFlexCredits: Number.NaN,
                 totalVarianceUsd: undefined,
-                recommendedContractModel: 'FLEX_COMMIT',
+                recommendedContractModel: 'FLEX_COMMIT_PACK',
                 flexCommitAnnualUsd: 89000,
-                focusCsvContent: 'BillingPeriod,DepartmentCostCenter\r\n2026-12,Finance',
+                focusCsvContent: 'BillingPeriodStart,BillingPeriodEnd\n"2026-12-01T00:00:00Z","2027-01-01T00:00:00Z"',
                 rows: null
             });
             await flushPromises();
 
             expect(element.shadowRoot.querySelector('[data-testid="model-flex"]').textContent).toContain(
-                'Flex Credits Commit Pack (-10%)'
+                'Flex Credits Commit Pack (Illustrative)'
             );
             expect(element.shadowRoot.querySelector('[data-testid="model-flex"]').textContent).toContain(
                 'USD 89,000.00 / yr'
             );
             expect(element.shadowRoot.querySelector('[data-testid="empty-rows-state"]')).not.toBeNull();
 
-            // Pre-built focusCsvContent skips Apex exportChargebackCsv and invokes URL.revokeObjectURL via timer
             element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
             await flushPromises();
             expect(exportChargebackCsv).not.toHaveBeenCalled();
-            expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+            expect(capturedBlob.type).toBe('text/plain');
             jest.advanceTimersByTime(150);
             expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-prebuilt-csv');
 
-            // Same-period and empty-period no-op guard
             const periodCombo = element.shadowRoot.querySelector('[data-testid="period-select"]');
             periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '2026-12' } }));
             periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '' } }));
             await flushPromises();
             expect(element.shadowRoot.querySelector('[data-testid="chargeback-spinner"]')).toBeNull();
 
-            // Cover extractError(new Error(...)) and extractError(null), plus client CSV null cell sanitization
             URL.createObjectURL = undefined;
             getChargebackMatrix.emit({
                 ...MOCK_MATRIX,
                 focusCsvContent: '',
-                recommendedContractModel: 'AELA',
+                flexPayGoAnnualUsd: undefined,
+                profilePricingAnnualUsd: undefined,
+                aelaThresholdAnnualUsd: undefined,
+                recommendedContractModel: 'AELA_ENTERPRISE',
                 rows: [
                     {
                         id: 'row-null',
@@ -274,6 +317,14 @@ describe('c-cfo-chargeback-matrix', () => {
                         totalFlexCredits: 0,
                         allocatedCostUsd: 0,
                         budgetUsd: 0
+                    },
+                    {
+                        id: 'row-named-no-bu',
+                        departmentCostCenter: 'CC-3000-ENG',
+                        totalActions: 100,
+                        totalFlexCredits: 2000,
+                        allocatedCostUsd: 10,
+                        budgetUsd: 20
                     }
                 ]
             });
@@ -281,6 +332,14 @@ describe('c-cfo-chargeback-matrix', () => {
             expect(element.shadowRoot.querySelector('[data-testid="model-aela"]').className).toContain(
                 'fgd-model-recommended'
             );
+
+            // Export fallback CSV using server-supplied billingPeriodStart / billingPeriodEnd + null-safe numeric defaults
+            exportChargebackCsv.mockResolvedValueOnce('');
+            element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
+            await flushPromises();
+            const fallbackCsv = decodeURIComponent(lastAnchor.href.split(',')[1]);
+            expect(fallbackCsv).toContain('"2026-12-01T00:00:00Z","2027-01-01T00:00:00Z"');
+            expect(fallbackCsv).toContain('"Enterprise Platform"');
 
             exportChargebackCsv.mockRejectedValueOnce(new Error('Plain JS CSV failure'));
             element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();

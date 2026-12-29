@@ -107,6 +107,14 @@
     color: var(--slds-g-color-error-base-40, #ba0517);
 }
 
+.fgd-unattributed-banner {
+    background-color: var(--slds-g-color-surface-container-1, #ffffff);
+    border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-warning-base-50, #dd7a01);
+    border-left-width: var(--slds-g-sizing-border-4, 4px);
+    border-radius: var(--slds-g-radius-border-2, 0.5rem);
+    color: var(--slds-g-color-neutral-base-10, #181818);
+}
+
 .fgd-empty-state {
     background-color: var(--slds-g-color-surface-container-2, #f3f3f3);
     border-radius: var(--slds-g-radius-border-2, 0.5rem);

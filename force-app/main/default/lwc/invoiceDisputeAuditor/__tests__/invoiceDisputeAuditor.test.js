@@ -1,7 +1,19 @@
 import { createElement } from 'lwc';
 import InvoiceDisputeAuditor from 'c/invoiceDisputeAuditor';
 import getInvoiceDiscrepancies from '@salesforce/apex/FinOpsCommandController.getInvoiceDiscrepancies';
+import runInvoiceReconciliation from '@salesforce/apex/FinOpsCommandController.runInvoiceReconciliation';
 import generateDisputeEvidencePacket from '@salesforce/apex/FinOpsCommandController.generateDisputeEvidencePacket';
+import { refreshApex } from '@salesforce/apex';
+
+const SHOW_TOAST_EVENT = 'lightning__showtoast';
+
+jest.mock(
+    '@salesforce/apex',
+    () => ({
+        refreshApex: jest.fn(() => Promise.resolve())
+    }),
+    { virtual: true }
+);
 
 jest.mock(
     '@salesforce/apex/FinOpsCommandController.getInvoiceDiscrepancies',
@@ -9,6 +21,12 @@ jest.mock(
         const { createApexTestWireAdapter } = require('@salesforce/sfdx-lwc-jest');
         return { default: createApexTestWireAdapter(jest.fn()) };
     },
+    { virtual: true }
+);
+
+jest.mock(
+    '@salesforce/apex/FinOpsCommandController.runInvoiceReconciliation',
+    () => ({ default: jest.fn() }),
     { virtual: true }
 );
 
@@ -23,9 +41,9 @@ const MOCK_DISCREPANCIES = [
         id: 'a01000000000001AAA',
         name: 'DISC-0001',
         auditPeriod: '2026-12',
-        discrepancyType: 'CXI_DATA_360_DOUBLE_BILLING',
+        discrepancyType: 'POTENTIAL_OVERLAP_NEEDS_REVIEW',
         severity: 'CRITICAL',
-        status: 'Open',
+        status: 'DETECTED',
         resourceApiName: 'Unified_Profile_Sync_Stream',
         departmentCostCenter: 'Data Platform',
         contractedCredits: 400000,
@@ -34,15 +52,15 @@ const MOCK_DISCREPANCIES = [
         disputedAmountUsd: 2100.0,
         orderFormReference: 'OF-2026-00412',
         evidenceHash: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
-        evidenceSummary: 'Duplicate CXI Data 360 metering observed post-release.'
+        evidenceSummary: 'Possible variance pending human review — co-occurrence does not establish double billing.'
     },
     {
         id: 'a01000000000002AAA',
         name: 'DISC-0002',
         auditPeriod: '2026-12',
-        discrepancyType: 'RATE_CARD_REGRESSION',
+        discrepancyType: 'DATA360_REGRESSION',
         severity: 'HIGH',
-        status: 'Open',
+        status: 'DETECTED',
         resourceApiName: 'Support_Triage_Agent',
         departmentCostCenter: 'Customer Support',
         contractedCredits: 100000,
@@ -51,7 +69,7 @@ const MOCK_DISCREPANCIES = [
         disputedAmountUsd: 250.0,
         orderFormReference: 'OF-2026-00412',
         evidenceHash: '',
-        evidenceSummary: 'Simple actions billed at 20 credits instead of contracted 2 credits.'
+        evidenceSummary: 'Possible variance pending human review — unit rate deviation.'
     },
     {
         id: 'a01000000000003AAA',
@@ -59,7 +77,7 @@ const MOCK_DISCREPANCIES = [
         auditPeriod: '2026-12',
         discrepancyType: 'SANDBOX_BILLED_AS_PROD',
         severity: 'MEDIUM',
-        status: 'Open',
+        status: 'DETECTED',
         resourceApiName: 'QA_Sandbox_Bot',
         departmentCostCenter: 'QA Engineering',
         contractedCredits: 16000,
@@ -68,7 +86,7 @@ const MOCK_DISCREPANCIES = [
         disputedAmountUsd: 20.0,
         orderFormReference: 'OF-2026-00412',
         evidenceHash: '1122334455667788',
-        evidenceSummary: 'Sandbox billed at production multiplier.'
+        evidenceSummary: 'Sandbox billed at production reference rate.'
     }
 ];
 
@@ -102,27 +120,69 @@ describe('c-invoice-dispute-auditor', () => {
         jest.clearAllMocks();
     });
 
-    it('detects CXI double-billing, filters severity, toggles row/all checkboxes, and changes period', async () => {
+    it('renders honest POTENTIAL_OVERLAP_NEEDS_REVIEW banner, runs period reconciliation, filters severity, and toggles selections', async () => {
+        runInvoiceReconciliation.mockResolvedValueOnce([MOCK_DISCREPANCIES[0]]);
+        const toasts = [];
+        const reconcileSpy = jest.fn();
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
         element.defaultInvoicePeriod = '2025-01';
+        element.addEventListener(SHOW_TOAST_EVENT, (evt) => toasts.push(evt.detail));
+        element.addEventListener('reconciliationcomplete', reconcileSpy);
         document.body.appendChild(element);
 
         getInvoiceDiscrepancies.emit(MOCK_DISCREPANCIES);
         await flushPromises();
 
-        expect(element.shadowRoot.querySelector('[data-testid="cxi-double-billing-banner"]')).not.toBeNull();
+        // MW-20: Honest co-occurrence banner wording
+        const overlapBanner = element.shadowRoot.querySelector('[data-testid="cxi-overlap-banner"]');
+        expect(overlapBanner).not.toBeNull();
+        expect(overlapBanner.textContent).toContain('co-occurrence does not establish double billing');
         expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(3);
 
-        // Toggle Select All off then on
+        // MW-20: Run Period Reconciliation production trigger
+        element.shadowRoot
+            .querySelector('[data-testid="contracted-credits-input"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: '500000' } }));
+        element.shadowRoot
+            .querySelector('[data-testid="billed-credits-input"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: '620000' } }));
+        element.shadowRoot
+            .querySelector('[data-testid="unit-price-input"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: '0.005' } }));
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+
+        expect(runInvoiceReconciliation).toHaveBeenCalledWith({
+            invoicePeriod: '2025-01',
+            orderFormRef: 'OF-2026-00412',
+            contractedCredits: 500000,
+            billedCredits: 620000,
+            unitPriceUsd: 0.005
+        });
+        expect(refreshApex).toHaveBeenCalledTimes(1);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect(toasts[0].message).toContain('Flagged 1 possible variance item(s)');
+
+        // Zero-finding and error reconciliation branches
+        runInvoiceReconciliation.mockResolvedValueOnce([]);
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+        expect(toasts[1].message).toContain('No variance items flagged');
+
+        runInvoiceReconciliation.mockRejectedValueOnce({ body: { message: 'Admin permission required' } });
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain('Admin permission required');
+
+        // Toggle Select All off then on, and single row toggle
         const selectAll = element.shadowRoot.querySelector('[data-testid="select-all-checkbox"]');
         selectAll.checked = false;
         selectAll.dispatchEvent(new CustomEvent('change'));
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').disabled).toBe(true);
 
-        // Toggle single row on then off
         const firstRowCheck = element.shadowRoot.querySelector('[data-testid="row-checkbox"]');
         firstRowCheck.checked = true;
         firstRowCheck.dispatchEvent(new CustomEvent('change'));
@@ -137,7 +197,6 @@ describe('c-invoice-dispute-auditor', () => {
         selectAll.dispatchEvent(new CustomEvent('change'));
         await flushPromises();
 
-        // Filter severity & update orderFormRef & change invoice period
         element.shadowRoot.querySelector('[data-testid="severity-filter"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'CRITICAL' } }));
         element.shadowRoot.querySelector('[data-testid="order-form-input"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'OF-CUSTOM-99' } }));
         await flushPromises();
@@ -148,15 +207,18 @@ describe('c-invoice-dispute-auditor', () => {
         expect(getInvoiceDiscrepancies.getLastConfig()).toEqual({ invoicePeriod: '2026-11' });
     });
 
-    it('generates Forensic Dispute Evidence Packet, downloads Markdown & JSON, and handles packet errors', async () => {
+    it('generates canonical Evidence Packet with honest integrity label and strict LWS-safe data URI downloads', async () => {
         generateDisputeEvidencePacket.mockResolvedValueOnce({
-            packetId: 'FDP-202612-001',
+            packetId: 'REV-202612-001',
             orderFormRef: 'OF-2026-00412',
             generatedAt: '2026-12-28T15:30:00Z',
             discrepancyCount: 3,
             totalDisputedUsd: 2370.0,
             combinedEvidenceHash: 'abc123sha256digest',
-            markdownReport: '# Forensic Dispute Packet FDP-202612-001',
+            hashIntegrityLabel:
+                'Payload Integrity Digest (SHA-256) — Verifies Export Consistency Only, Not Billing Authenticity',
+            ruleVersion: 'v2.5.1',
+            markdownReport: '# Invoice Variance Review Packet REV-202612-001',
             jsonPayload: ''
         });
 
@@ -174,12 +236,21 @@ describe('c-invoice-dispute-auditor', () => {
         await flushPromises();
 
         expect(packetSpy).toHaveBeenCalledTimes(1);
-        element.shadowRoot.querySelector('[data-testid="download-packet-md-btn"]').click();
-        expect(lastAnchor.download).toBe('FDP-202612-001.md');
-        element.shadowRoot.querySelector('[data-testid="download-packet-json-btn"]').click();
-        expect(lastAnchor.download).toBe('FDP-202612-001.json');
+        expect(element.shadowRoot.querySelector('[data-testid="digest-integrity-label"]').textContent).toContain(
+            'Payload Integrity Digest (SHA-256) — Verifies Export Consistency Only, Not Billing Authenticity'
+        );
 
-        // Packet generation rejection with body.message & fallback error
+        // MW-22: Strict MIME types with zero charset on data URI fallback
+        element.shadowRoot.querySelector('[data-testid="download-packet-md-btn"]').click();
+        expect(lastAnchor.download).toBe('REV-202612-001.md');
+        expect(lastAnchor.href.startsWith('data:text/plain,')).toBe(true);
+        expect(lastAnchor.href).not.toContain('charset=');
+
+        element.shadowRoot.querySelector('[data-testid="download-packet-json-btn"]').click();
+        expect(lastAnchor.download).toBe('REV-202612-001.json');
+        expect(lastAnchor.href.startsWith('data:application/json,')).toBe(true);
+        expect(lastAnchor.href).not.toContain('charset=');
+
         generateDisputeEvidencePacket.mockRejectedValueOnce({ body: { message: 'Evidence hash failed' } });
         element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
         await flushPromises();
@@ -202,7 +273,6 @@ describe('c-invoice-dispute-auditor', () => {
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="empty-discrepancies"]')).not.toBeNull();
 
-        // Non-array truthy payload falls back cleanly to empty list
         getInvoiceDiscrepancies.emit({});
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="empty-discrepancies"]')).not.toBeNull();
@@ -212,7 +282,8 @@ describe('c-invoice-dispute-auditor', () => {
         expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain('Discrepancy object inaccessible');
     });
 
-    it('covers LOW severity filter, missing evidence/CXI fields, hidden-selection guard, and same-period no-op', async () => {
+    it('covers LOW severity filter, missing fields, hidden-selection guard, invalid number input, and same-period no-op', async () => {
+        runInvoiceReconciliation.mockResolvedValueOnce(null);
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
@@ -223,7 +294,7 @@ describe('c-invoice-dispute-auditor', () => {
                 id: 'a01000000000004AAA',
                 severity: 'LOW',
                 discrepancyType: 'MINOR_ROUNDING',
-                evidenceSummary: 'Detected DOUBLE BILL mismatch on line 4',
+                evidenceSummary: 'Detected CO-OCCURRENCE mismatch on line 4',
                 contractedCredits: Number.NaN,
                 billedCredits: 100,
                 varianceCredits: undefined,
@@ -243,18 +314,25 @@ describe('c-invoice-dispute-auditor', () => {
         getInvoiceDiscrepancies.emit(edgeItems);
         await flushPromises();
 
-        // CXI banner detects 'DOUBLE BILL' in evidenceSummary even when discrepancyType is generic
-        expect(element.shadowRoot.querySelector('[data-testid="cxi-double-billing-banner"]')).not.toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="cxi-overlap-banner"]')).not.toBeNull();
         expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(2);
 
-        // Filter to LOW severity
+        // Non-numeric input parses cleanly to null on reconciliation
+        element.shadowRoot
+            .querySelector('[data-testid="contracted-credits-input"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: 'abc' } }));
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+        expect(runInvoiceReconciliation).toHaveBeenCalledWith(
+            expect.objectContaining({ contractedCredits: null, billedCredits: null })
+        );
+
         element.shadowRoot
             .querySelector('[data-testid="severity-filter"]')
             .dispatchEvent(new CustomEvent('change', { detail: { value: 'LOW' } }));
         await flushPromises();
         expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(1);
 
-        // Keep only the LOW row selected, then switch filter to CRITICAL so selected item is hidden
         const selectAll = element.shadowRoot.querySelector('[data-testid="select-all-checkbox"]');
         selectAll.checked = false;
         selectAll.dispatchEvent(new CustomEvent('change'));
@@ -271,14 +349,12 @@ describe('c-invoice-dispute-auditor', () => {
         await flushPromises();
         expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(0);
 
-        // Clicking generate when only hidden rows are selected shows clear guard error
         element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain(
-            'Select at least one visible discrepancy'
+            'Select at least one visible variance item'
         );
 
-        // Same period or empty period change is a no-op
         const periodCombo = element.shadowRoot.querySelector('[data-testid="invoice-period-select"]');
         const currentPeriod = periodCombo.value;
         periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: currentPeriod } }));
@@ -287,11 +363,15 @@ describe('c-invoice-dispute-auditor', () => {
         expect(element.shadowRoot.querySelector('[data-testid="auditor-spinner"]')).toBeNull();
     });
 
-    it('uses Blob/URL.createObjectURL download path with revokeObjectURL, fallback orderFormRef, and error variants', async () => {
+    it('asserts strict LWS-safe Blob MIME types (text/plain for .md, application/json for .json) with zero charset parameter', async () => {
         jest.useFakeTimers();
         const origCreate = URL.createObjectURL;
         const origRevoke = URL.revokeObjectURL;
-        URL.createObjectURL = jest.fn(() => 'blob:mock-dispute-packet');
+        const capturedBlobs = [];
+        URL.createObjectURL = jest.fn((blobArg) => {
+            capturedBlobs.push(blobArg);
+            return 'blob:mock-review-packet';
+        });
         URL.revokeObjectURL = jest.fn();
 
         try {
@@ -310,12 +390,11 @@ describe('c-invoice-dispute-auditor', () => {
             element.defaultInvoicePeriod = '2026-12';
             document.body.appendChild(element);
 
-            // Emit item with no orderFormReference so default OF-<period> is used
             getInvoiceDiscrepancies.emit([
                 {
                     id: 'a01000000000009AAA',
                     name: 'DISC-0009',
-                    discrepancyType: 'RATE_CARD_REGRESSION',
+                    discrepancyType: 'DATA360_REGRESSION',
                     severity: 'HIGH',
                     contractedCredits: 1000,
                     billedCredits: 2000,
@@ -333,21 +412,23 @@ describe('c-invoice-dispute-auditor', () => {
                 orderFormRef: 'OF-2026-12'
             });
 
-            // Download Markdown & JSON via Blob + URL.createObjectURL
+            // MW-22: Strict LWS-safe MIME types with zero ';charset='
             element.shadowRoot.querySelector('[data-testid="download-packet-md-btn"]').click();
             expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
-            expect(lastAnchor.href).toBe('blob:mock-dispute-packet');
-            expect(lastAnchor.download).toBe('dispute-packet.md');
+            expect(capturedBlobs[0].type).toBe('text/plain');
+            expect(capturedBlobs[0].type).not.toContain('charset');
+            expect(lastAnchor.download).toBe('review-evidence-packet.md');
 
             element.shadowRoot.querySelector('[data-testid="download-packet-json-btn"]').click();
             expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
-            expect(lastAnchor.download).toBe('dispute-packet.json');
+            expect(capturedBlobs[1].type).toBe('application/json');
+            expect(capturedBlobs[1].type).not.toContain('charset');
+            expect(lastAnchor.download).toBe('review-evidence-packet.json');
 
             jest.advanceTimersByTime(150);
             expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
-            expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-dispute-packet');
+            expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-review-packet');
 
-            // Cover extractError(new Error(...)) and extractError(null)
             generateDisputeEvidencePacket.mockRejectedValueOnce(new Error('Plain JS packet failure'));
             element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
             await flushPromises();
@@ -359,7 +440,7 @@ describe('c-invoice-dispute-auditor', () => {
             element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
             await flushPromises();
             expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain(
-                'Unexpected error auditing invoice discrepancies.'
+                'Unexpected error auditing invoice variances.'
             );
         } finally {
             URL.createObjectURL = origCreate;

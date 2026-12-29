@@ -1,14 +1,16 @@
 /**
- * @description Forensic Invoice Dispute Audit Service (Layer 3, 0 extra Flex Credits).
- *              Cross-checks TenantEnrichedUsageEvent__dll consumption telemetry against
- *              contractual Order Form rate cards to detect:
- *              1. CXI / Data 360 Double Billing (same correlation window billed across meters)
- *              2. Billing Rate Regressions (unit price exceeding contracted Order Form rate)
- *              3. Trigger/Flow 10x Cascade Overcharges (2 -> 20 credits escalation)
- *              4. Sandbox Billed at Production Rates (20 credits instead of contractual 16 credits)
+ * @description Invoice Variance & Evidence Audit Service (Layer 3).
+ *              Cross-checks TenantEnrichedUsageEvent__dll consumption telemetry and optional
+ *              invoice-level totals against Order Form rate parameters to surface possible
+ *              billing variances for human review:
+ *              1. Potential CXI / Agentforce Overlap (POTENTIAL_OVERLAP_NEEDS_REVIEW — co-occurrence
+ *                 does not establish double billing without invoice & contract verification)
+ *              2. Unit Rate Regressions (unit price exceeding Order Form reference rate)
+ *              3. Trigger/Flow Fan-Out Escalation Variances
+ *              4. Sandbox Rate Variances
  *
- *              Produces SHA-256 tamper-evident Evidence_Hash__c digests and structured
- *              Vendor Dispute Evidence Packages under strict with sharing / USER_MODE.
+ *              Produces canonical SHA-256 Payload Integrity Digests (verifying export consistency
+ *              only, not billing authenticity) under strict with sharing / USER_MODE (MW-20).
  */
 public with sharing class InvoiceDisputeAuditService {
 
@@ -20,36 +22,28 @@ public with sharing class InvoiceDisputeAuditService {
     private final DigitalWalletTelemetryService telemetryService;
 
     /**
-     * @description Contractual Order Form parameters compared against billed telemetry.
+     * @description Contractual Order Form parameters compared against telemetry or invoiced credits.
      */
     public class OrderFormContract {
-        /**
-         * @description Order Form identifier used on generated discrepancy records and evidence packets.
-         */
-        @AuraEnabled public String orderFormReference { get; set; }
-        /**
-         * @description Contracted unit price in USD per Flex Credit.
-         */
-        @AuraEnabled public Decimal contractedUsdPerCredit { get; set; }
-        /**
-         * @description Contractual Flex Credits metered per standard sandbox action.
-         */
-        @AuraEnabled public Decimal sandboxCreditsPerAction { get; set; }
-        /**
-         * @description Contractual Flex Credits metered per voice sandbox action.
-         */
-        @AuraEnabled public Decimal sandboxVoiceCreditsPerAction { get; set; }
-        /**
-         * @description Contractual Flex Credits metered per standard production action.
-         */
-        @AuraEnabled public Decimal productionCreditsPerAction { get; set; }
-        /**
-         * @description Indicates whether CXI / Data 360 metering is contractually bundled with Agentforce.
-         */
-        @AuraEnabled public Boolean cxiBundledWithAgentforce { get; set; }
+        /** @description Order Form identifier recorded on variance findings and evidence packets. */
+        public String orderFormReference;
+        /** @description Contracted unit price in USD per Flex Credit. */
+        public Decimal contractedUsdPerCredit;
+        /** @description Contractual Flex Credits metered per standard sandbox action. */
+        public Decimal sandboxCreditsPerAction;
+        /** @description Contractual Flex Credits metered per voice sandbox action. */
+        public Decimal sandboxVoiceCreditsPerAction;
+        /** @description Contractual Flex Credits metered per standard production action. */
+        public Decimal productionCreditsPerAction;
+        /** @description Indicates whether CXI / Data 360 overlap checks should be flagged for review. */
+        public Boolean cxiBundledWithAgentforce;
+        /** @description Optional invoice-level contracted credits baseline for period reconciliation. */
+        public Decimal contractedPeriodCredits;
+        /** @description Optional invoice-level billed credits for period reconciliation. */
+        public Decimal billedPeriodCredits;
 
         /**
-         * @description Initializes contractual Order Form defaults aligned to 2026 Flex Credit terms.
+         * @description Initializes contractual Order Form defaults aligned to list Flex Credit terms.
          */
         public OrderFormContract() {
             this.orderFormReference = 'OF-DEFAULT-2026';
@@ -62,41 +56,29 @@ public with sharing class InvoiceDisputeAuditService {
     }
 
     /**
-     * @description Structured Forensic Dispute Evidence Package ready for Salesforce AE / Billing Support.
+     * @description Structured Invoice Review & Evidence Package prepared for human finance sign-off.
      */
     public class DisputeEvidencePacket {
-        /**
-         * @description Deterministic short packet identifier derived from the combined SHA-256 digest.
-         */
-        @AuraEnabled public String packetId { get; set; }
-        /**
-         * @description Order Form reference cited in the dispute brief.
-         */
-        @AuraEnabled public String orderFormRef { get; set; }
-        /**
-         * @description UTC timestamp when the evidence packet was assembled.
-         */
-        @AuraEnabled public Datetime generatedAt { get; set; }
-        /**
-         * @description Number of accessible discrepancies included in this packet.
-         */
-        @AuraEnabled public Integer discrepancyCount { get; set; }
-        /**
-         * @description Sum of disputed USD amounts across all included discrepancies.
-         */
-        @AuraEnabled public Decimal totalDisputedUsd { get; set; }
-        /**
-         * @description Combined tamper-evident SHA-256 hex digest covering all discrepancy hashes.
-         */
-        @AuraEnabled public String combinedEvidenceHash { get; set; }
-        /**
-         * @description Human-readable Markdown dispute report formatted for billing support.
-         */
-        @AuraEnabled public String markdownReport { get; set; }
-        /**
-         * @description Pretty-printed JSON evidence payload for archival or case attachment.
-         */
-        @AuraEnabled public String jsonPayload { get; set; }
+        /** @description Deterministic short packet identifier derived from the canonical SHA-256 digest. */
+        public String packetId;
+        /** @description Order Form reference cited in the review brief. */
+        public String orderFormRef;
+        /** @description UTC timestamp when the evidence packet was assembled. */
+        public Datetime generatedAt;
+        /** @description Number of accessible variance findings included in this packet. */
+        public Integer discrepancyCount;
+        /** @description Sum of estimated USD variance amounts across included items pending review. */
+        public Decimal totalDisputedUsd;
+        /** @description Canonical SHA-256 hex digest covering packet metadata and sorted line items. */
+        public String combinedEvidenceHash;
+        /** @description Honest provenance label explaining digest scope (export consistency only). */
+        public String hashIntegrityLabel;
+        /** @description MeterWard reconciliation rule version embedded in the canonical digest. */
+        public String ruleVersion;
+        /** @description Human-readable Markdown review brief for internal finance validation. */
+        public String markdownReport;
+        /** @description Pretty-printed canonical JSON evidence payload for archival. */
+        public String jsonPayload;
     }
 
     /**
@@ -116,11 +98,11 @@ public with sharing class InvoiceDisputeAuditService {
 
     /**
      * @description Audits a billing period by reconciling TenantEnrichedUsageEvent__dll telemetry
-     *              against the supplied Order Form contract and persists detected discrepancies.
+     *              and optional invoice-level credit totals against the supplied Order Form contract.
      * @param auditPeriod   Billing period formatted YYYY-MM.
      * @param contract      OrderFormContract baseline parameters.
      * @param persistResult True to persist records to FinOps_Invoice_Discrepancy__c in USER_MODE.
-     * @return List of detected FinOps_Invoice_Discrepancy__c records.
+     * @return List of detected FinOps_Invoice_Discrepancy__c records flagged for human review.
      */
     public List<FinOps_Invoice_Discrepancy__c> auditPeriodAgainstOrderForm(
         String auditPeriod,
@@ -136,6 +118,12 @@ public with sharing class InvoiceDisputeAuditService {
             this.telemetryService.getUsageTelemetryFromDlo(startDate, endDate, null);
 
         List<FinOps_Invoice_Discrepancy__c> findings = evaluateTelemetryRows(safePeriod, rows, safeContract);
+        FinOps_Invoice_Discrepancy__c periodVariance =
+            InvoiceDisputeAuditHelper.evaluateInvoiceTotalsVariance(safePeriod, safeContract);
+        if (periodVariance != null) {
+            findings.add(periodVariance);
+        }
+
         if (persistResult == true) {
             return persistDiscrepancies(findings);
         }
@@ -147,7 +135,7 @@ public with sharing class InvoiceDisputeAuditService {
      * @param auditPeriod Billing period YYYY-MM.
      * @param rows        Telemetry usage rows from TenantEnrichedUsageEvent__dll.
      * @param contract    Contractual Order Form rates.
-     * @return List of detected FinOps_Invoice_Discrepancy__c findings with SHA-256 hashes.
+     * @return List of FinOps_Invoice_Discrepancy__c findings with canonical SHA-256 digests.
      */
     public List<FinOps_Invoice_Discrepancy__c> evaluateTelemetryRows(
         String auditPeriod,
@@ -158,11 +146,11 @@ public with sharing class InvoiceDisputeAuditService {
     }
 
     /**
-     * @description Builds a tamper-evident Forensic Dispute Evidence Packet for selected discrepancy Ids.
+     * @description Builds a canonical Invoice Review & Evidence Packet for selected discrepancy Ids.
      *              Enforces WITH USER_MODE + Security.stripInaccessible(AccessType.READABLE).
      * @param discrepancyIds Selected FinOps_Invoice_Discrepancy__c record Ids.
      * @param orderFormRef   Optional Order Form reference override.
-     * @return DisputeEvidencePacket containing SHA-256 digest, Markdown brief, and JSON payload.
+     * @return DisputeEvidencePacket containing canonical SHA-256 digest, Markdown brief, and JSON payload.
      */
     public DisputeEvidencePacket generateDisputeEvidencePacket(
         List<Id> discrepancyIds,
@@ -202,7 +190,7 @@ public with sharing class InvoiceDisputeAuditService {
             FROM FinOps_Invoice_Discrepancy__c
             WHERE Id IN :discrepancyIds
             WITH USER_MODE
-            ORDER BY Disputed_Amount_USD__c DESC
+            ORDER BY Id ASC
         ];
 
         SObjectAccessDecision readDecision = Security.stripInaccessible(AccessType.READABLE, records);

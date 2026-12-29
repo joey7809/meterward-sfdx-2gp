@@ -56,7 +56,7 @@ export default class AgentCircuitBreakerCard extends LightningElement {
     }
 
     get departmentLabel() {
-        return this.effectiveAgent?.departmentCostCenter || 'Unassigned';
+        return this.effectiveAgent?.departmentCostCenter || 'UNATTRIBUTED';
     }
 
     get actionModeLabel() {
@@ -73,7 +73,10 @@ export default class AgentCircuitBreakerCard extends LightningElement {
         if (this.actionModeLabel === 'MONITOR_ONLY') {
             return 'OBSERVE-ONLY';
         }
-        return 'ARMED & PROTECTED';
+        if (this.actionModeLabel === 'SOFT_THROTTLE') {
+            return 'SOFT THROTTLE';
+        }
+        return 'ENFORCED HARD-STOP';
     }
 
     get statusBadgeClass() {
@@ -81,11 +84,11 @@ export default class AgentCircuitBreakerCard extends LightningElement {
     }
 
     get inlineLatencyText() {
-        return this.effectiveAgent?.inlineLatencyBadge || '<50ms inline guardrail';
+        return this.effectiveAgent?.inlineLatencyBadge || 'Inline Guardrail (Measure in Org)';
     }
 
     get deactivationLatencyText() {
-        return this.effectiveAgent?.deactivationLatencyBadge || '~1-3s bot deactivation';
+        return this.effectiveAgent?.deactivationLatencyBadge || 'Async BotVersion Queue (Pending Confirmation)';
     }
 
     get cacheSourceLabel() {
@@ -93,7 +96,7 @@ export default class AgentCircuitBreakerCard extends LightningElement {
     }
 
     get trippedReasonText() {
-        return this.effectiveAgent?.trippedReason || 'Emergency threshold or manual stop activated.';
+        return this.effectiveAgent?.trippedReason || 'Emergency threshold or manual stop requested.';
     }
 
     get clampedHourlyPct() {
@@ -135,19 +138,19 @@ export default class AgentCircuitBreakerCard extends LightningElement {
 
     get modalTitle() {
         return this.modalMode === 'KILL'
-            ? `Confirm Emergency Kill-Switch — ${this.effectiveAgent?.botApiName || ''}`
-            : `Re-Arm FinOps Circuit — ${this.effectiveAgent?.botApiName || ''}`;
+            ? `Confirm Emergency Kill-Switch Request — ${this.effectiveAgent?.botApiName || ''}`
+            : `Reset Local FinOps Circuit — ${this.effectiveAgent?.botApiName || ''}`;
     }
 
     get modalDescription() {
         if (this.modalMode === 'KILL') {
             return (
-                'This action immediately trips Layer 1 (<50ms) to halt all guarded actions at 0 extra Flex Credits ' +
-                'and enqueues Layer 2 (~1-3s) to set the active BotVersion to InActive.'
+                'This action flags Layer 1 inline blocking and enqueues Layer 2 async deactivation via ' +
+                'AgentKillSwitchQueueable. Status will report REQUESTED until BotVersion.Status is confirmed in audit logs.'
             );
         }
         return (
-            'Re-arming clears the Layer 1 circuit breaker flag and records an immutable FinOps audit entry. ' +
+            'Resetting clears the local Layer 1 circuit breaker flag and records a FinOps audit entry. ' +
             'BotVersion reactivation remains a separate deliberate step in Agentforce Builder.'
         );
     }
@@ -158,9 +161,9 @@ export default class AgentCircuitBreakerCard extends LightningElement {
 
     get modalConfirmLabel() {
         if (this.isSubmitting) {
-            return 'Executing...';
+            return 'Submitting...';
         }
-        return this.modalMode === 'KILL' ? 'Execute Emergency Kill-Switch' : 'Confirm Re-Arm';
+        return this.modalMode === 'KILL' ? 'Request Emergency Kill-Switch' : 'Confirm Local Re-Arm';
     }
 
     get modalConfirmVariant() {
@@ -169,9 +172,10 @@ export default class AgentCircuitBreakerCard extends LightningElement {
 
     openKillModal() {
         this.modalMode = 'KILL';
-        this.actionReason = 'Manual emergency kill-switch triggered via FinOps Command Center';
+        this.actionReason = 'Manual emergency kill-switch requested via FinOps Command Center';
         this.errorMessage = '';
         this.isModalOpen = true;
+        this.focusModalInput();
     }
 
     openResetModal() {
@@ -179,11 +183,29 @@ export default class AgentCircuitBreakerCard extends LightningElement {
         this.actionReason = '';
         this.errorMessage = '';
         this.isModalOpen = true;
+        this.focusModalInput();
+    }
+
+    focusModalInput() {
+        Promise.resolve().then(() => {
+            const input = this.template.querySelector('[data-testid="reason-input"]');
+            if (input && typeof input.focus === 'function') {
+                input.focus();
+            }
+        });
     }
 
     closeModal() {
         if (!this.isSubmitting) {
+            const targetSelector =
+                this.modalMode === 'KILL' ? '[data-testid="open-kill-btn"]' : '[data-testid="open-reset-btn"]';
             this.isModalOpen = false;
+            Promise.resolve().then(() => {
+                const btn = this.template.querySelector(targetSelector);
+                if (btn && typeof btn.focus === 'function') {
+                    btn.focus();
+                }
+            });
         }
     }
 
@@ -230,12 +252,17 @@ export default class AgentCircuitBreakerCard extends LightningElement {
             if (!this.agent && this.wiredCardsResult) {
                 await refreshApex(this.wiredCardsResult);
             }
+            const defaultMessage =
+                this.modalMode === 'KILL'
+                    ? 'REQUESTED (Async Queued — Pending BotVersion Confirmation).'
+                    : `${current.botApiName} local Layer 1 circuit reset.`;
             this.dispatchEvent(
                 new ShowToastEvent({
-                    title: this.modalMode === 'KILL' ? 'Kill-Switch Executed' : 'Circuit Breaker Re-Armed',
-                    message:
-                        result?.message ||
-                        `${current.botApiName} updated (${result?.latencyMs ?? '<50'}ms).`,
+                    title:
+                        this.modalMode === 'KILL'
+                            ? 'Kill-Switch Requested (Async Queued)'
+                            : 'Local Circuit Breaker Reset',
+                    message: result?.message || defaultMessage,
                     variant: this.modalMode === 'KILL' ? 'warning' : 'success'
                 })
             );
