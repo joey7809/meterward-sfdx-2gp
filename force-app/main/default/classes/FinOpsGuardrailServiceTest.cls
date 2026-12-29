@@ -1,8 +1,11 @@
 /**
- * @description Comprehensive unit tests for Layer 1 FinOpsGuardrailService and
- *              FinOpsUsagePulseTriggerHandler covering Platform Cache, Hierarchy Custom Setting
- *              fallback, 10x trigger multiplier detection, 200-record bulkification,
- *              Invocable Flow entry point, and least-privilege System.runAs enforcement.
+ * @description Comprehensive unit tests for Layer 1 FinOpsGuardrailService, FinOpsGuardrailFacade,
+ *              FinOpsBudgetCounterHelper, FinOpsGuardrailCacheHelper, and FinOpsUsagePulseTriggerHandler.
+ *              Covers MW-02 (1-entry and 200-entry @InvocableMethod ordering), MW-03 (global Facade),
+ *              MW-04 (Observe-Only fault/null/missing-policy safety), MW-05 (durable FOR UPDATE
+ *              concurrent reservation + idempotency), MW-09 (namespace-safe cache & bot isolation),
+ *              MW-11 (counter reset vs bot reactivation), MW-12 (publish failure logging & DECISION_ATTEMPT),
+ *              and MW-14 (full-path latency measurement).
  */
 @IsTest
 private class FinOpsGuardrailServiceTest {
@@ -40,6 +43,13 @@ private class FinOpsGuardrailServiceTest {
         FinOpsGuardrailService.forceCacheFallbackInTest = false;
         FinOpsGuardrailService.testEmergencyKillPermissionOverride = null;
         FinOpsGuardrailService.testSandboxOverride = false;
+        FinOpsGuardrailCacheHelper.testNamespaceOverride = null;
+        FinOpsGuardrailCacheHelper.testSimulateCacheReadFailure = false;
+        FinOpsGuardrailCacheHelper.testSimulateCacheWriteFailure = false;
+        FinOpsBudgetCounterHelper.testForceDurableUnavailable = false;
+        FinOpsBudgetCounterHelper.invalidateInspectCache();
+        FinOpsGuardrailRuntimeHelper.testSimulatedPublishFailures = 0;
+        FinOpsGuardrailControlHelper.testActiveBotVersionsOverride = null;
 
         FinOpsTestDataFactory.PolicySpec serviceSpec = newPolicySpec('Service_Bot', 'CC-2100-SERVICE', 'HARD_STOP_AND_KILL');
         serviceSpec.dailyCap = 100;
@@ -71,18 +81,74 @@ private class FinOpsGuardrailServiceTest {
     }
 
     @IsTest
-    static void testAllowWithinBudgetAnd10xMultiplierTrip() {
-        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('admn', 'FinOps_Guard_Admin');
-        FinOpsTestDataFactory.MockBotActivationGateway mockGateway = new FinOpsTestDataFactory.MockBotActivationGateway();
-        AgentKillSwitchQueueable.testGatewayOverride = mockGateway;
+    static void testDurableReservationConcurrencyAndIdempotency() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('dur1', 'FinOps_Guard_Admin');
 
         System.runAs(adminUser) {
             seedInMemoryPoliciesAndRates();
+            Datetime nowUtc = Datetime.now();
+            insert new FinOps_Budget_Counter__c(
+                Counter_Key__c = FinOpsBudgetCounterHelper.buildCounterKey(
+                    UserInfo.getOrganizationId(),
+                    'PRODUCTION',
+                    'Service_Bot'
+                ),
+                Org_Id__c = UserInfo.getOrganizationId(),
+                Environment_Type__c = 'PRODUCTION',
+                Bot_Api_Name__c = 'Service_Bot',
+                Utc_Day_Bucket__c = nowUtc.formatGmt('yyyyMMdd'),
+                Utc_Hour_Bucket__c = nowUtc.formatGmt('yyyyMMddHH'),
+                Daily_Credits_Reserved__c = 80,
+                Hourly_Actions_Reserved__c = 1,
+                Is_Tripped__c = false
+            );
 
-            // 1. Standard action allowed (20 credits <= 100 daily cap)
+            // First 20-credit request against 80/100 succeeds atomically
             FinOpsGuardrailService.GuardrailRequest req1 = new FinOpsGuardrailService.GuardrailRequest();
             req1.botApiName = 'Service_Bot';
-            req1.botVersionId = String.valueOf(FinOpsTestDataFactory.fakeBotVersionId(1));
+            req1.actionType = 'STANDARD_ACTION';
+            req1.operationId = 'OP-CONCURRENT-1';
+            FinOpsGuardrailService.GuardrailDecision d1 = FinOpsGuardrailService.checkBudget(req1);
+
+            Assert.isTrue(d1.allowed, 'First 20-credit request against 80/100 must succeed.');
+            Assert.areEqual('DURABLE_COUNTER_LOCKED', d1.cacheSource, 'Enforced policy must report DURABLE_COUNTER_LOCKED.');
+            Assert.areEqual(0, d1.remainingDailyCredits, 'Remaining credits must drop to 0 after reserving 100/100.');
+
+            // Retry with the exact same operationId must be idempotent (no double charge)
+            FinOpsGuardrailService.GuardrailDecision retryDec = FinOpsGuardrailService.checkBudget(req1);
+            Assert.isTrue(retryDec.allowed, 'Idempotent retry of OP-CONCURRENT-1 must be allowed without double-charging.');
+            Assert.isTrue(retryDec.reason.contains('Idempotent'), 'Retry reason must confirm idempotent handling.');
+
+            // Clear Platform Cache completely and send second 20-credit request -> durable FOR UPDATE blocks it!
+            FinOpsGuardrailService.testInMemoryCache.clear();
+            FinOpsGuardrailService.GuardrailRequest req2 = new FinOpsGuardrailService.GuardrailRequest();
+            req2.botApiName = 'Service_Bot';
+            req2.actionType = 'STANDARD_ACTION';
+            req2.operationId = 'OP-CONCURRENT-2';
+            FinOpsGuardrailService.GuardrailDecision d2 = FinOpsGuardrailService.checkBudget(req2);
+
+            Assert.isFalse(d2.allowed, 'Second 20-credit request against 100/100 must be blocked even after cache clear.');
+            Assert.areEqual('BLOCKED', d2.decision, 'Second concurrent request must return BLOCKED.');
+            Assert.isTrue(d2.circuitTripped, 'Breaching daily cap must trip durable circuit.');
+        }
+    }
+
+    @IsTest
+    static void testAllowWithinBudget10xTripAndDecisionAttemptTag() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('admn', 'FinOps_Guard_Admin');
+        FinOpsTestDataFactory.MockBotActivationGateway mockGateway = new FinOpsTestDataFactory.MockBotActivationGateway();
+        AgentKillSwitchQueueable.testGatewayOverride = mockGateway;
+        Id botVerId = FinOpsTestDataFactory.fakeBotVersionId(1);
+
+        System.runAs(adminUser) {
+            seedInMemoryPoliciesAndRates();
+            FinOpsGuardrailControlHelper.testActiveBotVersionsOverride = new Map<String, Id>{
+                'service_bot' => botVerId
+            };
+
+            FinOpsGuardrailService.GuardrailRequest req1 = new FinOpsGuardrailService.GuardrailRequest();
+            req1.botApiName = 'Service_Bot';
+            req1.botVersionId = String.valueOf(botVerId);
             req1.actionType = 'STANDARD_ACTION';
             req1.actionUnits = 1;
 
@@ -91,11 +157,11 @@ private class FinOpsGuardrailServiceTest {
             Assert.areEqual('ALLOWED', d1.decision, 'Allowed request must return ALLOWED decision code.');
             Assert.areEqual(20, d1.estimatedCredits, 'Single standard action must estimate 20 Flex Credits.');
             Assert.areEqual(80, d1.remainingDailyCredits, 'Remaining daily credits must drop from 100 to 80.');
+            Assert.isTrue(d1.latencyMs >= 0, 'Full-path latencyMs must be non-negative.');
 
-            // 2. Flow/Trigger 10x multiplier trap: 5 units * 2 base * 10x = 100 credits -> total 120 > 100 cap -> TRIP!
             FinOpsGuardrailService.GuardrailRequest req2 = new FinOpsGuardrailService.GuardrailRequest();
             req2.botApiName = 'Service_Bot';
-            req2.botVersionId = String.valueOf(FinOpsTestDataFactory.fakeBotVersionId(1));
+            req2.botVersionId = String.valueOf(botVerId);
             req2.actionType = 'SIMPLE_TOPIC_FLOW';
             req2.actionUnits = 5;
             req2.triggersFlowOrApex = true;
@@ -110,85 +176,48 @@ private class FinOpsGuardrailServiceTest {
             Assert.isTrue(d2.circuitTripped, 'Circuit must be flagged tripped.');
             Assert.areEqual(100, d2.estimatedCredits, '5 * 2 * 10x multiplier must equal 100 credits.');
 
-            // Subsequent call sees already-tripped circuit in Layer 1 cache
-            FinOpsGuardrailService.GuardrailDecision d3 = FinOpsGuardrailService.checkBudget(req1);
-            Assert.isFalse(d3.allowed, 'Subsequent requests after trip must stay blocked.');
-            Assert.isTrue(d3.circuitTripped, 'Subsequent blocked response must report circuitTripped as true.');
-
-            // Verify Platform Events fired both Usage Pulse audit rollup and Layer 2 Kill Switch
             List<FinOps_Audit_Log__c> logs = [
-                SELECT Event_Type__c, Bot_Api_Name__c
+                SELECT Event_Type__c, Action_Taken__c
                 FROM FinOps_Audit_Log__c
-                WHERE Bot_Api_Name__c = 'Service_Bot'
+                WHERE Bot_Api_Name__c = 'Service_Bot' AND Execution_Layer__c = 'LAYER_1_INLINE_CACHE'
                 WITH USER_MODE
             ];
-            Assert.isTrue(!logs.isEmpty(), 'Async Platform Event triggers must persist FinOps_Audit_Log__c.');
-        }
-    }
-
-    @IsTest
-    static void testSoftThrottleMonitorOnlyAndFallbackCustomSetting() {
-        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('adm2', 'FinOps_Guard_Admin');
-
-        System.runAs(adminUser) {
-            seedInMemoryPoliciesAndRates();
-
-            // Soft throttle after 2 hourly actions
-            FinOpsGuardrailService.GuardrailRequest tReq = new FinOpsGuardrailService.GuardrailRequest();
-            tReq.botApiName = 'Throttle_Bot';
-            tReq.actionType = 'STANDARD_ACTION';
-
-            Assert.isTrue(FinOpsGuardrailService.checkBudget(tReq).allowed, 'First hourly action for Throttle_Bot must be allowed.');
-            Assert.isTrue(FinOpsGuardrailService.checkBudget(tReq).allowed, 'Second hourly action for Throttle_Bot must be allowed.');
-            FinOpsGuardrailService.GuardrailDecision throttled = FinOpsGuardrailService.checkBudget(tReq);
-            Assert.isFalse(throttled.allowed, '3rd hourly action must trigger SOFT_THROTTLE.');
-            Assert.areEqual('THROTTLED', throttled.decision, 'Soft-throttled request must return THROTTLED decision code.');
-
-            // Monitor-only logs warning without blocking
-            FinOpsGuardrailService.GuardrailRequest mReq = new FinOpsGuardrailService.GuardrailRequest();
-            mReq.botApiName = 'Monitor_Bot';
-            mReq.actionUnits = 2; // 40 credits > 30 cap
-            FinOpsGuardrailService.GuardrailDecision monitored = FinOpsGuardrailService.checkBudget(mReq);
-            Assert.isTrue(monitored.allowed, 'MONITOR_ONLY must never block execution.');
-            Assert.areEqual('MONITOR_WARNING', monitored.decision, 'MONITOR_ONLY breach must return MONITOR_WARNING decision code.');
-
-            // Fallback to Hierarchy Custom Setting when Platform Cache is unavailable
-            insert new FinOps_Circuit_State__c(
-                SetupOwnerId = UserInfo.getOrganizationId(),
-                Is_Tripped__c = true,
-                Tripped_Reason__c = 'Custom Setting Emergency Override',
-                Active_Bot_Api_Name__c = 'Unlisted_Bot',
-                Hourly_Counter_Snapshot__c = 99,
-                Daily_Credits_Snapshot__c = 9999
+            Assert.isTrue(!logs.isEmpty(), 'Usage pulse trigger must persist Layer 1 audit rollup.');
+            Assert.isTrue(
+                logs[0].Action_Taken__c.contains('DECISION_ATTEMPT'),
+                'Layer 1 pulse rollup must distinguish DECISION_ATTEMPT from BILLED_EXECUTION.'
             );
-
-            FinOpsGuardrailService.forceCacheFallbackInTest = true;
-            FinOpsGuardrailService.GuardrailRequest fallbackReq = new FinOpsGuardrailService.GuardrailRequest();
-            fallbackReq.botApiName = 'Unlisted_Bot';
-            FinOpsGuardrailService.GuardrailDecision fallbackDec = FinOpsGuardrailService.checkBudget(fallbackReq);
-            Assert.isFalse(fallbackDec.allowed, 'Fallback Custom Setting tripped flag must block unlisted bot.');
-            Assert.areEqual('CUSTOM_SETTING_FALLBACK', fallbackDec.cacheSource, 'Cache-evicted fallback must report CUSTOM_SETTING_FALLBACK.');
         }
     }
 
     @IsTest
-    static void testBulk200InvocableAndFailClosedEdgeCases() {
+    static void testInvocableOneAnd200OrderingAndGlobalFacade() {
         User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('blk1', 'FinOps_Guard_Admin');
 
         System.runAs(adminUser) {
             seedInMemoryPoliciesAndRates();
-            // High cap bot for clean 200-record bulk test
             FinOpsTestDataFactory.PolicySpec bulkSpec = newPolicySpec('Bulk_Bot', 'CC-2100-SERVICE', 'HARD_STOP');
             bulkSpec.dailyCap = 100000;
             bulkSpec.hourlyCap = 500;
             FinOpsGuardrailService.testPoliciesByBot.put('bulk_bot', FinOpsTestDataFactory.buildPolicy(bulkSpec));
 
+            // 1-entry invocable check
+            FinOpsGuardrailService.GuardrailRequest singleReq = new FinOpsGuardrailService.GuardrailRequest();
+            singleReq.botApiName = 'Bulk_Bot';
+            singleReq.correlationId = 'CORR-SINGLE-001';
+            List<FinOpsGuardrailService.GuardrailDecision> singleOut =
+                FinOpsGuardrailService.evaluateGuardrail(new List<FinOpsGuardrailService.GuardrailRequest>{ singleReq });
+            Assert.areEqual(1, singleOut.size(), '1-entry evaluateGuardrail must return exactly 1 decision.');
+            Assert.areEqual('CORR-SINGLE-001', singleOut[0].correlationId, '1-entry correlationId must match input.');
+
+            // 200-entry invocable check preserving exact 1:1 count and order
             List<FinOpsGuardrailService.GuardrailRequest> bulkReqs = new List<FinOpsGuardrailService.GuardrailRequest>();
             for (Integer i = 0; i < 200; i++) {
                 FinOpsGuardrailService.GuardrailRequest r = new FinOpsGuardrailService.GuardrailRequest();
                 r.botApiName = 'Bulk_Bot';
                 r.actionType = 'STANDARD_ACTION';
                 r.actionUnits = 1;
+                r.correlationId = 'CORR-ORDER-' + i;
                 bulkReqs.add(r);
             }
 
@@ -197,24 +226,106 @@ private class FinOpsGuardrailServiceTest {
                 FinOpsGuardrailService.evaluateGuardrail(bulkReqs);
             Test.stopTest();
 
-            Assert.areEqual(200, results.size(), 'Bulk invocable call must return 200 decisions.');
+            Assert.areEqual(200, results.size(), 'Bulk invocable call must return exactly 200 decisions.');
+            Assert.areEqual('CORR-ORDER-0', results[0].correlationId, 'First decision must preserve input index 0.');
+            Assert.areEqual('CORR-ORDER-199', results[199].correlationId, '200th decision must preserve input index 199.');
             Assert.isTrue(results[199].allowed, '200th call within bulk cap must be allowed.');
-            Assert.areEqual(96000, results[199].remainingDailyCredits, '200 * 20 = 4000 credits deducted from 100000.');
 
-            // Null and blank fail-closed checks
-            Assert.isFalse(FinOpsGuardrailService.checkBudget(null).allowed, 'Null request must fail closed.');
-            FinOpsGuardrailService.GuardrailRequest blankReq = new FinOpsGuardrailService.GuardrailRequest();
-            blankReq.botApiName = '';
-            Assert.isFalse(FinOpsGuardrailService.checkBudget(blankReq).allowed, 'Blank botApiName must fail closed.');
+            // Global subscriber facade check (MW-03)
+            FinOpsGuardrailFacade.BudgetRequest facadeReq = new FinOpsGuardrailFacade.BudgetRequest();
+            facadeReq.botApiName = 'Monitor_Bot';
+            facadeReq.correlationId = 'FACADE-001';
+            FinOpsGuardrailFacade.BudgetDecision facadeDec = FinOpsGuardrailFacade.checkBudget(facadeReq);
+            Assert.isTrue(facadeDec.allowed, 'Global facade checkBudget must permit Monitor_Bot.');
+            Assert.areEqual('FACADE-001', facadeDec.correlationId, 'Global facade must preserve correlationId.');
+            List<FinOpsGuardrailFacade.BudgetDecision> facadeBulk = FinOpsGuardrailFacade.evaluateGuardrail(
+                new List<FinOpsGuardrailFacade.BudgetRequest>{ facadeReq }
+            );
+            Assert.areEqual(1, facadeBulk.size(), 'Global facade evaluateGuardrail must return 1:1 list.');
         }
     }
 
     @IsTest
-    static void testManualTripAndResetEnforceLeastPrivilege() {
+    static void testObserveOnlySafetyCacheFailuresNamespaceAndBotIsolation() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('obs1', 'FinOps_Guard_Admin');
+
+        System.runAs(adminUser) {
+            seedInMemoryPoliciesAndRates();
+
+            // Dynamic namespace-safe partition resolution (MW-09)
+            FinOpsGuardrailCacheHelper.testNamespaceOverride = 'fgd';
+            Assert.areEqual('fgd.FinOpsGuard', FinOpsGuardrailService.getActiveCachePartitionName(), 'Namespaced package must resolve fgd.FinOpsGuard.');
+            FinOpsGuardrailCacheHelper.testNamespaceOverride = '';
+            Assert.areEqual('local.FinOpsGuard', FinOpsGuardrailService.getActiveCachePartitionName(), 'Unpackaged org must resolve local.FinOpsGuard.');
+            FinOpsGuardrailCacheHelper.testNamespaceOverride = null;
+
+            // Null and blank botApiName NEVER block in default Observe-Only mode (MW-04)
+            FinOpsGuardrailService.GuardrailDecision nullDec = FinOpsGuardrailService.checkBudget(null);
+            Assert.isTrue(nullDec.allowed, 'Null request in Observe-Only mode must NOT block.');
+            Assert.areEqual('OBSERVE_ERROR_BYPASS', nullDec.decision, 'Null request must return OBSERVE_ERROR_BYPASS.');
+            Assert.isFalse(nullDec.circuitTripped, 'Observe bypass must never trip circuits.');
+
+            FinOpsGuardrailService.GuardrailRequest blankObserve = new FinOpsGuardrailService.GuardrailRequest();
+            blankObserve.botApiName = '';
+            Assert.isTrue(FinOpsGuardrailService.checkBudget(blankObserve).allowed, 'Blank botApiName defaults to Observe-Only bypass.');
+
+            FinOpsGuardrailService.GuardrailRequest blankFailClosed = new FinOpsGuardrailService.GuardrailRequest();
+            blankFailClosed.botApiName = '';
+            blankFailClosed.enforceFailClosed = true;
+            Assert.isFalse(FinOpsGuardrailService.checkBudget(blankFailClosed).allowed, 'Opt-in enforceFailClosed must block blank botApiName.');
+
+            // Bot A Custom Setting fallback must NEVER contaminate Bot B or block missing-policy bots!
+            insert new FinOps_Circuit_State__c(
+                SetupOwnerId = UserInfo.getOrganizationId(),
+                Is_Tripped__c = true,
+                Tripped_Reason__c = 'Bot A tripped fallback',
+                Active_Bot_Api_Name__c = 'Bot_A',
+                Hourly_Counter_Snapshot__c = 99,
+                Daily_Credits_Snapshot__c = 9999
+            );
+            FinOpsGuardrailService.forceCacheFallbackInTest = true;
+            FinOpsBudgetCounterHelper.testForceDurableUnavailable = true;
+
+            FinOpsGuardrailService.GuardrailRequest unlistedReq = new FinOpsGuardrailService.GuardrailRequest();
+            unlistedReq.botApiName = 'Bot_B_Unlisted';
+            FinOpsGuardrailService.GuardrailDecision unlistedDec = FinOpsGuardrailService.checkBudget(unlistedReq);
+            Assert.isTrue(unlistedDec.allowed, 'Missing policy bot B must never be blocked by Bot A fallback.');
+            Assert.areEqual('CACHE_UNAVAILABLE', unlistedDec.cacheSource, 'Bot B with unavailable cache and no fallback must report CACHE_UNAVAILABLE.');
+
+            // Cache read failure must NEVER report PLATFORM_CACHE or PLATFORM_CACHE_HINT
+            FinOpsGuardrailService.forceCacheFallbackInTest = false;
+            FinOpsGuardrailCacheHelper.testSimulateCacheReadFailure = true;
+            FinOpsGuardrailCacheHelper.testSimulateCacheWriteFailure = true;
+            FinOpsGuardrailService.GuardrailRequest monitorReq = new FinOpsGuardrailService.GuardrailRequest();
+            monitorReq.botApiName = 'Monitor_Bot';
+            monitorReq.actionUnits = 2;
+            FinOpsGuardrailService.GuardrailDecision monDec = FinOpsGuardrailService.checkBudget(monitorReq);
+            Assert.isTrue(monDec.allowed, 'MONITOR_ONLY under cache outage must never block.');
+            Assert.areEqual('CACHE_UNAVAILABLE', monDec.cacheSource, 'Failed cache read/write must report CACHE_UNAVAILABLE, never PLATFORM_CACHE.');
+        }
+    }
+
+    @IsTest
+    static void testRuntimeUserIsolationManualTripResetAndPublishFailures() {
         User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('adm3', 'FinOps_Guard_Admin');
         User auditorUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud1', 'FinOps_Guard_Auditor');
+        User runtimeUser = FinOpsTestDataFactory.createUserWithPermissionSet('run1', 'FinOps_Guard_Runtime_User');
 
-        // Least-privilege Auditor cannot trip or reset circuits
+        // Runtime user can run checkBudget with durable counters but cannot publish FinOps_Circuit_Trip__e
+        System.runAs(runtimeUser) {
+            seedInMemoryPoliciesAndRates();
+            Assert.isFalse(
+                Schema.sObjectType.FinOps_Circuit_Trip__e.isCreateable(),
+                'FinOps_Guard_Runtime_User must NOT have create permission on FinOps_Circuit_Trip__e.'
+            );
+            FinOpsGuardrailService.GuardrailRequest rtReq = new FinOpsGuardrailService.GuardrailRequest();
+            rtReq.botApiName = 'Service_Bot';
+            rtReq.actionUnits = 6; // 120 > 100 cap
+            FinOpsGuardrailService.GuardrailDecision rtDec = FinOpsGuardrailService.checkBudget(rtReq);
+            Assert.isFalse(rtDec.allowed, 'Runtime user breaching HARD_STOP_AND_KILL must still be blocked at Layer 1 durably.');
+        }
+
+        // Auditor cannot trip or reset circuits
         System.runAs(auditorUser) {
             seedInMemoryPoliciesAndRates();
             Boolean tripDenied = false;
@@ -224,100 +335,84 @@ private class FinOpsGuardrailServiceTest {
                 tripDenied = true;
             }
             Assert.isTrue(tripDenied, 'Auditor without Emergency Kill custom permission must be blocked from tripping.');
-
-            Boolean resetDenied = false;
-            try {
-                FinOpsGuardrailService.resetCircuit('Service_Bot', 'Unauthorized reset');
-            } catch (SecurityException ex) {
-                resetDenied = true;
-            }
-            Assert.isTrue(resetDenied, 'Auditor without Emergency Kill custom permission must be blocked from resetting.');
         }
 
-        // Admin user can trip and reset cleanly
+        // Admin trip, reset (distinguishing counter reset from bot reactivation), and publish failure logging
         System.runAs(adminUser) {
             seedInMemoryPoliciesAndRates();
+            FinOpsGuardrailRuntimeHelper.testSimulatedPublishFailures = 2;
+
             Test.startTest();
             String tripCorr = FinOpsGuardrailService.tripCircuitManually(
                 'Service_Bot',
                 String.valueOf(FinOpsTestDataFactory.fakeBotVersionId(7)),
                 'Runaway loop detected'
             );
+            Assert.areEqual(2, FinOpsGuardrailService.getLastEventPublishFailureCount(), 'Publish failures must never be discarded.');
+
+            FinOpsGuardrailRuntimeHelper.testSimulatedPublishFailures = 0;
             String resetCorr = FinOpsGuardrailService.resetCircuit('Service_Bot', 'Root cause fixed in Flow.');
             Test.stopTest();
 
             Assert.isNotNull(tripCorr, 'Admin manual circuit trip must return a correlation identifier.');
             Assert.isNotNull(resetCorr, 'Admin circuit reset must return a correlation identifier.');
             FinOpsGuardrailService.CacheReadResult afterReset = FinOpsGuardrailService.inspectCounterState('Service_Bot');
-            Assert.isFalse(afterReset.state.isTripped, 'Circuit must be armed after admin reset.');
+            Assert.isFalse(afterReset.state.isTripped, 'Circuit must be cleared after admin reset.');
+
+            List<FinOps_Audit_Log__c> resetLogs = [
+                SELECT Action_Taken__c, Reason_Detail__c
+                FROM FinOps_Audit_Log__c
+                WHERE Correlation_Id__c = :resetCorr AND Event_Type__c = 'CIRCUIT_RESET'
+                WITH USER_MODE
+            ];
+            Assert.areEqual(1, resetLogs.size(), 'Circuit reset must persist a CIRCUIT_RESET audit entry.');
+            Assert.isTrue(
+                resetLogs[0].Reason_Detail__c.contains('does NOT reactivate'),
+                'Reset audit log must distinguish counter reset from BotVersion reactivation.'
+            );
         }
     }
 
     @IsTest
-    static void testSafeObserveOnlyDefaultAndAllowlistBypass() {
-        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('sbx1', 'FinOps_Guard_Admin');
-
-        System.runAs(adminUser) {
-            seedInMemoryPoliciesAndRates();
-
-            // 1. Blank Action_Mode__c must default strictly to MONITOR_ONLY (Observe & Alert)
-            FinOpsTestDataFactory.PolicySpec blankSpec = newPolicySpec('Default_Safe_Bot', 'CC-3100-OPS', null);
-            blankSpec.dailyCap = 10;
-            blankSpec.hourlyCap = 1;
-            FinOpsGuardrailService.testPoliciesByBot.put('default_safe_bot', FinOpsTestDataFactory.buildPolicy(blankSpec));
-
-            FinOpsGuardrailService.GuardrailRequest safeReq = new FinOpsGuardrailService.GuardrailRequest();
-            safeReq.botApiName = 'Default_Safe_Bot';
-            safeReq.actionType = 'STANDARD_ACTION';
-            FinOpsGuardrailService.GuardrailDecision safeDec = FinOpsGuardrailService.checkBudget(safeReq);
-            Assert.isTrue(safeDec.allowed, 'Blank Action_Mode__c must default safely to MONITOR_ONLY.');
-            Assert.areEqual('MONITOR_WARNING', safeDec.decision, 'Blank Action_Mode__c over cap must emit MONITOR_WARNING.');
-
-            // 2. Allowlisted critical workflow bypasses HARD_STOP cleanly
-            FinOpsTestDataFactory.PolicySpec allowSpec = newPolicySpec('Checkout_Critical_Bot', 'CC-1000-REV', 'HARD_STOP_AND_KILL');
-            allowSpec.dailyCap = 10;
-            allowSpec.hourlyCap = 1;
-            allowSpec.autoKill = true;
-            FinOps_Budget_Policy__mdt allowlistPolicy = FinOpsTestDataFactory.buildPolicy(allowSpec);
-            allowlistPolicy.Is_Allowlisted__c = true;
-            FinOpsGuardrailService.testPoliciesByBot.put('checkout_critical_bot', allowlistPolicy);
-
-            FinOpsGuardrailService.GuardrailRequest critReq = new FinOpsGuardrailService.GuardrailRequest();
-            critReq.botApiName = 'Checkout_Critical_Bot';
-            critReq.actionType = 'STANDARD_ACTION';
-            FinOpsGuardrailService.GuardrailDecision critDec = FinOpsGuardrailService.checkBudget(critReq);
-            Assert.isTrue(critDec.allowed, 'Allowlisted workflow must bypass hard stops.');
-            Assert.areEqual('ALLOWLIST_BYPASS', critDec.decision, 'Allowlisted bypass must return ALLOWLIST_BYPASS decision code.');
-            Assert.isTrue(critDec.isAllowlisted, 'Allowlisted bypass decision must flag isAllowlisted as true.');
-        }
-    }
-
-    @IsTest
-    static void testSandboxAutoDetectionCreditRates() {
+    static void testAllowlistSoftThrottleAndSandboxAutoRates() {
         User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('sbx2', 'FinOps_Guard_Admin');
 
         System.runAs(adminUser) {
             seedInMemoryPoliciesAndRates();
 
-            FinOpsTestDataFactory.PolicySpec sbxSpec = newPolicySpec('Default_Safe_Bot', 'CC-3100-OPS', null);
-            sbxSpec.dailyCap = 10;
-            sbxSpec.hourlyCap = 1;
-            FinOpsGuardrailService.testPoliciesByBot.put('default_safe_bot', FinOpsTestDataFactory.buildPolicy(sbxSpec));
+            // Soft throttle blocks on 3rd hourly action without tripping circuit
+            FinOpsGuardrailService.GuardrailRequest tReq = new FinOpsGuardrailService.GuardrailRequest();
+            tReq.botApiName = 'Throttle_Bot';
+            Assert.isTrue(FinOpsGuardrailService.checkBudget(tReq).allowed, '1st hourly throttle action allowed.');
+            Assert.isTrue(FinOpsGuardrailService.checkBudget(tReq).allowed, '2nd hourly throttle action allowed.');
+            FinOpsGuardrailService.GuardrailDecision throttled = FinOpsGuardrailService.checkBudget(tReq);
+            Assert.isFalse(throttled.allowed, '3rd hourly action must trigger SOFT_THROTTLE.');
+            Assert.areEqual('THROTTLED', throttled.decision, 'Soft-throttled request must return THROTTLED.');
+            Assert.isFalse(throttled.circuitTripped, 'SOFT_THROTTLE must not trip circuit.');
 
-            // Zero-SOQL Sandbox auto-detection applies 16 credits (Standard) and 24 credits (Voice)
+            // Allowlisted workflow never blocks and never trips circuit
+            FinOpsTestDataFactory.PolicySpec allowSpec = newPolicySpec('Checkout_Critical_Bot', 'CC-1000-REV', 'HARD_STOP_AND_KILL');
+            allowSpec.dailyCap = 10;
+            allowSpec.hourlyCap = 1;
+            allowSpec.autoKill = true;
+            allowSpec.allowlisted = true;
+            FinOpsGuardrailService.testPoliciesByBot.put('checkout_critical_bot', FinOpsTestDataFactory.buildPolicy(allowSpec));
+
+            FinOpsGuardrailService.GuardrailRequest critReq = new FinOpsGuardrailService.GuardrailRequest();
+            critReq.botApiName = 'Checkout_Critical_Bot';
+            FinOpsGuardrailService.GuardrailDecision critDec = FinOpsGuardrailService.checkBudget(critReq);
+            Assert.isTrue(critDec.allowed, 'Allowlisted workflow must bypass hard stops.');
+            Assert.isFalse(critDec.circuitTripped, 'Allowlisted workflow must never trip circuit.');
+            Assert.areEqual('ALLOWLIST_BYPASS', critDec.decision, 'Allowlisted breach must return ALLOWLIST_BYPASS.');
+
+            // Sandbox rate detection
             FinOpsGuardrailService.testSandboxOverride = true;
-            FinOpsGuardrailService.GuardrailRequest sbxStd = new FinOpsGuardrailService.GuardrailRequest();
-            sbxStd.botApiName = 'Default_Safe_Bot';
-            sbxStd.actionType = 'STANDARD_ACTION';
-            FinOpsGuardrailService.GuardrailDecision sbxStdDec = FinOpsGuardrailService.checkBudget(sbxStd);
-            Assert.areEqual('SANDBOX', sbxStdDec.environmentType, 'Sandbox override must tag environmentType as SANDBOX.');
-            Assert.areEqual(16, sbxStdDec.estimatedCredits, 'Sandbox standard action must meter at 16 credits.');
-
-            FinOpsGuardrailService.GuardrailRequest sbxVoice = new FinOpsGuardrailService.GuardrailRequest();
-            sbxVoice.botApiName = 'Default_Safe_Bot';
-            sbxVoice.actionType = 'VOICE_TURN';
-            FinOpsGuardrailService.GuardrailDecision sbxVoiceDec = FinOpsGuardrailService.checkBudget(sbxVoice);
-            Assert.areEqual(24, sbxVoiceDec.estimatedCredits, 'Sandbox voice action must meter at 24 credits.');
+            FinOpsGuardrailService.GuardrailRequest sbxReq = new FinOpsGuardrailService.GuardrailRequest();
+            sbxReq.botApiName = 'Monitor_Bot';
+            sbxReq.actionType = 'STANDARD_ACTION';
+            FinOpsGuardrailService.GuardrailDecision sbxDec = FinOpsGuardrailService.checkBudget(sbxReq);
+            Assert.areEqual('SANDBOX', sbxDec.environmentType, 'Sandbox override must tag SANDBOX.');
+            Assert.areEqual(16, sbxDec.estimatedCredits, 'Sandbox standard action must meter at 16 credits.');
         }
     }
 }

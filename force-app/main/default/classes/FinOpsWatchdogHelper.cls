@@ -1,23 +1,17 @@
 /**
  * @description Supporting helper for FinOpsAnomalyWatchdogScheduler handling policy matching,
  *              bulk anomaly routing (Observe-Only / Allowlist alert+audit vs Armed Hard-Stop
- *              auto-trip), and USER_MODE audit persistence.
- *              100% On-Platform Zero-Egress (zero HTTP callouts).
+ *              auto-trip), org isolation, and delegation to DigitalWalletAnomalyHelper and
+ *              FinOpsWatchdogStateHelper.
  */
 public with sharing class FinOpsWatchdogHelper {
 
-    private class ScanBatch {
-        public List<FinOps_Circuit_Trip__e> tripsToPublish = new List<FinOps_Circuit_Trip__e>();
-        public List<FinOpsAlertDispatcher.AlertPayload> alertsToDispatch =
-            new List<FinOpsAlertDispatcher.AlertPayload>();
-        public List<FinOps_Audit_Log__c> logsToInsert = new List<FinOps_Audit_Log__c>();
-        public Set<String> trippedBots = new Set<String>();
-        public String envType;
-        public Integer evaluatedCount = 0;
-    }
-
-    private class AnomalyContext {
+    /**
+     * @description Normalized per-anomaly policy context shared with FinOpsWatchdogStateHelper.
+     */
+    public class AnomalyContext {
         public String botName;
+        public String dedupeKey;
         public DigitalWalletTelemetryService.BurnRateAnomaly anomaly;
         public FinOps_Budget_Policy__mdt policy;
         public String envType;
@@ -25,12 +19,55 @@ public with sharing class FinOpsWatchdogHelper {
         public Boolean isCritical = false;
     }
 
+    private class ScanBatch {
+        public String currentOrgId;
+        public String envType;
+        public Map<String, FinOps_Budget_Policy__mdt> activePolicies;
+        public Set<String> existingDedupeKeys = new Set<String>();
+        public List<FinOps_Budget_Counter__c> dedupeRowsToInsert = new List<FinOps_Budget_Counter__c>();
+        public List<FinOps_Circuit_Trip__e> tripsToPublish = new List<FinOps_Circuit_Trip__e>();
+        public List<FinOpsAlertDispatcher.AlertPayload> alertsToDispatch =
+            new List<FinOpsAlertDispatcher.AlertPayload>();
+        public List<FinOps_Audit_Log__c> logsToInsert = new List<FinOps_Audit_Log__c>();
+        public Set<String> trippedBots = new Set<String>();
+        public Integer evaluatedCount = 0;
+    }
+
     /**
-     * @description Evaluates detected burn-rate anomalies in bulk against active budget policies.
-     *              Never stops agents in MONITOR_ONLY or Allowlisted policies; trips Layer 2
-     *              circuit breaker only for non-allowlisted active HARD_STOP_AND_KILL policies.
-     * @param anomalies Detected BurnRateAnomaly items from DigitalWalletTelemetryService.
-     * @return Number of evaluated anomalies processed in this scan.
+     * @description Filters rows strictly to the current org, aggregates usage per
+     *              (orgId, environment, botApiName, utcDay), detects cap/spike breaches,
+     *              and processes deduplicated anomalies in bulk.
+     * @param rows            Normalized TelemetryUsageRow items from Data 360 DLO.
+     * @param baselineCredits Daily credit baseline used for 3x spike detection.
+     * @return Count of newly evaluated (non-duplicate, current-org) anomalies processed.
+     */
+    public static Integer evaluateAndProcessRows(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rows,
+        Decimal baselineCredits
+    ) {
+        if (rows == null || rows.isEmpty()) {
+            return 0;
+        }
+        String currentOrgId = UserInfo.getOrganizationId();
+        Map<String, FinOps_Budget_Policy__mdt> activePolicies = indexActivePolicies();
+        Map<String, DigitalWalletAnomalyHelper.DailyBucket> orgBuckets =
+            DigitalWalletAnomalyHelper.aggregateByOrgEnvBotDay(rows, currentOrgId);
+        List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies =
+            DigitalWalletAnomalyHelper.evaluateWatchdogBuckets(orgBuckets.values(), activePolicies, baselineCredits);
+        Integer processed = processDetectedAnomalies(anomalies);
+        FinOpsWatchdogStateHelper.persistScanWatermark(
+            currentOrgId,
+            FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
+            orgBuckets.size()
+        );
+        return processed;
+    }
+
+    /**
+     * @description Evaluates detected burn-rate anomalies in bulk against active budget policies,
+     *              enforcing current-org isolation and durable deduplication.
+     * @param anomalies Detected BurnRateAnomaly items.
+     * @return Number of newly evaluated anomalies processed in this scan.
      */
     public static Integer processDetectedAnomalies(
         List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies
@@ -38,20 +75,91 @@ public with sharing class FinOpsWatchdogHelper {
         if (anomalies == null || anomalies.isEmpty()) {
             return 0;
         }
-        Map<String, FinOps_Budget_Policy__mdt> activePolicies = indexActivePolicies();
-        ScanBatch batch = new ScanBatch();
-        batch.envType = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION';
-
+        ScanBatch batch = initScanBatch(anomalies);
         for (DigitalWalletTelemetryService.BurnRateAnomaly anomaly : anomalies) {
-            if (anomaly != null) {
-                routeAnomaly(anomaly, activePolicies, batch);
+            if (anomaly != null && DigitalWalletAnomalyHelper.matchesOrgFilter(anomaly.orgId, batch.currentOrgId)) {
+                routeAnomaly(anomaly, batch);
             }
         }
-
-        FinOpsGuardrailService.publishEventsSafely(batch.tripsToPublish);
-        FinOpsAlertDispatcher.notifyAnomalies(batch.alertsToDispatch);
-        insertAuditLogs(batch.logsToInsert);
+        flushBatch(batch);
         return batch.evaluatedCount;
+    }
+
+    /**
+     * @description Logs explicit Watchdog audit evidence when Data 360 telemetry degrades.
+     * @param telemetryResult Explicit TelemetryResult envelope from DigitalWalletTelemetryService.
+     */
+    public static void logTelemetryDegradation(DigitalWalletTelemetryService.TelemetryResult telemetryResult) {
+        FinOpsWatchdogStateHelper.logTelemetryDegradation(telemetryResult);
+    }
+
+    private static void flushBatch(ScanBatch batch) {
+        FinOpsBudgetCounterHelper.persistDurableCounters(batch.dedupeRowsToInsert, null);
+        Integer tripFailures = FinOpsGuardrailService.publishEventsSafely(batch.tripsToPublish);
+        if (tripFailures > 0) {
+            batch.logsToInsert.add(FinOpsWatchdogStateHelper.buildPublishFailureAuditLog(tripFailures, batch.envType));
+        }
+        FinOpsAlertDispatcher.notifyAnomalies(batch.alertsToDispatch);
+        FinOpsWatchdogStateHelper.insertAuditLogs(batch.logsToInsert);
+    }
+
+    private static ScanBatch initScanBatch(List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies) {
+        ScanBatch batch = new ScanBatch();
+        batch.currentOrgId = UserInfo.getOrganizationId();
+        batch.envType = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION';
+        batch.activePolicies = indexActivePolicies();
+
+        Set<String> candidateKeys = new Set<String>();
+        for (DigitalWalletTelemetryService.BurnRateAnomaly anomaly : anomalies) {
+            if (anomaly != null && DigitalWalletAnomalyHelper.matchesOrgFilter(anomaly.orgId, batch.currentOrgId)) {
+                candidateKeys.add(
+                    FinOpsWatchdogStateHelper.buildAnomalyDedupeKey(anomaly, batch.currentOrgId, batch.envType)
+                );
+            }
+        }
+        batch.existingDedupeKeys.addAll(FinOpsBudgetCounterHelper.queryCountersByKeys(candidateKeys).keySet());
+        return batch;
+    }
+
+    private static void routeAnomaly(
+        DigitalWalletTelemetryService.BurnRateAnomaly anomaly,
+        ScanBatch batch
+    ) {
+        String dedupeKey = FinOpsWatchdogStateHelper.buildAnomalyDedupeKey(anomaly, batch.currentOrgId, batch.envType);
+        if (!batch.existingDedupeKeys.add(dedupeKey.toLowerCase())) {
+            return;
+        }
+        batch.evaluatedCount += 1;
+
+        AnomalyContext ctx = buildAnomalyContext(anomaly, dedupeKey, batch);
+        batch.dedupeRowsToInsert.add(FinOpsWatchdogStateHelper.buildDedupeRecord(dedupeKey, anomaly, batch.currentOrgId));
+
+        if (shouldAutoTrip(ctx)) {
+            if (batch.trippedBots.add(ctx.botName.toLowerCase())) {
+                FinOpsWatchdogStateHelper.syncDurableAutoTrip(ctx.botName, ctx.envType, anomaly);
+                batch.tripsToPublish.add(buildTripEvent(ctx));
+            }
+            return;
+        }
+
+        batch.alertsToDispatch.add(FinOpsWatchdogStateHelper.buildAlertPayload(ctx));
+        batch.logsToInsert.add(FinOpsWatchdogStateHelper.buildAnomalyAuditLog(ctx));
+    }
+
+    private static AnomalyContext buildAnomalyContext(
+        DigitalWalletTelemetryService.BurnRateAnomaly anomaly,
+        String dedupeKey,
+        ScanBatch batch
+    ) {
+        AnomalyContext ctx = new AnomalyContext();
+        ctx.botName = String.isBlank(anomaly.resourceApiName) ? 'UNWRAPPED_AGENT' : anomaly.resourceApiName.trim();
+        ctx.dedupeKey = dedupeKey;
+        ctx.anomaly = anomaly;
+        ctx.policy = batch.activePolicies.get(ctx.botName.toLowerCase());
+        ctx.envType = String.isBlank(anomaly.environmentType) ? batch.envType : anomaly.environmentType;
+        ctx.isAllowlisted = (ctx.policy != null && ctx.policy.Is_Allowlisted__c == true);
+        ctx.isCritical = 'CRITICAL'.equalsIgnoreCase(anomaly.severity);
+        return ctx;
     }
 
     private static Map<String, FinOps_Budget_Policy__mdt> indexActivePolicies() {
@@ -64,42 +172,13 @@ public with sharing class FinOpsWatchdogHelper {
         return activeByBot;
     }
 
-    private static void routeAnomaly(
-        DigitalWalletTelemetryService.BurnRateAnomaly anomaly,
-        Map<String, FinOps_Budget_Policy__mdt> activePolicies,
-        ScanBatch batch
-    ) {
-        batch.evaluatedCount += 1;
-        AnomalyContext ctx = new AnomalyContext();
-        ctx.botName = String.isBlank(anomaly.resourceApiName)
-            ? 'UNWRAPPED_AGENT'
-            : anomaly.resourceApiName.trim();
-        ctx.anomaly = anomaly;
-        ctx.policy = activePolicies.get(ctx.botName.toLowerCase());
-        ctx.envType = batch.envType;
-        ctx.isAllowlisted = (ctx.policy != null && ctx.policy.Is_Allowlisted__c == true);
-        ctx.isCritical = 'CRITICAL'.equalsIgnoreCase(anomaly.severity);
-
-        if (shouldAutoTrip(ctx)) {
-            if (batch.trippedBots.add(ctx.botName.toLowerCase())) {
-                batch.tripsToPublish.add(buildTripEvent(ctx));
-            }
-            return;
-        }
-
-        batch.alertsToDispatch.add(buildAlertPayload(ctx));
-        batch.logsToInsert.add(buildAuditLog(ctx));
-    }
-
     private static Boolean shouldAutoTrip(AnomalyContext ctx) {
         if (ctx.policy == null || ctx.isAllowlisted || !'HARD_STOP_AND_KILL'.equalsIgnoreCase(ctx.policy.Action_Mode__c)) {
             return false;
         }
         Decimal dailyCap = ctx.policy.Daily_Credit_Cap__c;
-        if (dailyCap == null || dailyCap <= 0) {
-            return true;
-        }
-        return ctx.anomaly.observedCredits != null && ctx.anomaly.observedCredits >= dailyCap;
+        return (dailyCap == null || dailyCap <= 0)
+            || (ctx.anomaly.observedCredits != null && ctx.anomaly.observedCredits >= dailyCap);
     }
 
     private static FinOps_Circuit_Trip__e buildTripEvent(AnomalyContext ctx) {
@@ -116,56 +195,5 @@ public with sharing class FinOpsWatchdogHelper {
             Triggered_By_User_Id__c = UserInfo.getUserId(),
             Tripped_At__c = Datetime.now()
         );
-    }
-
-    private static FinOpsAlertDispatcher.AlertPayload buildAlertPayload(AnomalyContext ctx) {
-        String modeTag = ctx.isAllowlisted ? 'ALLOWLIST_OBSERVE' : 'MONITOR_ONLY';
-        FinOpsAlertDispatcher.AlertPayload payload = new FinOpsAlertDispatcher.AlertPayload();
-        payload.botApiName = ctx.botName;
-        payload.severity = ctx.isCritical ? 'CRITICAL' : 'WARNING';
-        payload.title = ('MeterWard Watchdog [' + modeTag + ']: ' + ctx.botName).left(250);
-        payload.body = (
-            'Zero-Touch Watchdog detected ' + ctx.anomaly.anomalyCode + ' for ' + ctx.botName
-            + ' (' + modeTag + ', agent NOT stopped). ' + ctx.anomaly.description
-        ).left(750);
-        payload.correlationId = FinOpsGuardrailPolicyHelper.generateCorrelationId(ctx.botName);
-        payload.sendEmail = ctx.isCritical;
-        return payload;
-    }
-
-    private static FinOps_Audit_Log__c buildAuditLog(AnomalyContext ctx) {
-        Decimal cap = ctx.anomaly.baselineCredits;
-        String costCenter = 'UNASSIGNED';
-        if (ctx.policy != null) {
-            cap = ctx.policy.Daily_Credit_Cap__c;
-            costCenter = ctx.policy.Department_Cost_Center__c;
-        }
-        return new FinOps_Audit_Log__c(
-            Bot_Api_Name__c = ctx.botName.left(80),
-            Event_Type__c = ctx.isAllowlisted ? 'GUARDRAIL_ALLOWLIST_BYPASS' : 'TELEMETRY_SYNC',
-            Severity__c = ctx.isCritical ? 'CRITICAL' : 'WARNING',
-            Action_Taken__c = ctx.isAllowlisted
-                ? 'Watchdog allowlist bypass: anomaly alerted without stopping critical agent.'
-                : 'Watchdog observe-only alert dispatched; agent execution preserved.',
-            Reason_Detail__c = ('[' + ctx.anomaly.anomalyCode + '] ' + ctx.anomaly.description).left(32000),
-            Credits_Observed__c = ctx.anomaly.observedCredits,
-            Credit_Cap__c = cap,
-            Department_Cost_Center__c = costCenter,
-            Execution_Layer__c = 'LAYER_3_FORENSIC_AUDIT',
-            Environment_Type__c = ctx.envType,
-            Pulse_Count__c = 1,
-            Latency_Ms__c = 0,
-            Correlation_Id__c = FinOpsGuardrailPolicyHelper.generateCorrelationId(ctx.botName),
-            Actor_User_Id__c = UserInfo.getUserId(),
-            Occurred_At__c = Datetime.now()
-        );
-    }
-
-    private static void insertAuditLogs(List<FinOps_Audit_Log__c> logs) {
-        if (logs.isEmpty() || !Schema.sObjectType.FinOps_Audit_Log__c.isCreateable()) {
-            return;
-        }
-        SObjectAccessDecision decision = Security.stripInaccessible(AccessType.CREATABLE, logs);
-        Database.insert(decision.getRecords(), false, AccessLevel.USER_MODE);
     }
 }

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <PlatformCachePartition xmlns="http://soap.sforce.com/2006/04/metadata">
-    <description>Provider Free AppExchange Org Cache partition (3 MB) powering Layer 1 sub-50ms inline guardrail counters with zero extra Flex Credits.</description>
+    <description>Org Platform Cache partition used as a low-latency read hint for Layer 1 guardrail inspection alongside durable FinOps_Budget_Counter__c FOR UPDATE reservation records.</description>
     <isDefaultPartition>false</isDefaultPartition>
     <masterLabel>FinOps Guard Circuit Cache</masterLabel>
     <platformCachePartitionTypes>

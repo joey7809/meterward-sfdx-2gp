@@ -7,6 +7,11 @@ public with sharing class FinOpsGuardrailRuntimeHelper {
 
     private static Boolean cachedIsSandbox;
 
+    @TestVisible
+    public static Integer lastEventPublishFailureCount = 0;
+    @TestVisible
+    private static Integer testSimulatedPublishFailures = 0;
+
     /**
      * @description Test-injectable runtime configuration passed from FinOpsGuardrailService without Boolean parameters.
      */
@@ -32,7 +37,7 @@ public with sharing class FinOpsGuardrailRuntimeHelper {
     }
 
     /**
-     * @description Initializes a transaction-scoped BulkContext using zero-SOQL metadata and cache handles.
+     * @description Initializes a transaction-scoped BulkContext using metadata, cache, and runtime state.
      * @param config     Service RuntimeConfig snapshot.
      * @param runtimeEnv Resolved environment label ('SANDBOX' or 'PRODUCTION').
      * @return Populated FinOpsGuardrailEvaluator.BulkContext ready for evaluateBulk.
@@ -40,6 +45,7 @@ public with sharing class FinOpsGuardrailRuntimeHelper {
     public static FinOpsGuardrailEvaluator.BulkContext buildBulkContext(RuntimeConfig config, String runtimeEnv) {
         FinOpsGuardrailEvaluator.BulkContext ctx = new FinOpsGuardrailEvaluator.BulkContext();
         ctx.cacheRuntime = buildCacheRuntime(config);
+        ctx.cacheRuntime.environmentType = runtimeEnv;
         Map<String, FinOps_Budget_Policy__mdt> policyOverride =
             (Test.isRunningTest() && config != null) ? config.testPolicies : null;
         Map<String, Flex_Credit_Rate_Card__mdt> rateOverride =
@@ -56,7 +62,7 @@ public with sharing class FinOpsGuardrailRuntimeHelper {
     }
 
     /**
-     * @description Evaluates a single GuardrailRequest with fail-closed null protection.
+     * @description Evaluates a single GuardrailRequest with safe Observe-Only default handling for null input.
      * @param request    Single GuardrailRequest payload.
      * @param config     Service RuntimeConfig snapshot.
      * @param runtimeEnv Resolved environment label ('SANDBOX' or 'PRODUCTION').
@@ -68,12 +74,14 @@ public with sharing class FinOpsGuardrailRuntimeHelper {
         String runtimeEnv
     ) {
         if (request == null) {
-            FinOpsGuardrailService.GuardrailDecision emptyDecision = new FinOpsGuardrailService.GuardrailDecision();
-            emptyDecision.allowed = false;
-            emptyDecision.decision = 'BLOCKED';
-            emptyDecision.reason = 'Null GuardrailRequest rejected (fail-closed).';
-            emptyDecision.fallbackMessage = 'This automated action is temporarily unavailable.';
-            return emptyDecision;
+            FinOpsGuardrailService.GuardrailDecision observeBypass = new FinOpsGuardrailService.GuardrailDecision();
+            observeBypass.allowed = true;
+            observeBypass.decision = 'OBSERVE_ERROR_BYPASS';
+            observeBypass.circuitTripped = false;
+            observeBypass.environmentType = String.isBlank(runtimeEnv) ? 'PRODUCTION' : runtimeEnv;
+            observeBypass.cacheSource = FinOpsGuardrailCacheHelper.SOURCE_CACHE_UNAVAILABLE;
+            observeBypass.reason = 'Null GuardrailRequest bypassed safely in Observe-Only mode.';
+            return observeBypass;
         }
         List<FinOpsGuardrailService.GuardrailDecision> results = FinOpsGuardrailEvaluator.evaluateBulk(
             new List<FinOpsGuardrailService.GuardrailRequest>{ request },
@@ -121,13 +129,15 @@ public with sharing class FinOpsGuardrailRuntimeHelper {
     }
 
     /**
-     * @description Publishes MeterWard Platform Events in bulk and counts failed SaveResult entries.
+     * @description Publishes MeterWard Platform Events in bulk, records failure counts explicitly,
+     *              and never discards failed SaveResult entries.
      * @param eventsToPublish List of Platform Event SObjects to publish.
      * @return Count of failed EventBus.publish SaveResult items.
      */
     public static Integer publishEventsSafely(List<SObject> eventsToPublish) {
         Boolean emptyBatch = (eventsToPublish == null || eventsToPublish.isEmpty());
         if (emptyBatch) {
+            lastEventPublishFailureCount = 0;
             return 0;
         }
         Integer failures = 0;
@@ -136,6 +146,43 @@ public with sharing class FinOpsGuardrailRuntimeHelper {
                 failures += 1;
             }
         }
+        if (Test.isRunningTest() && testSimulatedPublishFailures > 0) {
+            failures += testSimulatedPublishFailures;
+        }
+        lastEventPublishFailureCount = failures;
         return failures;
+    }
+
+    /**
+     * @description Records a fail-soft audit entry whenever EventBus.publish reports failures.
+     * @param executionLayer Execution_Layer__c picklist token (e.g., LAYER_1_INLINE_CACHE).
+     * @param failureCount   Number of failed Platform Event publish results.
+     * @param detail         Operational summary describing the affected publish batch.
+     */
+    public static void logEventPublishFailure(String executionLayer, Integer failureCount, String detail) {
+        Boolean skip = (failureCount == null
+            || failureCount <= 0
+            || !Schema.sObjectType.FinOps_Audit_Log__c.isCreateable());
+        if (skip) {
+            return;
+        }
+        FinOps_Audit_Log__c auditRec = new FinOps_Audit_Log__c(
+            Bot_Api_Name__c = 'EVENT_BUS_TELEMETRY',
+            Event_Type__c = 'TELEMETRY_SYNC',
+            Severity__c = 'WARNING',
+            Action_Taken__c = ('Platform Event publish recorded ' + failureCount + ' failure(s).').left(255),
+            Reason_Detail__c = String.isBlank(detail) ? 'EventBus.publish returned errors.' : detail.left(32000),
+            Execution_Layer__c = String.isBlank(executionLayer) ? 'LAYER_1_INLINE_CACHE' : executionLayer,
+            Environment_Type__c = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
+            Pulse_Count__c = failureCount,
+            Latency_Ms__c = 0,
+            Actor_User_Id__c = UserInfo.getUserId(),
+            Occurred_At__c = Datetime.now()
+        );
+        SObjectAccessDecision dec = Security.stripInaccessible(
+            AccessType.CREATABLE,
+            new List<FinOps_Audit_Log__c>{ auditRec }
+        );
+        Database.insert(dec.getRecords(), false, AccessLevel.USER_MODE);
     }
 }

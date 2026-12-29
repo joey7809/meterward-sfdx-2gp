@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Is_Tripped__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description>Durable tripped circuit indicator verified by Layer 1 enforcement and Layer 2 kill-switch checks.</description>
+    <label>Is Tripped</label>
+    <trackTrending>false</trackTrending>
+    <type>Checkbox</type>
+</CustomField>

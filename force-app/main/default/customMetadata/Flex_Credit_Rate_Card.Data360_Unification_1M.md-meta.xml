@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <CustomMetadata xmlns="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-    <label>Data360 Unification 1M</label>
+    <!--
+        MW-17 Rate Card Disclosure:
+        - Basis: Illustrative published list-rate reference (75,000 credits per 1M rows at USD 0.005/credit);
+          subscriber-editable to reflect actual contracted Order Form pricing.
+        - Tiered Consumption Notice: Data 360 unification and pipeline consumption may vary by volume tier,
+          batch vs. streaming execution path, and contractual Data 360 credit card terms. Reconcile against
+          the customer's Salesforce Digital Wallet and Order Form before initiating billing disputes.
+    -->
+    <label>Data360 Unification 1M (Tiered Ref)</label>
     <protected>false</protected>
     <values>
         <field>Action_Type__c</field>

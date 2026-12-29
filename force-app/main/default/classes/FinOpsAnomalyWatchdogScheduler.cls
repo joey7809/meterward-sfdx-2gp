@@ -1,9 +1,10 @@
 /**
- * @description Zero-Touch 15-Minute Asynchronous Watchdog Scheduler for MeterWard FinOps Guard.
- *              Scans Digital Wallet / Data 360 telemetry across ALL active agents (including
- *              unwrapped Flows and Prompt Templates that bypassed Layer 1 inline checks),
- *              matching burn-rate anomalies against FinOps_Budget_Policy__mdt to alert safely
- *              in Observe-Only / Allowlist modes or auto-trip Layer 2 in armed HARD_STOP_AND_KILL.
+ * @description 15-Minute Asynchronous Watchdog Scheduler for MeterWard FinOps Guard.
+ *              Scans Digital Wallet / Data 360 telemetry filtered strictly to the current org
+ *              across active agents (including unwrapped Flows and Prompt Templates), aggregates
+ *              usage per (orgId, environment, botApiName, utcDay), deduplicates processed windows
+ *              durably so prior-day anomalies never repeat, and alerts safely in Observe-Only /
+ *              Allowlist modes or auto-trips Layer 2 only for armed HARD_STOP_AND_KILL policies.
  *              100% On-Platform Zero-Egress (zero HTTP callouts).
  */
 public with sharing class FinOpsAnomalyWatchdogScheduler implements Schedulable {
@@ -24,18 +25,27 @@ public with sharing class FinOpsAnomalyWatchdogScheduler implements Schedulable 
     }
 
     /**
-     * @description Executes a single bulkified watchdog scan across all active agents and returns
-     *              the count of evaluated burn-rate anomalies.
-     * @return Number of evaluated anomalies processed during the scan.
+     * @description Executes a single bulkified org-scoped watchdog scan across active agents
+     *              and returns the count of newly evaluated burn-rate or daily-cap anomalies.
+     * @return Number of newly evaluated anomalies processed during the scan.
      */
     public static Integer executeWatchdogScan() {
         DigitalWalletTelemetryService telemetrySvc = resolveTelemetryService();
         Date todayUtc = Date.today();
-        List<DigitalWalletTelemetryService.TelemetryUsageRow> rows =
-            telemetrySvc.getUsageTelemetryFromDlo(todayUtc.addDays(-1), todayUtc, null);
-        List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies =
-            telemetrySvc.detectBurnRateAnomalies(rows, DEFAULT_BASELINE_CREDITS);
-        return FinOpsWatchdogHelper.processDetectedAnomalies(anomalies);
+        DigitalWalletTelemetryService.TelemetryQueryOptions opts =
+            new DigitalWalletTelemetryService.TelemetryQueryOptions();
+        opts.startDate = todayUtc.addDays(-1);
+        opts.endDate = todayUtc;
+        opts.orgIdFilter = UserInfo.getOrganizationId();
+
+        DigitalWalletTelemetryService.TelemetryResult result = telemetrySvc.queryUsageTelemetry(opts);
+        if (result.status == 'ERROR'
+            || result.status == 'INSUFFICIENT_PERMISSION'
+            || result.status == 'STALE_DATA') {
+            FinOpsWatchdogHelper.logTelemetryDegradation(result);
+            return 0;
+        }
+        return FinOpsWatchdogHelper.evaluateAndProcessRows(result.rows, DEFAULT_BASELINE_CREDITS);
     }
 
     /**

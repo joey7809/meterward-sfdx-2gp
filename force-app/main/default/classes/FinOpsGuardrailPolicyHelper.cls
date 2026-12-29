@@ -1,7 +1,6 @@
 /**
- * @description Internal policy, rate-card credit estimation, usage pulse construction, and
- *              Platform Event publishing helper for FinOpsGuardrailService.
- *              Strictly zero-SOQL on the Layer 1 hot path and 100% Zero-Egress.
+ * @description Internal policy, rate-card credit estimation, and usage pulse construction helper
+ *              for FinOpsGuardrailService. 100% On-Platform Zero-Egress.
  */
 public with sharing class FinOpsGuardrailPolicyHelper {
 
@@ -17,7 +16,7 @@ public with sharing class FinOpsGuardrailPolicyHelper {
     };
 
     /**
-     * @description Computed Flex Credit and USD estimate for a single guardrail invocation.
+     * @description Computed Flex Credit and USD estimate for a single guardrail decision attempt.
      */
     public class CreditEstimate {
         public Decimal credits = 0;
@@ -134,7 +133,7 @@ public with sharing class FinOpsGuardrailPolicyHelper {
     }
 
     /**
-     * @description Calculates estimated Flex Credits and USD spend using rate-card metadata and 10x trigger multiplier.
+     * @description Calculates estimated Flex Credits and USD spend using rate-card metadata and trigger multiplier.
      * @param input CreditEstimateInput parameter object.
      * @return CreditEstimate with scaled credits and USD cost.
      */
@@ -162,7 +161,7 @@ public with sharing class FinOpsGuardrailPolicyHelper {
     }
 
     /**
-     * @description Constructs a FinOps_Usage_Pulse__e Platform Event payload from a parameter object.
+     * @description Constructs a FinOps_Usage_Pulse__e Platform Event payload representing a Layer 1 decision attempt.
      * @param input UsagePulseInput containing normalized telemetry attributes.
      * @return Populated FinOps_Usage_Pulse__e record ready for bulk EventBus.publish.
      */

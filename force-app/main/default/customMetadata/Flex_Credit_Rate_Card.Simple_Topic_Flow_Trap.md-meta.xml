@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <CustomMetadata xmlns="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-    <label>Simple Topic Flow Trap</label>
+    <!--
+        MW-17 Rate Card Disclosure:
+        - Basis: Illustrative Salesforce published list-rate reference (USD 0.005/Flex Credit = USD 500 per 100k pack);
+          actual contracted Order Form pricing, volume discounts, or AELA terms may differ and are subscriber-editable.
+        - Scope: Applies to native Agentforce simple topic/flow actions (2-credit baseline escalated by 10x to 20 credits
+          when triggering downstream Flow/Apex automation). External agent metering follows separate external-agent
+          consumption schedules and is NOT represented by this 2-credit native baseline.
+    -->
+    <label>Simple Topic Flow (List Rate Ref)</label>
     <protected>false</protected>
     <values>
         <field>Action_Type__c</field>

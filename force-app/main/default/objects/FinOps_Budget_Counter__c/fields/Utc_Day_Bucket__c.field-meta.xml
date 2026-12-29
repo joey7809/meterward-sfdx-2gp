@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Utc_Day_Bucket__c</fullName>
+    <description>Active UTC day bucket formatted yyyyMMdd for daily credit rollover.</description>
+    <label>UTC Day Bucket</label>
+    <length>16</length>
+    <required>false</required>
+    <trackTrending>false</trackTrending>
+    <type>Text</type>
+</CustomField>

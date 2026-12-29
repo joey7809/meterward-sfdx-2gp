@@ -1,7 +1,8 @@
 /**
  * @description Internal policy decision engine for FinOpsGuardrailEvaluator.
- *              Resolves no-policy, already-tripped, allowlist bypass, monitor-only, soft-throttle,
- *              and hard-stop circuit trip decisions cleanly within PMD complexity thresholds.
+ *              Guarantees Observe-Only safety (missing policies, allowlisted bots, and
+ *              MONITOR_ONLY never block or trip circuits), idempotent retry handling via
+ *              operationId, and least-privilege circuit trip publishing.
  */
 public with sharing class FinOpsGuardrailDecisionHelper {
 
@@ -11,58 +12,75 @@ public with sharing class FinOpsGuardrailDecisionHelper {
      */
     public static void applyPolicyDecision(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
         Boolean noActivePolicy = (evalCtx.policy == null || evalCtx.policy.Is_Active__c == false);
-        Boolean alreadyTripped = (evalCtx.state.isTripped == true || evalCtx.globalFallbackTripped);
-
         if (noActivePolicy) {
             applyNoPolicyDecision(evalCtx);
-        } else if (alreadyTripped) {
+            return;
+        }
+        if (isIdempotentRetry(evalCtx)) {
+            applyIdempotentRetryDecision(evalCtx);
+            return;
+        }
+        Boolean alreadyTripped = (evalCtx.state.isTripped == true || evalCtx.botScopedFallbackTripped);
+        if (alreadyTripped) {
             applyTrippedDecision(evalCtx);
         } else {
             applyActivePolicyDecision(evalCtx);
         }
     }
 
+    private static Boolean isIdempotentRetry(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
+        return String.isNotBlank(evalCtx.operationId)
+            && String.isNotBlank(evalCtx.state.lastOperationId)
+            && evalCtx.operationId.equals(evalCtx.state.lastOperationId);
+    }
+
+    private static void applyIdempotentRetryDecision(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
+        FinOpsGuardrailService.GuardrailDecision decision = evalCtx.decision;
+        Boolean tripped = (evalCtx.state.isTripped == true && evalCtx.settings.isEnforced);
+        decision.allowed = !tripped;
+        decision.circuitTripped = tripped;
+        decision.decision = tripped ? 'BLOCKED' : 'ALLOWED';
+        decision.reason = 'Idempotent retry detected for operationId '
+            + evalCtx.operationId + '; counter not double-charged.';
+        populateRemainingBudgets(evalCtx);
+    }
+
     private static void applyNoPolicyDecision(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
         FinOpsGuardrailService.GuardrailDecision decision = evalCtx.decision;
-        if (evalCtx.globalFallbackTripped) {
-            decision.allowed = false;
-            decision.decision = 'BLOCKED';
-            decision.circuitTripped = true;
-            decision.reason = String.isNotBlank(evalCtx.ctx.orgFallbackState.Tripped_Reason__c)
-                ? evalCtx.ctx.orgFallbackState.Tripped_Reason__c
-                : 'Global org FinOps circuit breaker is tripped.';
-            decision.fallbackMessage = 'Automated assistance is paused by FinOps budget protection.';
-            return;
-        }
         recordExecutedUsage(evalCtx);
         decision.allowed = true;
         decision.decision = 'ALLOWED';
-        decision.reason = 'No active FinOps_Budget_Policy__mdt found for ' + evalCtx.botName + '; telemetry logged.';
+        decision.circuitTripped = false;
+        decision.reason = 'No active FinOps_Budget_Policy__mdt found for '
+            + evalCtx.botName + '; permitted in Observe-Only mode and telemetry logged.';
     }
 
     private static void applyTrippedDecision(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
         FinOpsGuardrailService.GuardrailDecision decision = evalCtx.decision;
-        decision.circuitTripped = true;
         if (evalCtx.settings.isAllowlisted) {
             recordExecutedUsage(evalCtx);
             decision.allowed = true;
+            decision.circuitTripped = false;
             decision.decision = 'ALLOWLIST_BYPASS';
             decision.reason = 'Allowlisted critical workflow bypassed tripped circuit for ' + evalCtx.botName + '.';
+        } else if (evalCtx.settings.actionMode == 'MONITOR_ONLY') {
+            recordExecutedUsage(evalCtx);
+            decision.allowed = true;
+            decision.circuitTripped = false;
+            decision.decision = 'MONITOR_WARNING';
+            decision.reason = 'MONITOR_ONLY policy preserved execution despite tripped indicator for '
+                + evalCtx.botName + '.';
         } else {
-            Boolean monitorOnly = (evalCtx.settings.actionMode == 'MONITOR_ONLY');
-            decision.allowed = monitorOnly;
-            if (monitorOnly) {
-                recordExecutedUsage(evalCtx);
-            }
-            decision.decision = monitorOnly ? 'MONITOR_WARNING' : 'BLOCKED';
+            decision.allowed = false;
+            decision.circuitTripped = true;
+            decision.decision = 'BLOCKED';
             decision.reason = String.isNotBlank(evalCtx.state.trippedReason)
                 ? evalCtx.state.trippedReason
                 : 'Circuit breaker is currently tripped for ' + evalCtx.botName + '.';
             decision.fallbackMessage =
                 'This AI assistant has reached its configured safety threshold. Routing to standard support.';
         }
-        decision.remainingDailyCredits = Math.max(0, evalCtx.settings.dailyCap - evalCtx.state.dailyCredits);
-        decision.remainingHourlyActions = Math.max(0, evalCtx.settings.hourlyCap - evalCtx.state.hourlyActions);
+        populateRemainingBudgets(evalCtx);
     }
 
     private static void applyActivePolicyDecision(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
@@ -82,12 +100,12 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         } else {
             recordExecutedUsage(evalCtx);
             evalCtx.decision.allowed = true;
+            evalCtx.decision.circuitTripped = false;
             evalCtx.decision.decision = 'ALLOWED';
             evalCtx.decision.reason = 'Within FinOps budget caps.';
         }
 
-        evalCtx.decision.remainingDailyCredits = Math.max(0, evalCtx.settings.dailyCap - evalCtx.state.dailyCredits);
-        evalCtx.decision.remainingHourlyActions = Math.max(0, evalCtx.settings.hourlyCap - evalCtx.state.hourlyActions);
+        populateRemainingBudgets(evalCtx);
     }
 
     private static void handlePolicyBreach(
@@ -98,15 +116,18 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         if (evalCtx.settings.isAllowlisted) {
             recordExecutedUsage(evalCtx);
             decision.allowed = true;
+            decision.circuitTripped = false;
             decision.decision = 'ALLOWLIST_BYPASS';
             decision.reason = 'Allowlisted critical workflow permitted despite breach: ' + breachReason;
         } else if (evalCtx.settings.actionMode == 'MONITOR_ONLY') {
             recordExecutedUsage(evalCtx);
             decision.allowed = true;
+            decision.circuitTripped = false;
             decision.decision = 'MONITOR_WARNING';
             decision.reason = 'MONITOR_ONLY alert: ' + breachReason;
         } else if (evalCtx.settings.actionMode == 'SOFT_THROTTLE') {
             decision.allowed = false;
+            decision.circuitTripped = false;
             decision.decision = 'THROTTLED';
             decision.reason = 'SOFT_THROTTLE engaged: ' + breachReason;
             decision.fallbackMessage = 'High demand detected. Please retry your request shortly.';
@@ -123,7 +144,13 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         evalCtx.state.isTripped = true;
         evalCtx.state.trippedReason = breachReason;
         evalCtx.state.trippedAt = ctx.nowUtc;
+        if (String.isNotBlank(evalCtx.operationId)) {
+            evalCtx.state.lastOperationId = evalCtx.operationId;
+        }
         ctx.dirtyBots.add(evalCtx.botName);
+        if (evalCtx.settings.isEnforced && ctx.durableAvailable) {
+            ctx.dirtyDurableBots.add(evalCtx.botName);
+        }
 
         evalCtx.decision.allowed = false;
         evalCtx.decision.decision = 'BLOCKED';
@@ -131,8 +158,9 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         evalCtx.decision.reason = breachReason;
         evalCtx.decision.fallbackMessage = 'AI budget circuit breaker engaged to prevent runaway credit spend.';
 
-        if (!ctx.trippedBotsInTx.contains(evalCtx.botName)) {
-            ctx.trippedBotsInTx.add(evalCtx.botName);
+        Boolean canPublishTrip = Schema.sObjectType.FinOps_Circuit_Trip__e.isCreateable();
+        if (canPublishTrip && !ctx.trippedBotsInTx.contains(evalCtx.botName.toLowerCase())) {
+            ctx.trippedBotsInTx.add(evalCtx.botName.toLowerCase());
             Boolean shouldAutoKill = (evalCtx.policy.Auto_Kill_Enabled__c == true
                 || evalCtx.settings.actionMode == 'HARD_STOP_AND_KILL');
             Decimal projectedCredits = (evalCtx.state.dailyCredits + evalCtx.estimate.credits).setScale(2);
@@ -155,6 +183,17 @@ public with sharing class FinOpsGuardrailDecisionHelper {
     private static void recordExecutedUsage(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
         evalCtx.state.dailyCredits += evalCtx.estimate.credits;
         evalCtx.state.hourlyActions += evalCtx.unitActions;
+        if (String.isNotBlank(evalCtx.operationId)) {
+            evalCtx.state.lastOperationId = evalCtx.operationId;
+        }
         evalCtx.ctx.dirtyBots.add(evalCtx.botName);
+        if (evalCtx.settings.isEnforced && evalCtx.ctx.durableAvailable) {
+            evalCtx.ctx.dirtyDurableBots.add(evalCtx.botName);
+        }
+    }
+
+    private static void populateRemainingBudgets(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
+        evalCtx.decision.remainingDailyCredits = Math.max(0, evalCtx.settings.dailyCap - evalCtx.state.dailyCredits);
+        evalCtx.decision.remainingHourlyActions = Math.max(0, evalCtx.settings.hourlyCap - evalCtx.state.hourlyActions);
     }
 }

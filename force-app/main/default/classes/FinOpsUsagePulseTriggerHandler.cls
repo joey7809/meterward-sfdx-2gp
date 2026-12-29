@@ -1,8 +1,8 @@
 /**
  * @description Bulkified asynchronous subscriber for FinOps_Usage_Pulse__e Platform Events.
- *              Aggregates high-volume usage pulses per bot/cost-center/decision inside the event
- *              delivery batch and persists compact FinOps_Audit_Log__c records in one bulk DML
- *              to prevent UNABLE_TO_LOCK_ROW contention and storage bloat.
+ *              Aggregates Layer 1 guardrail decision attempts per bot/cost-center/decision inside
+ *              the event delivery batch and persists compact FinOps_Audit_Log__c records tagged as
+ *              [DECISION_ATTEMPT] (distinct from confirmed Layer 3 BILLED_EXECUTION telemetry).
  */
 public with sharing class FinOpsUsagePulseTriggerHandler {
 
@@ -16,7 +16,8 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
         'BLOCKED' => 'CRITICAL',
         'THROTTLED' => 'WARNING',
         'MONITOR_WARNING' => 'WARNING',
-        'ALLOWLIST_BYPASS' => 'WARNING'
+        'ALLOWLIST_BYPASS' => 'WARNING',
+        'OBSERVE_ERROR_BYPASS' => 'WARNING'
     };
 
     private class PulseAggregate {
@@ -93,9 +94,11 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
             Bot_Api_Name__c = agg.botApiName.left(80),
             Event_Type__c = mapDecisionToEventType(agg.decision),
             Severity__c = mapDecisionToSeverity(agg.decision),
-            Action_Taken__c = ('Aggregated ' + agg.eventCount + ' Layer 1 usage pulse(s): ' + agg.decision).left(255),
-            Reason_Detail__c = 'Batch pulse rollup (' + agg.eventCount + ' actions, ' + agg.totalCredits.setScale(2)
-                + ' credits, USD ' + agg.totalCostUsd.setScale(4) + ').',
+            Action_Taken__c = ('[DECISION_ATTEMPT] Aggregated ' + agg.eventCount
+                + ' Layer 1 check(s): ' + agg.decision).left(255),
+            Reason_Detail__c = '[DECISION_ATTEMPT] Pre-execution guardrail estimate (distinct from confirmed '
+                + 'BILLED_EXECUTION telemetry): ' + agg.eventCount + ' attempt(s), '
+                + agg.totalCredits.setScale(2) + ' estimated credits, USD ' + agg.totalCostUsd.setScale(4) + '.',
             Credits_Observed__c = agg.totalCredits.setScale(4),
             Estimated_Cost_USD__c = agg.totalCostUsd.setScale(4),
             Department_Cost_Center__c = agg.costCenter.left(80),

@@ -1,17 +1,17 @@
 /**
- * @description Layer 1 Inline FinOps Guardrail Service (<50ms latency, 0 extra Flex Credits).
+ * @description Layer 1 Inline FinOps Guardrail Service.
  *              Provides both an Apex SDK entry point (checkBudget / checkBudgetBulk) and a
  *              Flow/Agentforce Subflow Wrapper (@InvocableMethod evaluateGuardrail).
  *
- *              Architecture (Zero-Egress, Zero-SOQL Hot Path):
- *              1. Reads FinOps_Budget_Policy__mdt and Flex_Credit_Rate_Card__mdt via zero-SOQL getAll().
- *              2. Reads/increments rolling hourly & daily counters in Provider Free Platform Cache
- *                 partition 'local.FinOpsGuard' (3 MB Org Cache).
- *              3. Falls back automatically to Hierarchy Custom Setting FinOps_Circuit_State__c
- *                 (application-cached, zero SOQL) if Platform Cache is evicted or unavailable.
- *              4. Publishes PublishImmediately Platform Events (FinOps_Usage_Pulse__e and
- *                 FinOps_Circuit_Trip__e) in bulk outside loops to eliminate UNABLE_TO_LOCK_ROW
- *                 and MIXED_DML_OPERATION errors.
+ *              Architecture (100% On-Platform Zero-Egress):
+ *              1. Reads FinOps_Budget_Policy__mdt and Flex_Credit_Rate_Card__mdt via getAll().
+ *              2. For enforced policies (HARD_STOP, HARD_STOP_AND_KILL, SOFT_THROTTLE), acquires
+ *                 atomic FOR UPDATE row locks on durable FinOps_Budget_Counter__c records with
+ *                 idempotent Last_Operation_Id__c retry protection.
+ *              3. Uses namespace-safe Org Platform Cache (FinOpsGuard) as a read hint and
+ *                 bot-scoped FinOps_Circuit_State__c fallback when cache is unavailable.
+ *              4. Publishes PublishImmediately Platform Events in bulk outside loops and tracks
+ *                 publish failure counts explicitly.
  */
 public with sharing class FinOpsGuardrailService {
 
@@ -40,7 +40,7 @@ public with sharing class FinOpsGuardrailService {
         @InvocableVariable(label='Bot API Name' description='Target BotDefinition or Agentforce Planner DeveloperName.' required=true)
         public String botApiName;
 
-        @InvocableVariable(label='Bot Version Id' description='Optional 18-char BotVersion Id for Layer 2 auto-kill if cap is breached.')
+        @InvocableVariable(label='Bot Version Id' description='Optional 18-char BotVersion Id for Layer 2 auto-kill verification.')
         public String botVersionId;
 
         @InvocableVariable(label='Action Type' description='Rate card Action Type key (e.g., STANDARD_ACTION, SIMPLE_TOPIC_FLOW, VOICE_TURN).')
@@ -49,81 +49,89 @@ public with sharing class FinOpsGuardrailService {
         @InvocableVariable(label='Action Units' description='Number of action units requested (defaults to 1).')
         public Decimal actionUnits;
 
-        @InvocableVariable(label='Triggers Flow or Apex' description='Set true when action triggers downstream Flow/Apex to enforce 10x multiplier protection.')
+        @InvocableVariable(label='Triggers Flow or Apex' description='Set true when action triggers downstream Flow/Apex to apply configured trigger multiplier.')
         public Boolean triggersFlowOrApex;
 
         @InvocableVariable(label='Correlation Id' description='Optional trace correlation id propagated to audit logs.')
         public String correlationId;
 
+        @InvocableVariable(label='Operation Id' description='Optional idempotency key preventing duplicate counter charges on retry.')
+        public String operationId;
+
+        @InvocableVariable(label='Enforce Fail Closed' description='Optional flag: when true, invalid inputs fail closed; defaults to false (Observe-Only safe bypass).')
+        public Boolean enforceFailClosed;
+
         /**
-         * @description Initializes a standard single-unit GuardrailRequest without trigger cascade.
+         * @description Initializes a standard single-unit GuardrailRequest in safe Observe-Only default mode.
          */
         public GuardrailRequest() {
             this.actionType = 'STANDARD_ACTION';
             this.actionUnits = 1;
             this.triggersFlowOrApex = false;
+            this.enforceFailClosed = false;
         }
     }
 
     /**
-     * @description Output decision returned inline in <50ms to allow, throttle, or block execution.
+     * @description Output decision returned inline to allow, throttle, monitor, or block execution.
+     *              Uses plain instance fields for Flow/Apex @InvocableVariable compile compliance.
      */
     public class GuardrailDecision {
         /** @description True if action may proceed; false if blocked by FinOps circuit breaker. */
         @InvocableVariable(label='Allowed' description='True if action may proceed; false if blocked by FinOps circuit breaker.')
-        @AuraEnabled public Boolean allowed { get; set; }
+        public Boolean allowed;
 
-        /** @description Guardrail decision token: ALLOWED, THROTTLED, BLOCKED, MONITOR_WARNING, or ALLOWLIST_BYPASS. */
-        @InvocableVariable(label='Decision' description='ALLOWED, THROTTLED, BLOCKED, or MONITOR_WARNING.')
-        @AuraEnabled public String decision { get; set; }
+        /** @description Guardrail decision token: ALLOWED, THROTTLED, BLOCKED, MONITOR_WARNING, ALLOWLIST_BYPASS, or OBSERVE_ERROR_BYPASS. */
+        @InvocableVariable(label='Decision' description='ALLOWED, THROTTLED, BLOCKED, MONITOR_WARNING, ALLOWLIST_BYPASS, or OBSERVE_ERROR_BYPASS.')
+        public String decision;
 
-        /** @description Human-readable explanation of the guardrail decision. */
+        /** @description Human-readable sanitized explanation of the guardrail decision. */
         @InvocableVariable(label='Reason' description='Human-readable explanation of the guardrail decision.')
-        @AuraEnabled public String reason { get; set; }
+        public String reason;
 
         /** @description Safe customer-facing fallback response when execution is blocked. */
         @InvocableVariable(label='Fallback Message' description='Safe customer-facing response when execution is blocked.')
-        @AuraEnabled public String fallbackMessage { get; set; }
+        public String fallbackMessage;
 
         /** @description Estimated Flex Credits for this invocation. */
         @InvocableVariable(label='Estimated Credits' description='Estimated Flex Credits for this invocation.')
-        @AuraEnabled public Decimal estimatedCredits { get; set; }
+        public Decimal estimatedCredits;
 
         /** @description Estimated USD spend for this invocation. */
         @InvocableVariable(label='Estimated Cost USD' description='Estimated USD spend for this invocation.')
-        @AuraEnabled public Decimal estimatedCostUsd { get; set; }
+        public Decimal estimatedCostUsd;
 
         /** @description Remaining daily Flex Credit budget under the governing policy. */
         @InvocableVariable(label='Remaining Daily Credits' description='Remaining daily Flex Credit budget under policy.')
-        @AuraEnabled public Decimal remainingDailyCredits { get; set; }
+        public Decimal remainingDailyCredits;
 
         /** @description Remaining hourly actions permitted under the governing policy. */
         @InvocableVariable(label='Remaining Hourly Actions' description='Remaining hourly actions under policy.')
-        @AuraEnabled public Decimal remainingHourlyActions { get; set; }
+        public Decimal remainingHourlyActions;
 
-        /** @description True if this request tripped or encountered an already tripped circuit. */
+        /** @description True if this request tripped or encountered an active tripped circuit. */
         @InvocableVariable(label='Circuit Tripped' description='True if this request tripped or encountered a tripped circuit.')
-        @AuraEnabled public Boolean circuitTripped { get; set; }
+        public Boolean circuitTripped;
 
-        /** @description Active counter storage source (PLATFORM_CACHE or CUSTOM_SETTING_FALLBACK). */
-        @InvocableVariable(label='Cache Source' description='PLATFORM_CACHE or CUSTOM_SETTING_FALLBACK.')
-        @AuraEnabled public String cacheSource { get; set; }
+        /** @description Active counter storage source (DURABLE_COUNTER_LOCKED, PLATFORM_CACHE_HINT, CUSTOM_SETTING_FALLBACK, or CACHE_UNAVAILABLE). */
+        @InvocableVariable(label='Cache Source' description='DURABLE_COUNTER_LOCKED, PLATFORM_CACHE_HINT, CUSTOM_SETTING_FALLBACK, or CACHE_UNAVAILABLE.')
+        public String cacheSource;
 
-        /** @description Layer 1 inline evaluation time in milliseconds. */
-        @InvocableVariable(label='Execution Latency Ms' description='Layer 1 inline evaluation time in milliseconds.')
-        @AuraEnabled public Long latencyMs { get; set; }
+        /** @description Full Layer 1 evaluation, durable write, and event publish duration in milliseconds. */
+        @InvocableVariable(label='Execution Latency Ms' description='Full Layer 1 evaluation and publish duration in milliseconds.')
+        public Long latencyMs;
 
         /** @description Correlation identifier logged on Platform Events and Audit Logs. */
         @InvocableVariable(label='Correlation Id' description='Correlation identifier logged on Platform Events and Audit Logs.')
-        @AuraEnabled public String correlationId { get; set; }
+        public String correlationId;
 
         /** @description True if workflow bypassed hard stop due to FinOps Allowlist protection. */
         @InvocableVariable(label='Allowlisted Critical Workflow' description='True if workflow bypassed hard stop due to FinOps Allowlist protection.')
-        @AuraEnabled public Boolean isAllowlisted { get; set; }
+        public Boolean isAllowlisted;
 
         /** @description Auto-detected Salesforce runtime environment (PRODUCTION or SANDBOX). */
         @InvocableVariable(label='Environment Type' description='Auto-detected Salesforce runtime environment (PRODUCTION or SANDBOX).')
-        @AuraEnabled public String environmentType { get; set; }
+        public String environmentType;
 
         /**
          * @description Initializes an allowed default GuardrailDecision with zeroed counters.
@@ -143,7 +151,7 @@ public with sharing class FinOpsGuardrailService {
     }
 
     /**
-     * @description Compact serializable counter stored in Provider Free Platform Cache (local.FinOpsGuard).
+     * @description Compact serializable counter stored in durable budget counters and Org Platform Cache.
      */
     public class CounterState {
         public String utcDayBucket;
@@ -153,6 +161,7 @@ public with sharing class FinOpsGuardrailService {
         public Boolean isTripped;
         public String trippedReason;
         public Datetime trippedAt;
+        public String lastOperationId;
 
         /**
          * @description Initializes a clean counter state for the specified UTC day and hour buckets.
@@ -169,7 +178,7 @@ public with sharing class FinOpsGuardrailService {
     }
 
     /**
-     * @description Wrapper combining CounterState with origin metadata.
+     * @description Wrapper combining CounterState with truthful counter origin metadata.
      */
     public class CacheReadResult {
         public CounterState state;
@@ -177,13 +186,13 @@ public with sharing class FinOpsGuardrailService {
     }
 
     /**
-     * @description Flow / Agentforce Subflow Wrapper entry point (Layer 1, <50ms, 0 extra Flex Credits).
+     * @description Flow / Agentforce Subflow Wrapper entry point for Layer 1 budget evaluation.
      * @param requests Bulk list of GuardrailRequest items from Flow runtime.
-     * @return Ordered list of GuardrailDecision results matching input order.
+     * @return Ordered list of GuardrailDecision results matching input count and order.
      */
     @InvocableMethod(
         label='FinOps Guardrail: Check Agent Budget'
-        description='Layer 1 (<50ms, 0 extra Flex Credits) budget check using Provider Free Platform Cache with Hierarchy Custom Setting fallback.'
+        description='Layer 1 inline budget check using durable FOR UPDATE counters for enforced policies, namespace-safe Platform Cache hints, and safe Observe-Only defaults.'
         category='FinOps Guard'
     )
     public static List<GuardrailDecision> evaluateGuardrail(List<GuardrailRequest> requests) {
@@ -191,7 +200,7 @@ public with sharing class FinOpsGuardrailService {
     }
 
     /**
-     * @description Single-request Apex SDK wrapper (referenced by CI/CD Pre-Deploy Credit-Diff Gate).
+     * @description Single-request Apex SDK wrapper for inline budget verification.
      * @param request Single GuardrailRequest payload.
      * @return GuardrailDecision indicating whether execution is permitted.
      */
@@ -205,7 +214,7 @@ public with sharing class FinOpsGuardrailService {
     }
 
     /**
-     * @description Bulkified Layer 1 evaluator — zero SOQL, zero DML in loops, single bulk EventBus.publish.
+     * @description Bulkified Layer 1 evaluator — bulk durable FOR UPDATE locking, bulk writes, and bulk EventBus.publish.
      * @param requests List of GuardrailRequest invocations.
      * @return List of GuardrailDecision objects aligned 1:1 with requests.
      */
@@ -219,49 +228,66 @@ public with sharing class FinOpsGuardrailService {
     /**
      * @description Reads current live counter state for UI / diagnostic inspection without incrementing.
      * @param botApiName Target Bot API Name.
-     * @return CacheReadResult containing current CounterState and cache source label.
+     * @return CacheReadResult containing current CounterState and truthful source label.
      */
     public static CacheReadResult inspectCounterState(String botApiName) {
-        return FinOpsGuardrailCacheHelper.inspectCounter(
-            botApiName,
-            FinOpsGuardrailRuntimeHelper.buildCacheRuntime(buildRuntimeConfig())
-        );
+        FinOpsGuardrailRuntimeHelper.RuntimeConfig cfg = buildRuntimeConfig();
+        FinOpsGuardrailCacheHelper.CacheRuntime cacheRt = FinOpsGuardrailRuntimeHelper.buildCacheRuntime(cfg);
+        cacheRt.environmentType = FinOpsGuardrailRuntimeHelper.resolveEnvironmentLabel(cfg);
+        return FinOpsGuardrailCacheHelper.inspectCounter(botApiName, cacheRt);
     }
 
     /**
-     * @description Trips Layer 1 circuit immediately in cache (preserving accumulated daily/hourly counters)
-     *              and publishes FinOps_Circuit_Trip__e for manual 1-click emergency kill from Command Center.
+     * @description Returns the active namespace-qualified Platform Cache partition name.
+     * @return Partition name such as 'fgd.FinOpsGuard' or 'local.FinOpsGuard'.
+     */
+    public static String getActiveCachePartitionName() {
+        return FinOpsGuardrailCacheHelper.resolvePartitionName();
+    }
+
+    /**
+     * @description Returns the failed Platform Event count recorded by the most recent publish call.
+     * @return Number of failed SaveResult entries from the last publishEventsSafely call.
+     */
+    public static Integer getLastEventPublishFailureCount() {
+        return FinOpsGuardrailRuntimeHelper.lastEventPublishFailureCount;
+    }
+
+    /**
+     * @description Trips Layer 1 circuit immediately in durable counter and cache and publishes
+     *              FinOps_Circuit_Trip__e for manual 1-click emergency kill from Command Center.
      * @param botApiName   Target Bot API Name.
      * @param botVersionId Optional BotVersion Id for Layer 2 ConnectApi deactivation.
      * @param reason       Operator justification.
-     * @return Correlation Id recorded across cache, Platform Event, and Audit Log.
+     * @return Correlation Id recorded across durable counter, cache, and Platform Event.
      */
     public static String tripCircuitManually(String botApiName, String botVersionId, String reason) {
+        FinOpsGuardrailRuntimeHelper.RuntimeConfig cfg = buildRuntimeConfig();
         FinOpsGuardrailControlHelper.TripInput input = new FinOpsGuardrailControlHelper.TripInput();
         input.botApiName = botApiName;
         input.botVersionId = botVersionId;
         input.reason = reason;
-        input.cacheRuntime = FinOpsGuardrailRuntimeHelper.buildCacheRuntime(buildRuntimeConfig());
+        input.cacheRuntime = FinOpsGuardrailRuntimeHelper.buildCacheRuntime(cfg);
+        input.cacheRuntime.environmentType = FinOpsGuardrailRuntimeHelper.resolveEnvironmentLabel(cfg);
         return FinOpsGuardrailControlHelper.tripCircuitManually(input);
     }
 
     /**
-     * @description Resets Layer 1 cache and bot-scoped fallback Custom Setting circuit state with full CRUD/FLS enforcement.
+     * @description Resets Layer 1 durable counter, cache, and bot-scoped fallback Custom Setting state.
+     *              Does NOT reactivate an Inactive BotVersion in Setup/Bot Builder.
      * @param botApiName    Target Bot API Name.
      * @param justification Operator audit justification.
      * @return Correlation Id of the audit log entry.
      */
     public static String resetCircuit(String botApiName, String justification) {
-        return FinOpsGuardrailControlHelper.resetCircuit(
-            botApiName,
-            justification,
-            FinOpsGuardrailRuntimeHelper.buildCacheRuntime(buildRuntimeConfig())
-        );
+        FinOpsGuardrailRuntimeHelper.RuntimeConfig cfg = buildRuntimeConfig();
+        FinOpsGuardrailCacheHelper.CacheRuntime cacheRt = FinOpsGuardrailRuntimeHelper.buildCacheRuntime(cfg);
+        cacheRt.environmentType = FinOpsGuardrailRuntimeHelper.resolveEnvironmentLabel(cfg);
+        return FinOpsGuardrailControlHelper.resetCircuit(botApiName, justification, cacheRt);
     }
 
     /**
      * @description Zero-SOQL detection of Salesforce Sandbox orgs using DomainParser.
-     *              Enables automatic 16-credit/action Sandbox-to-Prod leak metering on Layer 1.
      * @return True when executing inside a Sandbox org.
      */
     public static Boolean isSandboxOrg() {
@@ -296,7 +322,7 @@ public with sharing class FinOpsGuardrailService {
     }
 
     /**
-     * @description Returns all configured FinOps_Budget_Policy__mdt rows (zero SOQL, test-injectable).
+     * @description Returns all configured FinOps_Budget_Policy__mdt rows (test-injectable).
      * @return List of FinOps_Budget_Policy__mdt metadata records.
      */
     public static List<FinOps_Budget_Policy__mdt> getAllPolicies() {

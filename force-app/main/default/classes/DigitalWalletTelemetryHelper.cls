@@ -1,7 +1,6 @@
 /**
- * @description Supporting helper for DigitalWalletTelemetryService handling DLO row
- *              normalization, Digital Wallet card snapshot assembly, and safe untyped
- *              payload parsing under strict with sharing.
+ * @description Supporting helper for DigitalWalletTelemetryService handling DLO row normalization,
+ *              staleness timestamp extraction, and untyped payload field readers.
  */
 public with sharing class DigitalWalletTelemetryHelper {
 
@@ -29,79 +28,53 @@ public with sharing class DigitalWalletTelemetryHelper {
     }
 
     /**
-     * @description Builds a DigitalWalletCardSnapshot from standard computeConsumption outputs.
-     * @param safeCardType Validated consumption card identifier.
-     * @param outputs      Raw output map returned by ISqlQueryGateway.invokeComputeConsumption.
-     * @return Populated DigitalWalletCardSnapshot.
+     * @description Finalizes TelemetryResult status (OK, STALE_DATA, or NO_DATA) from fetched rows.
+     * @param result TelemetryResult populated with fetched rows.
+     * @param opts   TelemetryQueryOptions containing optional staleness threshold.
      */
-    public static DigitalWalletTelemetryService.DigitalWalletCardSnapshot buildWalletSnapshot(
-        String safeCardType,
-        Map<String, Object> outputs
+    public static void finalizeStatus(
+        DigitalWalletTelemetryService.TelemetryResult result,
+        DigitalWalletTelemetryService.TelemetryQueryOptions opts
     ) {
-        DigitalWalletTelemetryService.DigitalWalletCardSnapshot snapshot =
-            new DigitalWalletTelemetryService.DigitalWalletCardSnapshot();
-        snapshot.cardType = safeCardType;
-        snapshot.retrievedAt = Datetime.now();
-
-        if (outputs == null || outputs.isEmpty()) {
-            snapshot.available = false;
-            snapshot.statusNote = 'No output returned from standard computeConsumption action.';
-            return snapshot;
+        if (result.rows.isEmpty()) {
+            result.status = 'NO_DATA';
+            result.statusDetail = 'No TenantEnrichedUsageEvent__dll rows matched the requested window.';
+            return;
         }
-
-        snapshot.available = readBoolean(outputs, new List<String>{ 'available' });
-        snapshot.entitledCredits = readDecimal(outputs, new List<String>{ 'entitledCredits', 'totalEntitlement' }, 0);
-        snapshot.consumedCredits = readDecimal(outputs, new List<String>{ 'consumedCredits', 'totalConsumption' }, 0);
-        snapshot.remainingCredits = Math.max(0, snapshot.entitledCredits - snapshot.consumedCredits);
-        snapshot.burnPercentage = (snapshot.entitledCredits > 0)
-            ? ((snapshot.consumedCredits / snapshot.entitledCredits) * 100).setScale(2)
-            : 0;
-        snapshot.estimatedRemainingUsd =
-            (snapshot.remainingCredits * DigitalWalletTelemetryService.STANDARD_USD_PER_CREDIT).setScale(2);
-        snapshot.statusNote = readString(outputs, new List<String>{ 'reason', 'statusNote' });
-        if (String.isBlank(snapshot.statusNote)) {
-            snapshot.statusNote = snapshot.available
-                ? 'Digital Wallet telemetry synchronized (0 extra Flex Credits).'
-                : 'Digital Wallet action unavailable; operating on Layer 1/Audit Log telemetry.';
-        }
-        return snapshot;
+        result.latestEventAt = extractLatestEventTime(result.rows);
+        Integer maxHrs = (opts.maxStalenessHours == null) ? 0 : opts.maxStalenessHours;
+        Boolean isStale = (maxHrs > 0 && result.latestEventAt != null
+            && result.latestEventAt < Datetime.now().addHours(-maxHrs));
+        result.status = isStale ? 'STALE_DATA' : 'OK';
+        result.statusDetail = isStale
+            ? ('Latest telemetry timestamp is older than ' + maxHrs + ' hours.')
+            : ('Retrieved ' + result.rows.size() + ' telemetry row(s).');
     }
 
-    private static DigitalWalletTelemetryService.TelemetryUsageRow toUsageRow(Map<String, Object> raw) {
-        DigitalWalletTelemetryService.TelemetryUsageRow row =
-            new DigitalWalletTelemetryService.TelemetryUsageRow();
-        row.eventDate = readString(raw, new List<String>{ 'EventDate__c', 'eventDate' });
-        row.resourceApiName = readString(raw, new List<String>{ 'ResourceApiName__c', 'resourceApiName' });
-        row.actionType = readString(raw, new List<String>{ 'ActionType__c', 'actionType' });
-        row.departmentCostCenter = readString(raw, new List<String>{ 'CostCenter__c', 'departmentCostCenter' });
-        row.usageCategory = readString(raw, new List<String>{ 'UsageCategory__c', 'usageCategory' });
-        row.environmentType = readString(raw, new List<String>{ 'EnvironmentType__c', 'environmentType' });
-        row.correlationKey = readString(raw, new List<String>{ 'CorrelationKey__c', 'correlationKey' });
-        row.actionCount = readDecimal(raw, new List<String>{ 'TotalActions', 'actionCount' }, 0);
-        row.creditsConsumed = readDecimal(raw, new List<String>{ 'TotalCredits', 'creditsConsumed' }, 0);
-        row.billedUnitPriceUsd = readDecimal(
-            raw,
-            new List<String>{ 'UnitPriceUsd', 'billedUnitPriceUsd' },
-            DigitalWalletTelemetryService.STANDARD_USD_PER_CREDIT
-        );
-        row.triggeredDownstreamFlow = readBoolean(
-            raw,
-            new List<String>{ 'TriggeredFlow', 'triggeredDownstreamFlow' }
-        );
-        return row;
-    }
-
-    private static String readString(Map<String, Object> source, List<String> keys) {
+    /**
+     * @description Reads the first non-null String value matching any candidate key from an untyped map.
+     * @param source Untyped map payload.
+     * @param keys   Ordered candidate keys.
+     * @return Trimmed String value, or null if absent.
+     */
+    public static String readString(Map<String, Object> source, List<String> keys) {
         for (String key : keys) {
             Object val = source.get(key);
             if (val != null) {
-                return String.valueOf(val);
+                return String.valueOf(val).trim();
             }
         }
         return null;
     }
 
-    private static Decimal readDecimal(Map<String, Object> source, List<String> keys, Decimal fallback) {
+    /**
+     * @description Reads the first parseable Decimal value matching any candidate key from an untyped map.
+     * @param source   Untyped map payload.
+     * @param keys     Ordered candidate keys.
+     * @param fallback Default Decimal value when absent or non-numeric (may be null).
+     * @return Parsed Decimal or fallback.
+     */
+    public static Decimal readDecimal(Map<String, Object> source, List<String> keys, Decimal fallback) {
         for (String key : keys) {
             Object val = source.get(key);
             if (val != null) {
@@ -115,14 +88,72 @@ public with sharing class DigitalWalletTelemetryHelper {
         return fallback;
     }
 
+    private static Datetime extractLatestEventTime(List<DigitalWalletTelemetryService.TelemetryUsageRow> rows) {
+        Datetime latest = null;
+        for (DigitalWalletTelemetryService.TelemetryUsageRow row : rows) {
+            Datetime parsed = tryParseUtcTimestamp(String.isNotBlank(row.eventTime) ? row.eventTime : row.eventDate);
+            if (parsed != null && (latest == null || parsed > latest)) {
+                latest = parsed;
+            }
+        }
+        return latest;
+    }
+
+    private static DigitalWalletTelemetryService.TelemetryUsageRow toUsageRow(Map<String, Object> raw) {
+        DigitalWalletTelemetryService.TelemetryUsageRow row =
+            new DigitalWalletTelemetryService.TelemetryUsageRow();
+        String rawTime = readString(raw, new List<String>{ 'eventtime__c', 'EventTime__c', 'EventDate__c', 'eventDate' });
+        row.eventTime = rawTime;
+        row.eventDate = String.isBlank(rawTime) ? null : rawTime.left(10);
+        row.resourceApiName = readString(
+            raw,
+            new List<String>{ 'resourceidorapiname__c', 'ResourceIdOrApiName__c', 'ResourceApiName__c', 'resourceApiName' }
+        );
+        row.unitType = readString(raw, new List<String>{ 'unittype__c', 'UnitType__c', 'unitType' });
+        row.actionType = readString(raw, new List<String>{ 'ActionType__c', 'actionType', 'unittype__c', 'UnitType__c' });
+        row.orgId = readString(raw, new List<String>{ 'orgid__c', 'OrgId__c', 'orgId' });
+        row.environmentType = readString(raw, new List<String>{ 'environmenttype__c', 'EnvironmentType__c', 'environmentType' });
+        row.departmentCostCenter = readString(raw, new List<String>{ 'CostCenter__c', 'departmentCostCenter' });
+        row.usageCategory = readString(raw, new List<String>{ 'UsageCategory__c', 'usageCategory' });
+        row.correlationKey = readString(raw, new List<String>{ 'CorrelationKey__c', 'correlationKey' });
+        row.actionCount = readDecimal(raw, new List<String>{ 'TotalActions', 'actionCount', 'ActionCount__c' }, 1);
+        row.creditsConsumed = readDecimal(
+            raw,
+            new List<String>{ 'unitsconsumed__c', 'UnitsConsumed__c', 'TotalCredits', 'creditsConsumed' },
+            0
+        );
+        row.billedUnitPriceUsd = readDecimal(
+            raw,
+            new List<String>{ 'UnitPriceUsd', 'billedUnitPriceUsd' },
+            DigitalWalletTelemetryService.STANDARD_USD_PER_CREDIT
+        );
+        row.triggeredDownstreamFlow = readBoolean(raw, new List<String>{ 'TriggeredFlow', 'triggeredDownstreamFlow' });
+        row.meteringStage = 'BILLED_EXECUTION';
+        return row;
+    }
+
+    private static Datetime tryParseUtcTimestamp(String raw) {
+        if (String.isBlank(raw)) {
+            return null;
+        }
+        try {
+            String trimmed = raw.trim();
+            if (trimmed.length() == 10) {
+                return Datetime.valueOfGmt(trimmed + ' 23:59:59');
+            }
+            return Datetime.valueOfGmt(trimmed.replace('T', ' ').replace('Z', '').left(19));
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
     private static Boolean readBoolean(Map<String, Object> source, List<String> keys) {
         for (String key : keys) {
             Object val = source.get(key);
             if (val != null) {
-                if (val instanceof Boolean) {
-                    return (Boolean) val;
-                }
-                return TRUTHY_STRINGS.contains(String.valueOf(val).trim().toLowerCase());
+                return (val instanceof Boolean)
+                    ? (Boolean) val
+                    : TRUTHY_STRINGS.contains(String.valueOf(val).trim().toLowerCase());
             }
         }
         return false;

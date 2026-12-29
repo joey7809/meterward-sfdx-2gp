@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Daily_Credits_Reserved__c</fullName>
+    <description>Accumulated Flex Credits atomically reserved in the current UTC day bucket.</description>
+    <label>Daily Credits Reserved</label>
+    <precision>16</precision>
+    <required>false</required>
+    <scale>4</scale>
+    <trackTrending>false</trackTrending>
+    <type>Number</type>
+</CustomField>

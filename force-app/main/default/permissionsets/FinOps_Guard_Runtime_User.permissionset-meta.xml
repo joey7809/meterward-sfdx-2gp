@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
-    <description>Least-privilege runtime access for Agentforce and Flow execution users invoking MeterWard FinOpsGuardrailService inline checks and publishing usage telemetry events (no admin kill-switch or delete permissions).</description>
+    <description>Least-privilege runtime access for Agentforce and Flow execution users invoking MeterWard inline guardrail checks, durable budget counter reservations, and usage telemetry pulses (strictly NO FinOps_Circuit_Trip__e publish, NO kill-switch, and NO delete permissions).</description>
     <hasActivationRequired>false</hasActivationRequired>
     <label>FinOps Guard Runtime User</label>
     <classAccesses>
@@ -8,7 +8,15 @@
         <enabled>true</enabled>
     </classAccesses>
     <classAccesses>
+        <apexClass>FinOpsGuardrailFacade</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
         <apexClass>FinOpsGuardrailCacheHelper</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
+        <apexClass>FinOpsBudgetCounterHelper</apexClass>
         <enabled>true</enabled>
     </classAccesses>
     <classAccesses>
@@ -35,6 +43,22 @@
         <apexClass>FinOpsAlertDeliveryHelper</apexClass>
         <enabled>true</enabled>
     </classAccesses>
+    <classAccesses>
+        <apexClass>FinOpsBudgetCounterStore</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
+        <apexClass>FinOpsCachePartitionResolver</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
+        <apexClass>FinOpsGuardrailBatchHelper</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
+        <apexClass>FinOpsAlertSanitizer</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
     <customMetadataTypeAccesses>
         <enabled>true</enabled>
         <name>FinOps_Budget_Policy__mdt</name>
@@ -47,13 +71,73 @@
         <enabled>true</enabled>
         <name>FinOps_Circuit_State__c</name>
     </customSettingAccesses>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Counter_Key__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Org_Id__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Environment_Type__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Bot_Api_Name__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Utc_Day_Bucket__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Utc_Hour_Bucket__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Daily_Credits_Reserved__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Hourly_Actions_Reserved__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Is_Tripped__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Tripped_Reason__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Tripped_At__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Budget_Counter__c.Last_Operation_Id__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
     <objectPermissions>
         <allowCreate>true</allowCreate>
         <allowDelete>false</allowDelete>
-        <allowEdit>false</allowEdit>
-        <allowRead>false</allowRead>
+        <allowEdit>true</allowEdit>
+        <allowRead>true</allowRead>
         <modifyAllRecords>false</modifyAllRecords>
-        <object>FinOps_Usage_Pulse__e</object>
+        <object>FinOps_Budget_Counter__c</object>
         <viewAllRecords>false</viewAllRecords>
     </objectPermissions>
     <objectPermissions>
@@ -62,7 +146,7 @@
         <allowEdit>false</allowEdit>
         <allowRead>false</allowRead>
         <modifyAllRecords>false</modifyAllRecords>
-        <object>FinOps_Circuit_Trip__e</object>
+        <object>FinOps_Usage_Pulse__e</object>
         <viewAllRecords>false</viewAllRecords>
     </objectPermissions>
 </PermissionSet>

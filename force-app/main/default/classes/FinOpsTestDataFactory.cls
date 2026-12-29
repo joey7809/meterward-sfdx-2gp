@@ -1,7 +1,7 @@
 /**
  * @description Centralized @IsTest data factory, mocks for IBotActivationGateway and
  *              ISqlQueryGateway, and least-privilege User/PermissionSet builders for
- *              deterministic >90% test coverage with zero SeeAllData=true.
+ *              deterministic unit tests with zero SeeAllData=true.
  */
 @IsTest
 public class FinOpsTestDataFactory {
@@ -17,6 +17,8 @@ public class FinOpsTestDataFactory {
         public Decimal hourlyCap;
         public String actionMode;
         public Boolean autoKill = false;
+        public Boolean allowlisted = false;
+        public Boolean isActive = true;
     }
 
     /**
@@ -54,13 +56,15 @@ public class FinOpsTestDataFactory {
             BotActivationResult res = new BotActivationResult();
             res.botVersionId = botVersionId == null ? null : String.valueOf(botVersionId);
             res.botApiName = botApiName;
-            res.latencyMs = 1420;
+            res.latencyMs = 120;
             if (this.shouldSucceed) {
                 res.success = true;
                 res.previousStatus = 'Active';
-                res.newStatus = 'InActive';
+                res.newStatus = 'Inactive';
+                res.transitionState = 'DEACTIVATED';
             } else {
                 res.success = false;
+                res.transitionState = 'FAILED';
                 res.errorMessage = this.errorMessage;
             }
             return res;
@@ -78,17 +82,31 @@ public class FinOpsTestDataFactory {
 
     /**
      * @description Deterministic mock for ISqlQueryGateway avoiding Data 360 / Digital Wallet org coupling.
+     *              Returns official computeConsumption cards array format by default.
      */
     public class MockSqlQueryGateway implements ISqlQueryGateway {
         public List<Map<String, Object>> mockRows = new List<Map<String, Object>>();
+        public List<List<Map<String, Object>>> pagedMockRows = new List<List<Map<String, Object>>>();
+        public Boolean throwOnSql = false;
+        public String sqlErrorMessage = 'Simulated Data 360 query error';
         public Map<String, Object> mockWalletOutput = new Map<String, Object>{
             'available' => true,
-            'entitledCredits' => 5000000,
-            'consumedCredits' => 1250000,
+            'cards' => new List<Object>{
+                new Map<String, Object>{
+                    'cardId' => 'CARD-FLEX-001',
+                    'cardType' => 'FLEX_CREDITS',
+                    'unitType' => 'Flex Credits',
+                    'periodStart' => '2026-01-01',
+                    'periodEnd' => '2026-12-31',
+                    'entitledUnits' => 5000000,
+                    'consumedUnits' => 1250000
+                }
+            },
             'statusNote' => 'Mock Digital Wallet Snapshot'
         };
         public Boolean dloAccessible = true;
         public List<String> capturedSqlQueries = new List<String>();
+        private Integer pageCallIndex = 0;
 
         /**
          * @description Validates SQL against DefaultSqlQueryGateway allowlist and returns mock rows.
@@ -99,6 +117,16 @@ public class FinOpsTestDataFactory {
         public List<Map<String, Object>> executeDataCloudSql(String sqlQuery, Map<String, Object> bindParams) {
             DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(sqlQuery);
             this.capturedSqlQueries.add(sqlQuery);
+            if (this.throwOnSql == true) {
+                throw new CalloutException(this.sqlErrorMessage);
+            }
+            if (!this.pagedMockRows.isEmpty()) {
+                Integer idx = this.pageCallIndex;
+                this.pageCallIndex += 1;
+                return idx < this.pagedMockRows.size()
+                    ? this.pagedMockRows[idx]
+                    : new List<Map<String, Object>>();
+            }
             return this.mockRows;
         }
 
@@ -121,11 +149,11 @@ public class FinOpsTestDataFactory {
     }
 
     /**
-     * @description Creates a test User with appropriate profile (System Administrator for FinOps_Guard_Admin
-     *              to mirror real Org Default Custom Setting administration, and Minimum Access - Salesforce
-     *              for least-privilege FinOps_Guard_Auditor verification) and assigns the Permission Set.
+     * @description Creates a test User with appropriate profile (System Administrator for FinOps_Guard_Admin,
+     *              Minimum Access - Salesforce for FinOps_Guard_Auditor and FinOps_Guard_Runtime_User)
+     *              and assigns the requested Permission Set.
      * @param aliasTag          Short alias prefix (max 4 chars).
-     * @param permissionSetName API name of PermissionSet ('FinOps_Guard_Admin' or 'FinOps_Guard_Auditor').
+     * @param permissionSetName API name of PermissionSet.
      * @return Inserted User ready for System.runAs().
      */
     public static User createUserWithPermissionSet(String aliasTag, String permissionSetName) {
@@ -163,7 +191,6 @@ public class FinOpsTestDataFactory {
             ProfileId = chosenProfileId
         );
 
-        // Isolate setup object DML to avoid MIXED_DML_OPERATION with custom objects in caller tests
         System.runAs(new User(Id = UserInfo.getUserId())) {
             insert testUser;
             if (String.isNotBlank(permissionSetName)) {
@@ -200,7 +227,8 @@ public class FinOpsTestDataFactory {
             'Hourly_Action_Cap__c' => safe.hourlyCap,
             'Action_Mode__c' => safe.actionMode,
             'Auto_Kill_Enabled__c' => safe.autoKill,
-            'Is_Active__c' => true,
+            'Is_Allowlisted__c' => safe.allowlisted,
+            'Is_Active__c' => safe.isActive,
             'Monthly_Budget_USD__c' => 6000.00,
             'Warning_Threshold_Pct__c' => 80.00
         };

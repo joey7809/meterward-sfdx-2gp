@@ -1,168 +1,245 @@
 /**
- * @description Layer 3 Forensic Telemetry Service (0 extra Flex Credits).
+ * @description Layer 3 Forensic Telemetry Service.
  *              Queries TenantEnrichedUsageEvent__dll through an injectable ISqlQueryGateway
- *              backed by Salesforce native 'sfsqlquery' action, and fetches Digital Wallet
- *              consumption cards via Invocable.Action.createStandardAction('computeConsumption').
- *              100% On-Platform Zero-Egress: zero external callouts, zero Data Kit dependency.
+ *              using official reference columns with configurable field mapping and pagination
+ *              beyond 2,000 rows, parses Digital Wallet consumption cards via computeConsumption,
+ *              and returns explicit TelemetryResult statuses (OK, ERROR, INSUFFICIENT_PERMISSION,
+ *              STALE_DATA, NO_DATA) without masking exceptions as zero spend.
  */
 public with sharing class DigitalWalletTelemetryService {
 
     public static final Decimal DEFAULT_ANOMALY_MULTIPLIER = 3.0;
     public static final Decimal STANDARD_USD_PER_CREDIT = 0.005;
+    public static final Integer DEFAULT_MAX_PAGES = 5;
 
     private final ISqlQueryGateway sqlGateway;
+    private TelemetryResult lastTelemetryResult;
+
+    /**
+     * @description Configurable Data 360 DLO column mapping aligned by default to Salesforce's
+     *              reference TenantEnrichedUsageEvent__dll schema.
+     */
+    public class DloSchemaMapping {
+        /** @description Event timestamp column (default: eventtime__c). */
+        public String eventTimeColumn = 'eventtime__c';
+        /** @description Resource or bot API name column (default: resourceidorapiname__c). */
+        public String resourceApiNameColumn = 'resourceidorapiname__c';
+        /** @description Metered units consumed column (default: unitsconsumed__c). */
+        public String unitsConsumedColumn = 'unitsconsumed__c';
+        /** @description Metered unit type column (default: unittype__c). */
+        public String unitTypeColumn = 'unittype__c';
+        /** @description Source Salesforce Organization Id column (default: orgid__c). */
+        public String orgIdColumn = 'orgid__c';
+        /** @description Execution environment type column (default: environmenttype__c). */
+        public String environmentTypeColumn = 'environmenttype__c';
+        /** @description Optional custom cost-center enrichment column (null by default). */
+        public String costCenterColumn;
+        /** @description Optional custom usage-category enrichment column (null by default). */
+        public String usageCategoryColumn;
+        /** @description Optional custom correlation-key enrichment column (null by default). */
+        public String correlationKeyColumn;
+        /** @description Optional custom billed unit price column (null by default). */
+        public String billedUnitPriceColumn;
+        /** @description Optional custom downstream trigger flag column (null by default). */
+        public String triggeredFlowColumn;
+    }
+
+    /**
+     * @description Query options supporting date range, org/bot filters, pagination, and staleness checks.
+     */
+    public class TelemetryQueryOptions {
+        /** @description Inclusive UTC start date. */
+        public Date startDate;
+        /** @description Inclusive UTC end date. */
+        public Date endDate;
+        /** @description Optional Bot / resource API name filter. */
+        public String botApiNameFilter;
+        /** @description Optional Salesforce Organization Id filter. */
+        public String orgIdFilter;
+        /** @description Target Data Space API name (defaults to 'default'). */
+        public String dataSpace = 'default';
+        /** @description Rows requested per SQL page (1..2000; defaults to 2000). */
+        public Integer pageSize = 2000;
+        /** @description Initial row offset for offset pagination (defaults to 0). */
+        public Integer offset = 0;
+        /** @description Optional ISO-8601 cursor timestamp for cursor-based pagination. */
+        public String cursorToken;
+        /** @description Maximum number of pages fetched in one call (defaults to 5). */
+        public Integer maxPages = DEFAULT_MAX_PAGES;
+        /** @description Optional staleness threshold in hours (0 disables STALE_DATA classification). */
+        public Integer maxStalenessHours = 0;
+        /** @description Optional custom DLO column mapping override. */
+        public DloSchemaMapping schemaMapping;
+    }
+
+    /**
+     * @description Explicit telemetry query envelope preventing silent exception-to-zero masking.
+     */
+    public class TelemetryResult {
+        /** @description Explicit status: OK, ERROR, INSUFFICIENT_PERMISSION, STALE_DATA, or NO_DATA. */
+        public String status;
+        /** @description Diagnostic detail for error, permission, staleness, or pagination states. */
+        public String statusDetail;
+        /** @description Normalized telemetry rows returned across fetched pages. */
+        public List<TelemetryUsageRow> rows;
+        /** @description True when maxPages was reached while additional rows may remain. */
+        public Boolean hasMore;
+        /** @description Next offset for continued pagination when hasMore is true. */
+        public Integer nextOffset;
+        /** @description Timestamp cursor of the last fetched row for cursor pagination. */
+        public String nextCursor;
+        /** @description Latest event timestamp observed in the returned rows. */
+        public Datetime latestEventAt;
+        /** @description UTC timestamp when this telemetry query completed. */
+        public Datetime queriedAt;
+
+        /**
+         * @description Initializes an empty NO_DATA TelemetryResult.
+         */
+        public TelemetryResult() {
+            this.status = 'NO_DATA';
+            this.rows = new List<TelemetryUsageRow>();
+            this.hasMore = false;
+            this.nextOffset = 0;
+            this.queriedAt = Datetime.now();
+        }
+    }
 
     /**
      * @description Normalized row returned from TenantEnrichedUsageEvent__dll forensic queries.
      */
     public class TelemetryUsageRow {
-        /**
-         * @description UTC event date formatted YYYY-MM-DD.
-         */
-        @AuraEnabled public String eventDate { get; set; }
-        /**
-         * @description API name of the metered Agentforce bot or Data 360 resource.
-         */
-        @AuraEnabled public String resourceApiName { get; set; }
-        /**
-         * @description Action classification metered for this telemetry bucket.
-         */
-        @AuraEnabled public String actionType { get; set; }
-        /**
-         * @description Department cost center code attributed to this consumption row.
-         */
-        @AuraEnabled public String departmentCostCenter { get; set; }
-        /**
-         * @description Billing usage category (e.g., AGENTFORCE_FLEX or CXI_DATA360).
-         */
-        @AuraEnabled public String usageCategory { get; set; }
-        /**
-         * @description Execution environment classification (PRODUCTION or SANDBOX).
-         */
-        @AuraEnabled public String environmentType { get; set; }
-        /**
-         * @description Correlation window identifier linking concurrent meter events.
-         */
-        @AuraEnabled public String correlationKey { get; set; }
-        /**
-         * @description Aggregated count of executed actions for the telemetry row.
-         */
-        @AuraEnabled public Decimal actionCount { get; set; }
-        /**
-         * @description Total Flex Credits consumed in this telemetry bucket.
-         */
-        @AuraEnabled public Decimal creditsConsumed { get; set; }
-        /**
-         * @description Effective billed unit price in USD per Flex Credit.
-         */
-        @AuraEnabled public Decimal billedUnitPriceUsd { get; set; }
-        /**
-         * @description Indicates whether the metered action triggered a downstream Flow or Apex cascade.
-         */
-        @AuraEnabled public Boolean triggeredDownstreamFlow { get; set; }
+        /** @description UTC event date formatted YYYY-MM-DD. */
+        public String eventDate;
+        /** @description Raw ISO-8601 event timestamp from eventtime__c. */
+        public String eventTime;
+        /** @description API name of the metered Agentforce bot or Data 360 resource. */
+        public String resourceApiName;
+        /** @description Metered unit type reported by unittype__c. */
+        public String unitType;
+        /** @description Action classification metered for this telemetry row. */
+        public String actionType;
+        /** @description Salesforce Organization Id reported by orgid__c. */
+        public String orgId;
+        /** @description Department cost center code attributed to this consumption row. */
+        public String departmentCostCenter;
+        /** @description Billing usage category (e.g., AGENTFORCE_FLEX or CXI_DATA360). */
+        public String usageCategory;
+        /** @description Execution environment classification (PRODUCTION or SANDBOX). */
+        public String environmentType;
+        /** @description Optional correlation identifier when enriched. */
+        public String correlationKey;
+        /** @description Aggregated count of executed actions for the telemetry row. */
+        public Decimal actionCount;
+        /** @description Total Flex Credits or units consumed in this telemetry row. */
+        public Decimal creditsConsumed;
+        /** @description Reference or billed unit price in USD per Flex Credit. */
+        public Decimal billedUnitPriceUsd;
+        /** @description Indicates whether the metered action triggered a downstream Flow or Apex cascade. */
+        public Boolean triggeredDownstreamFlow;
+        /** @description Metering stage classification (BILLED_EXECUTION for Data 360 DLO rows). */
+        public String meteringStage;
 
         /**
-         * @description Initializes safe zero-consumption defaults for a telemetry usage row.
+         * @description Initializes safe defaults for a telemetry usage row.
          */
         public TelemetryUsageRow() {
             this.actionCount = 0;
             this.creditsConsumed = 0;
             this.billedUnitPriceUsd = STANDARD_USD_PER_CREDIT;
             this.triggeredDownstreamFlow = false;
+            this.meteringStage = 'BILLED_EXECUTION';
         }
+    }
+
+    /**
+     * @description Parsed individual ConsumptionCard element from Digital Wallet computeConsumption.
+     */
+    public class ConsumptionCardDetail {
+        /** @description Card identifier returned by computeConsumption. */
+        public String cardId;
+        /** @description Card type or developer name. */
+        public String cardName;
+        /** @description Metered unit type (e.g., Flex Credits, Data Services Credits). */
+        public String unitType;
+        /** @description Billing period start date string. */
+        public String periodStart;
+        /** @description Billing period end date string. */
+        public String periodEnd;
+        /** @description Entitled units on this card (null if omitted). */
+        public Decimal entitledUnits;
+        /** @description Consumed units on this card (null if omitted). */
+        public Decimal consumedUnits;
+        /** @description Remaining units on this card (null if unavailable). */
+        public Decimal remainingUnits;
     }
 
     /**
      * @description Digital Wallet consumption card summary retrieved via computeConsumption.
      */
     public class DigitalWalletCardSnapshot {
-        /**
-         * @description Indicates whether Digital Wallet computeConsumption returned live entitlement data.
-         */
-        @AuraEnabled public Boolean available { get; set; }
-        /**
-         * @description Target consumption card identifier (e.g., FLEX_CREDITS).
-         */
-        @AuraEnabled public String cardType { get; set; }
-        /**
-         * @description Total entitled Flex Credits on the consumption card.
-         */
-        @AuraEnabled public Decimal entitledCredits { get; set; }
-        /**
-         * @description Total Flex Credits consumed to date on the card.
-         */
-        @AuraEnabled public Decimal consumedCredits { get; set; }
-        /**
-         * @description Remaining non-negative Flex Credit balance on the card.
-         */
-        @AuraEnabled public Decimal remainingCredits { get; set; }
-        /**
-         * @description Percentage of entitled Flex Credits consumed (0-100+).
-         */
-        @AuraEnabled public Decimal burnPercentage { get; set; }
-        /**
-         * @description Estimated USD value of remaining Flex Credits at standard rate.
-         */
-        @AuraEnabled public Decimal estimatedRemainingUsd { get; set; }
-        /**
-         * @description Diagnostic or synchronization status message for UI display.
-         */
-        @AuraEnabled public String statusNote { get; set; }
-        /**
-         * @description UTC timestamp when the Digital Wallet snapshot was captured.
-         */
-        @AuraEnabled public Datetime retrievedAt { get; set; }
+        /** @description Indicates whether Digital Wallet computeConsumption returned verified card data. */
+        public Boolean available;
+        /** @description Explicit status: OK or UNVERIFIED_OR_MISSING_CARDS. */
+        public String status;
+        /** @description Target consumption card identifier (e.g., FLEX_CREDITS). */
+        public String cardType;
+        /** @description Unit type(s) observed across matched cards. */
+        public String unitType;
+        /** @description Billing period window(s) observed across matched cards. */
+        public String periodWindow;
+        /** @description Total entitled credits across matched cards (null when unverified). */
+        public Decimal entitledCredits;
+        /** @description Total consumed credits across matched cards (null when unverified). */
+        public Decimal consumedCredits;
+        /** @description Remaining credit balance across matched cards (null when unverified). */
+        public Decimal remainingCredits;
+        /** @description Percentage of entitled credits consumed (null when unverified). */
+        public Decimal burnPercentage;
+        /** @description Reference USD value of remaining credits (null when unverified). */
+        public Decimal estimatedRemainingUsd;
+        /** @description All parsed ConsumptionCard entries from the computeConsumption cards array. */
+        public List<ConsumptionCardDetail> parsedCards;
+        /** @description Diagnostic or synchronization status message for UI display. */
+        public String statusNote;
+        /** @description UTC timestamp when the Digital Wallet snapshot was captured. */
+        public Datetime retrievedAt;
 
         /**
-         * @description Initializes a safe unavailable snapshot with zero balances.
+         * @description Initializes an unverified snapshot with null balances (never fakes zero).
          */
         public DigitalWalletCardSnapshot() {
             this.available = false;
-            this.entitledCredits = 0;
-            this.consumedCredits = 0;
-            this.remainingCredits = 0;
-            this.burnPercentage = 0;
-            this.estimatedRemainingUsd = 0;
+            this.status = DigitalWalletCardParser.STATUS_UNVERIFIED;
+            this.parsedCards = new List<ConsumptionCardDetail>();
             this.retrievedAt = Datetime.now();
         }
     }
 
     /**
-     * @description Forensic burn-rate anomaly flagged by Layer 3 analysis.
+     * @description Forensic burn-rate anomaly flagged by aggregated Layer 3 analysis.
      */
     public class BurnRateAnomaly {
-        /**
-         * @description API name of the anomalous bot or metered resource.
-         */
-        @AuraEnabled public String resourceApiName { get; set; }
-        /**
-         * @description UTC date of the observed anomaly.
-         */
-        @AuraEnabled public String eventDate { get; set; }
-        /**
-         * @description Machine-readable anomaly code (e.g., RUNAWAY_BURN_SPIKE, TRIGGER_10X_CASCADE).
-         */
-        @AuraEnabled public String anomalyCode { get; set; }
-        /**
-         * @description Severity tier assigned to the anomaly (HIGH or CRITICAL).
-         */
-        @AuraEnabled public String severity { get; set; }
-        /**
-         * @description Observed Flex Credits consumed during the anomalous bucket.
-         */
-        @AuraEnabled public Decimal observedCredits { get; set; }
-        /**
-         * @description Expected baseline Flex Credits used for ratio computation.
-         */
-        @AuraEnabled public Decimal baselineCredits { get; set; }
-        /**
-         * @description Multiplier ratio of observed credits divided by baseline credits.
-         */
-        @AuraEnabled public Decimal spikeRatio { get; set; }
-        /**
-         * @description Human-readable summary explaining the burn-rate anomaly.
-         */
-        @AuraEnabled public String description { get; set; }
+        /** @description Source Salesforce Organization Id for the anomalous bucket. */
+        public String orgId;
+        /** @description Execution environment (PRODUCTION or SANDBOX) for the anomalous bucket. */
+        public String environmentType;
+        /** @description API name of the anomalous bot or metered resource. */
+        public String resourceApiName;
+        /** @description UTC date of the observed anomaly (YYYY-MM-DD). */
+        public String eventDate;
+        /** @description Machine-readable anomaly code (e.g., RUNAWAY_BURN_SPIKE, TRIGGER_10X_CASCADE). */
+        public String anomalyCode;
+        /** @description Severity tier assigned to the anomaly (HIGH or CRITICAL). */
+        public String severity;
+        /** @description Observed aggregated Flex Credits consumed during the bucket. */
+        public Decimal observedCredits;
+        /** @description Expected baseline Flex Credits used for ratio computation. */
+        public Decimal baselineCredits;
+        /** @description Multiplier ratio of observed credits divided by baseline credits. */
+        public Decimal spikeRatio;
+        /** @description Human-readable summary explaining the burn-rate anomaly. */
+        public String description;
     }
 
     /**
@@ -181,12 +258,49 @@ public with sharing class DigitalWalletTelemetryService {
     }
 
     /**
-     * @description Queries TenantEnrichedUsageEvent__dll for a validated UTC date range and optional bot filter.
-     *              All SQL literals are strictly type-derived (Date -> ISO string, regex-validated identifier)
-     *              and checked against DefaultSqlQueryGateway.validateReadOnlyTelemetrySql.
+     * @description Returns the most recent TelemetryResult metadata produced by this service instance.
+     * @return Last TelemetryResult, or null if no query has executed yet.
+     */
+    public TelemetryResult getLastTelemetryResult() {
+        return this.lastTelemetryResult;
+    }
+
+    /**
+     * @description Queries TenantEnrichedUsageEvent__dll with pagination and explicit TelemetryResult status.
+     * @param options TelemetryQueryOptions specifying dates, org/bot filters, pagination, and column mapping.
+     * @return TelemetryResult carrying explicit status (OK, ERROR, INSUFFICIENT_PERMISSION, STALE_DATA, NO_DATA).
+     */
+    public TelemetryResult queryUsageTelemetry(TelemetryQueryOptions options) {
+        TelemetryQueryOptions safeOpts = DigitalWalletSqlBuilder.normalizeOptions(options);
+        TelemetryResult result = new TelemetryResult();
+        fetchPages(safeOpts, result);
+        if (result.status != 'ERROR' && result.status != 'INSUFFICIENT_PERMISSION') {
+            DigitalWalletTelemetryHelper.finalizeStatus(result, safeOpts);
+        }
+        this.lastTelemetryResult = result;
+        return result;
+    }
+
+    /**
+     * @description Convenience overload returning explicit TelemetryResult for a date range and optional bot filter.
      * @param startDate        Inclusive UTC start date.
      * @param endDate          Inclusive UTC end date.
-     * @param botApiNameFilter Optional Bot API Name filter (must pass strict identifier regex).
+     * @param botApiNameFilter Optional Bot API Name filter.
+     * @return TelemetryResult with explicit status and normalized rows.
+     */
+    public TelemetryResult queryUsageTelemetry(Date startDate, Date endDate, String botApiNameFilter) {
+        TelemetryQueryOptions opts = new TelemetryQueryOptions();
+        opts.startDate = startDate;
+        opts.endDate = endDate;
+        opts.botApiNameFilter = botApiNameFilter;
+        return queryUsageTelemetry(opts);
+    }
+
+    /**
+     * @description Backwards-compatible wrapper returning normalized TelemetryUsageRow items.
+     * @param startDate        Inclusive UTC start date.
+     * @param endDate          Inclusive UTC end date.
+     * @param botApiNameFilter Optional Bot API Name filter.
      * @return List of TelemetryUsageRow items.
      */
     public List<TelemetryUsageRow> getUsageTelemetryFromDlo(
@@ -194,70 +308,35 @@ public with sharing class DigitalWalletTelemetryService {
         Date endDate,
         String botApiNameFilter
     ) {
-        Date safeStart = (startDate == null) ? Date.today().addDays(-30) : startDate;
-        Date safeEnd = (endDate == null) ? Date.today() : endDate;
-        if (safeEnd < safeStart) {
-            Date swap = safeStart;
-            safeStart = safeEnd;
-            safeEnd = swap;
-        }
-
-        String startIso = String.valueOf(safeStart);
-        String endIso = String.valueOf(safeEnd);
-        String ansiSql = buildTelemetrySql(startIso, endIso, botApiNameFilter);
-
-        Map<String, Object> bindMetadata = new Map<String, Object>{
-            'startDate' => startIso,
-            'endDate' => endIso,
-            'botApiNameFilter' => botApiNameFilter,
-            'dataSpace' => 'default'
-        };
-
-        List<Map<String, Object>> rawRows = this.sqlGateway.executeDataCloudSql(ansiSql, bindMetadata);
-        return DigitalWalletTelemetryHelper.mapUsageRows(rawRows);
+        return queryUsageTelemetry(startDate, endDate, botApiNameFilter).rows;
     }
 
     /**
      * @description Retrieves Digital Wallet card consumption summary via native 'computeConsumption' action.
-     * @param consumptionCardType Target card type (e.g., 'FLEX_CREDITS', 'DATA_360_CREDITS').
-     * @return DigitalWalletCardSnapshot populated with entitled/consumed/remaining credits.
+     * @param consumptionCardType Target card type (e.g., 'FLEX_CREDITS', 'DATA_360_CREDITS', or 'ALL').
+     * @return DigitalWalletCardSnapshot populated with verified card balances or UNVERIFIED_OR_MISSING_CARDS.
      */
     public DigitalWalletCardSnapshot getDigitalWalletCards(String consumptionCardType) {
-        String safeCardType = String.isBlank(consumptionCardType) ? 'FLEX_CREDITS' : consumptionCardType.trim();
-        if (!DefaultSqlQueryGateway.isSafeIdentifier(safeCardType)) {
-            safeCardType = 'FLEX_CREDITS';
-        }
-        Map<String, Object> inputs = new Map<String, Object>{
-            'consumptionCardType' => safeCardType
-        };
-        Map<String, Object> outputs = this.sqlGateway.invokeComputeConsumption(inputs);
-        return DigitalWalletTelemetryHelper.buildWalletSnapshot(safeCardType, outputs);
+        String candidate = String.isBlank(consumptionCardType) ? 'FLEX_CREDITS' : consumptionCardType.trim();
+        String safeCardType = DefaultSqlQueryGateway.isSafeIdentifier(candidate) ? candidate : 'FLEX_CREDITS';
+        Map<String, Object> outputs = this.sqlGateway.invokeComputeConsumption(
+            new Map<String, Object>{ 'consumptionCardType' => safeCardType }
+        );
+        return DigitalWalletCardParser.parseWalletSnapshot(safeCardType, outputs);
     }
 
     /**
-     * @description Detects runaway spikes (>3x baseline) and Flow/Trigger 10x multiplier anomalies.
-     * @param rows                  Telemetry usage rows to inspect.
-     * @param baselineDailyCredits  Expected daily baseline Flex Credits per agent.
+     * @description Aggregates usage rows per (orgId, environmentType, resourceApiName, eventDate)
+     *              before detecting runaway spikes (>=3x baseline) and 10x trigger cascade anomalies.
+     * @param rows                 Telemetry usage rows to aggregate and inspect.
+     * @param baselineDailyCredits Expected daily baseline Flex Credits per agent.
      * @return List of detected BurnRateAnomaly findings.
      */
     public List<BurnRateAnomaly> detectBurnRateAnomalies(
         List<TelemetryUsageRow> rows,
         Decimal baselineDailyCredits
     ) {
-        List<BurnRateAnomaly> anomalies = new List<BurnRateAnomaly>();
-        if (rows == null || rows.isEmpty()) {
-            return anomalies;
-        }
-        Decimal safeBaseline = (baselineDailyCredits == null || baselineDailyCredits <= 0)
-            ? 5000
-            : baselineDailyCredits;
-
-        for (TelemetryUsageRow row : rows) {
-            if (row != null) {
-                inspectRowAnomalies(row, safeBaseline, anomalies);
-            }
-        }
-        return anomalies;
+        return DigitalWalletAnomalyHelper.detectAnomalies(rows, baselineDailyCredits);
     }
 
     /**
@@ -268,71 +347,61 @@ public with sharing class DigitalWalletTelemetryService {
         return this.sqlGateway.isTelemetryDloAccessible();
     }
 
-    private static String buildTelemetrySql(String startIso, String endIso, String botApiNameFilter) {
-        String whereClause =
-            'WHERE EventDate__c >= \'' + startIso + '\' AND EventDate__c <= \'' + endIso + '\'';
-        if (String.isNotBlank(botApiNameFilter)) {
-            String trimmedFilter = botApiNameFilter.trim();
-            if (!DefaultSqlQueryGateway.isSafeIdentifier(trimmedFilter)) {
-                throw new DefaultSqlQueryGateway.SqlSecurityException(
-                    'Invalid botApiNameFilter format. Only alphanumeric, underscore, and hyphen characters are allowed.'
-                );
+    private void fetchPages(TelemetryQueryOptions opts, TelemetryResult result) {
+        Integer pageSize = DigitalWalletSqlBuilder.clampPageSize(opts.pageSize);
+        Integer maxPages = Math.min(20, (opts.maxPages == null || opts.maxPages <= 0) ? DEFAULT_MAX_PAGES : opts.maxPages);
+        Integer currentOffset = Math.max(0, opts.offset == null ? 0 : opts.offset);
+
+        for (Integer page = 0; page < maxPages; page++) {
+            List<Map<String, Object>> pageRows = executePageQuery(
+                DigitalWalletSqlBuilder.buildTelemetrySql(opts, currentOffset),
+                opts,
+                result
+            );
+            if (result.status == 'ERROR' || result.status == 'INSUFFICIENT_PERMISSION') {
+                return;
             }
-            whereClause += ' AND ResourceApiName__c = \'' + trimmedFilter + '\'';
+            List<TelemetryUsageRow> mapped = DigitalWalletTelemetryHelper.mapUsageRows(pageRows);
+            result.rows.addAll(mapped);
+            currentOffset += pageRows.size();
+            if (pageRows.size() < pageSize) {
+                result.hasMore = false;
+                return;
+            }
+            result.hasMore = (page == maxPages - 1);
+            result.nextOffset = currentOffset;
+            result.nextCursor = mapped.isEmpty() ? null : mapped[mapped.size() - 1].eventTime;
         }
-
-        String ansiSql =
-            'SELECT EventDate__c, ResourceApiName__c, ActionType__c, CostCenter__c, UsageCategory__c, ' +
-            'EnvironmentType__c, CorrelationKey__c, SUM(ActionCount__c) AS TotalActions, ' +
-            'SUM(CreditsConsumed__c) AS TotalCredits, MAX(BilledUnitPriceUsd__c) AS UnitPriceUsd, ' +
-            'MAX(TriggeredFlowFlag__c) AS TriggeredFlow ' +
-            'FROM TenantEnrichedUsageEvent__dll ' +
-            whereClause + ' ' +
-            'GROUP BY EventDate__c, ResourceApiName__c, ActionType__c, CostCenter__c, UsageCategory__c, ' +
-            'EnvironmentType__c, CorrelationKey__c ' +
-            'ORDER BY EventDate__c DESC LIMIT 2000';
-
-        DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(ansiSql);
-        return ansiSql;
     }
 
-    private static void inspectRowAnomalies(
-        TelemetryUsageRow row,
-        Decimal safeBaseline,
-        List<BurnRateAnomaly> anomalies
+    private List<Map<String, Object>> executePageQuery(
+        String ansiSql,
+        TelemetryQueryOptions opts,
+        TelemetryResult result
     ) {
-        Decimal observed = row.creditsConsumed == null ? 0 : row.creditsConsumed;
-        Decimal ratio = (observed / safeBaseline).setScale(2);
-
-        if (ratio >= DEFAULT_ANOMALY_MULTIPLIER) {
-            BurnRateAnomaly spike = new BurnRateAnomaly();
-            spike.resourceApiName = row.resourceApiName;
-            spike.eventDate = row.eventDate;
-            spike.anomalyCode = 'RUNAWAY_BURN_SPIKE';
-            spike.severity = (ratio >= 6.0) ? 'CRITICAL' : 'HIGH';
-            spike.observedCredits = observed;
-            spike.baselineCredits = safeBaseline;
-            spike.spikeRatio = ratio;
-            spike.description = 'Observed ' + observed.setScale(0) + ' Flex Credits (' + ratio
-                + 'x daily baseline of ' + safeBaseline.setScale(0) + ').';
-            anomalies.add(spike);
-        }
-
-        if (row.triggeredDownstreamFlow == true
-            && row.actionCount != null
-            && row.actionCount > 0
-            && (observed / row.actionCount) >= 18) {
-            BurnRateAnomaly trap = new BurnRateAnomaly();
-            trap.resourceApiName = row.resourceApiName;
-            trap.eventDate = row.eventDate;
-            trap.anomalyCode = 'TRIGGER_10X_CASCADE';
-            trap.severity = 'HIGH';
-            trap.observedCredits = observed;
-            trap.baselineCredits = row.actionCount * 2;
-            trap.spikeRatio = (observed / (row.actionCount * 2)).setScale(2);
-            trap.description = 'Downstream Flow/Apex trigger cascade escalated simple actions to '
-                + (observed / row.actionCount).setScale(1) + ' credits/action (10x billing trap).';
-            anomalies.add(trap);
+        Map<String, Object> bindMetadata = new Map<String, Object>{
+            'startDate' => String.valueOf(opts.startDate),
+            'endDate' => String.valueOf(opts.endDate),
+            'botApiNameFilter' => opts.botApiNameFilter,
+            'orgIdFilter' => opts.orgIdFilter,
+            'dataSpace' => String.isBlank(opts.dataSpace) ? 'default' : opts.dataSpace
+        };
+        try {
+            List<Map<String, Object>> rows = this.sqlGateway.executeDataCloudSql(ansiSql, bindMetadata);
+            if (this.sqlGateway instanceof DefaultSqlQueryGateway) {
+                DefaultSqlQueryGateway prodGw = (DefaultSqlQueryGateway) this.sqlGateway;
+                if (prodGw.lastQueryStatus == 'ERROR' || prodGw.lastQueryStatus == 'INSUFFICIENT_PERMISSION') {
+                    result.status = prodGw.lastQueryStatus;
+                    result.statusDetail = prodGw.lastQueryError;
+                }
+            }
+            return rows == null ? new List<Map<String, Object>>() : rows;
+        } catch (DefaultSqlQueryGateway.SqlSecurityException secEx) {
+            throw secEx;
+        } catch (Exception ex) {
+            result.status = DefaultSqlQueryGateway.classifyMessageStatus(ex.getMessage());
+            result.statusDetail = String.valueOf(ex.getMessage()).left(240);
+            return new List<Map<String, Object>>();
         }
     }
 }

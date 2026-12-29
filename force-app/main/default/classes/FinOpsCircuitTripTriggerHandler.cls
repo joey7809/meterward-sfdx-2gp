@@ -1,10 +1,15 @@
 /**
  * @description Bulkified handler for FinOps_Circuit_Trip__e Platform Events.
  *              Deduplicates concurrent circuit trips by Bot API Name + BotVersion Id and enqueues
- *              a single AgentKillSwitchQueueable job to guarantee zero MIXED_DML_OPERATION
- *              and respect Salesforce asynchronous queueable governor limits.
+ *              a single AgentKillSwitchQueueable job (which independently re-verifies freshness,
+ *              policy, breach/authority, and BotVersion identity). When the Queueable governor
+ *              limit is exhausted, writes explicit DEFERRED_QUEUEABLE_LIMIT audit logs instead
+ *              of silently dropping deactivation requests.
  */
 public with sharing class FinOpsCircuitTripTriggerHandler {
+
+    @TestVisible
+    private static Boolean testForceQueueableLimitExhausted = false;
 
     /**
      * @description Handles after-insert Platform Event batch from FinOpsCircuitTripTrigger.
@@ -25,11 +30,37 @@ public with sharing class FinOpsCircuitTripTriggerHandler {
             }
         }
 
-        if (!deduplicatedRequests.isEmpty() && Limits.getQueueableJobs() < Limits.getLimitQueueableJobs()) {
-            System.enqueueJob(new AgentKillSwitchQueueable(deduplicatedRequests.values()));
+        if (!deduplicatedRequests.isEmpty()) {
+            Boolean queueableAvailable = Limits.getQueueableJobs() < Limits.getLimitQueueableJobs()
+                && !(Test.isRunningTest() && testForceQueueableLimitExhausted == true);
+            if (queueableAvailable) {
+                System.enqueueJob(new AgentKillSwitchQueueable(deduplicatedRequests.values()));
+            } else {
+                logDeferredQueueableLimit(deduplicatedRequests.values());
+            }
         }
 
         FinOpsAlertDispatcher.notifyTrips(events);
+    }
+
+    private static void logDeferredQueueableLimit(List<AgentKillSwitchQueueable.KillSwitchRequest> deferred) {
+        if (deferred.isEmpty() || !Schema.sObjectType.FinOps_Audit_Log__c.isCreateable()) {
+            return;
+        }
+        List<FinOps_Audit_Log__c> logs = new List<FinOps_Audit_Log__c>();
+        for (AgentKillSwitchQueueable.KillSwitchRequest req : deferred) {
+            AgentKillSwitchHelper.AuditLogSpec spec = new AgentKillSwitchHelper.AuditLogSpec();
+            spec.botName = String.isBlank(req.botApiName) ? 'UNSPECIFIED_BOT' : req.botApiName.left(80);
+            spec.eventType = 'BOT_DEACTIVATION_SKIPPED';
+            spec.severity = 'CRITICAL';
+            spec.actionTaken = 'DEFERRED_QUEUEABLE_LIMIT: Queueable governor limit exhausted; Layer 2 deactivation deferred.';
+            spec.reasonDetail = '[DEFERRED_QUEUEABLE_LIMIT] Layer 1 durable block remains active. Original trigger: '
+                + String.valueOf(req.tripReason);
+            spec.latencyMs = 0;
+            logs.add(AgentKillSwitchHelper.buildAuditLog(req, spec));
+        }
+        SObjectAccessDecision dec = Security.stripInaccessible(AccessType.CREATABLE, logs);
+        Database.insert(dec.getRecords(), false, AccessLevel.USER_MODE);
     }
 
     private static String buildDedupeKey(FinOps_Circuit_Trip__e evt) {
@@ -45,12 +76,12 @@ public with sharing class FinOpsCircuitTripTriggerHandler {
         req.policyDeveloperName = evt.Policy_Developer_Name__c;
         req.tripReason = evt.Trip_Reason__c;
         req.actionMode = evt.Action_Mode__c;
-        req.autoKillRequested = (evt.Auto_Kill_Requested__c == true || evt.Action_Mode__c == 'HARD_STOP_AND_KILL');
+        req.autoKillRequested = (evt.Auto_Kill_Requested__c == true);
         req.observedCredits = evt.Observed_Credits__c;
         req.creditCap = evt.Credit_Cap__c;
         req.correlationId = evt.Correlation_Id__c;
         req.triggeredByUserId = tryParseId(evt.Triggered_By_User_Id__c);
-        req.trippedAt = evt.Tripped_At__c == null ? Datetime.now() : evt.Tripped_At__c;
+        req.trippedAt = evt.Tripped_At__c;
         return req;
     }
 

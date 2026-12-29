@@ -4,9 +4,10 @@
       "path": "force-app",
       "default": true,
       "package": "MeterWard FinOps Guard Core",
-      "versionName": "Spring 26 GA — MeterWard v2.5.0",
-      "versionNumber": "2.5.0.NEXT",
-      "versionDescription": "100% On-Platform Zero-Egress Zero-ECA Agentforce and Data 360 FinOps Guardrail, 3-Layer Circuit Breaker, CFO Chargeback, and Forensic Invoice Dispute 2GP Core Package (No Data Kit)."
+      "versionName": "Spring 26 — MeterWard v2.5.1-rc1",
+      "versionNumber": "2.5.1.NEXT",
+      "versionDescription": "On-Platform Zero-Egress Agentforce and Data 360 FinOps Guardrail, Durable Atomic Budget Reservation, Layer 2 Kill-Switch Verification, CFO Chargeback, and Forensic Invoice Review 2GP Core Package.",
+      "postInstallScript": "FinOpsPostInstallHandler"
     }
   ],
   "name": "MeterWard-sfdx-2gp-apex-core",

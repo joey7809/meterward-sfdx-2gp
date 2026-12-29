@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Flow xmlns="http://soap.sforce.com/2006/04/metadata">
     <actionCalls>
-        <description>Invokes MeterWard Layer 1 inline guardrail (FinOpsGuardrailService.evaluateGuardrail) to evaluate Agentforce Flex Credit budget caps in under 50ms with zero extra credits.</description>
+        <description>Invokes MeterWard Layer 1 inline guardrail (FinOpsGuardrailService.evaluateGuardrail) to evaluate configured Agentforce Flex Credit budget policies on-platform.</description>
         <name>Evaluate_FinOps_Guardrail</name>
         <label>Evaluate FinOps Guardrail</label>
         <locationX>176</locationX>
@@ -9,7 +9,7 @@
         <actionName>FinOpsGuardrailService</actionName>
         <actionType>apex</actionType>
         <faultConnector>
-            <targetReference>Handle_Guardrail_Fault</targetReference>
+            <targetReference>Check_Fail_Closed_Mode</targetReference>
         </faultConnector>
         <flowTransactionModel>CurrentTransaction</flowTransactionModel>
         <inputParameters>
@@ -40,6 +40,12 @@
             <name>correlationId</name>
             <value>
                 <elementReference>correlationId</elementReference>
+            </value>
+        </inputParameters>
+        <inputParameters>
+            <name>enforceFailClosed</name>
+            <value>
+                <elementReference>enforceFailClosed</elementReference>
             </value>
         </inputParameters>
         <inputParameters>
@@ -80,11 +86,11 @@
     </actionCalls>
     <apiVersion>65.0</apiVersion>
     <assignments>
-        <description>Fail-safe fault handler populating deterministic blocked outputs if the MeterWard guardrail Apex action encounters an unexpected runtime exception.</description>
-        <name>Handle_Guardrail_Fault</name>
-        <label>Handle Guardrail Fault</label>
+        <description>Opt-in fail-closed fault handler populating sanitized blocked outputs without exposing internal Flow fault messages.</description>
+        <name>Handle_Guardrail_Fault_Fail_Closed</name>
+        <label>Handle Guardrail Fault (Fail-Closed)</label>
         <locationX>440</locationX>
-        <locationY>242</locationY>
+        <locationY>350</locationY>
         <assignmentItems>
             <assignToReference>allowed</assignToReference>
             <operator>Assign</operator>
@@ -131,11 +137,94 @@
             <assignToReference>reason</assignToReference>
             <operator>Assign</operator>
             <value>
-                <elementReference>$Flow.FaultMessage</elementReference>
+                <stringValue>Guardrail evaluation error paused execution in opt-in fail-closed mode.</stringValue>
             </value>
         </assignmentItems>
     </assignments>
-    <description>Prebuilt Zero-Egress Autolaunched Subflow wrapping FinOpsGuardrailService.evaluateGuardrail so Salesforce Admins can drop Layer 1 Agentforce Flex Credit budget protection into any Flow or Agentforce Topic without writing Apex.</description>
+    <assignments>
+        <description>Default Observe-Only fault handler allowing execution safely without leaking internal Flow fault details or tripping circuits.</description>
+        <name>Handle_Guardrail_Fault_Observe_Only</name>
+        <label>Handle Guardrail Fault (Observe-Only Safe Bypass)</label>
+        <locationX>704</locationX>
+        <locationY>350</locationY>
+        <assignmentItems>
+            <assignToReference>allowed</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <booleanValue>true</booleanValue>
+            </value>
+        </assignmentItems>
+        <assignmentItems>
+            <assignToReference>circuitTripped</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <booleanValue>false</booleanValue>
+            </value>
+        </assignmentItems>
+        <assignmentItems>
+            <assignToReference>decision</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <stringValue>OBSERVE_ERROR_BYPASS</stringValue>
+            </value>
+        </assignmentItems>
+        <assignmentItems>
+            <assignToReference>estimatedCostUsd</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <numberValue>0.0</numberValue>
+            </value>
+        </assignmentItems>
+        <assignmentItems>
+            <assignToReference>estimatedCredits</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <numberValue>0.0</numberValue>
+            </value>
+        </assignmentItems>
+        <assignmentItems>
+            <assignToReference>fallbackMessage</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <stringValue></stringValue>
+            </value>
+        </assignmentItems>
+        <assignmentItems>
+            <assignToReference>reason</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <stringValue>Guardrail evaluation error bypassed safely in Observe-Only mode.</stringValue>
+            </value>
+        </assignmentItems>
+    </assignments>
+    <decisions>
+        <description>Routes guardrail runtime faults to Observe-Only safe bypass by default or opt-in fail-closed blocking when enforceFailClosed is true.</description>
+        <name>Check_Fail_Closed_Mode</name>
+        <label>Check Fail-Closed Mode</label>
+        <locationX>572</locationX>
+        <locationY>242</locationY>
+        <defaultConnector>
+            <targetReference>Handle_Guardrail_Fault_Observe_Only</targetReference>
+        </defaultConnector>
+        <defaultConnectorLabel>Observe-Only Safe Bypass</defaultConnectorLabel>
+        <rules>
+            <description>Blocks execution with a generic sanitized reason when the caller explicitly opted into fail-closed fault handling.</description>
+            <name>Fail_Closed_Opt_In</name>
+            <conditionLogic>and</conditionLogic>
+            <conditions>
+                <leftValueReference>enforceFailClosed</leftValueReference>
+                <operator>EqualTo</operator>
+                <rightValue>
+                    <booleanValue>true</booleanValue>
+                </rightValue>
+            </conditions>
+            <connector>
+                <targetReference>Handle_Guardrail_Fault_Fail_Closed</targetReference>
+            </connector>
+            <label>Fail-Closed Opt-In</label>
+        </rules>
+    </decisions>
+    <description>Prebuilt Zero-Egress Autolaunched Subflow wrapping FinOpsGuardrailService.evaluateGuardrail so Salesforce Admins can drop Layer 1 Agentforce Flex Credit budget protection into any Flow or Agentforce Topic with Observe-Only fault safety by default.</description>
     <interviewLabel>MeterWard Budget Check Subflow {!$Flow.CurrentDateTime}</interviewLabel>
     <label>MeterWard Budget Check Subflow</label>
     <processMetadataValues>
@@ -206,7 +295,7 @@
         <isOutput>false</isOutput>
     </variables>
     <variables>
-        <description>Optional 18-character BotVersion Id used by Layer 2 auto-kill when a hard stop trips.</description>
+        <description>Optional 18-character BotVersion Id used by Layer 2 auto-kill when a verified hard stop trips.</description>
         <name>botVersionId</name>
         <dataType>String</dataType>
         <isCollection>false</isCollection>
@@ -230,7 +319,7 @@
         <isOutput>false</isOutput>
     </variables>
     <variables>
-        <description>Guardrail decision token: ALLOWED, THROTTLED, BLOCKED, MONITOR_WARNING, or ALLOWLIST_BYPASS.</description>
+        <description>Guardrail decision token: ALLOWED, THROTTLED, BLOCKED, MONITOR_WARNING, ALLOWLIST_BYPASS, or OBSERVE_ERROR_BYPASS.</description>
         <name>decision</name>
         <dataType>String</dataType>
         <isCollection>false</isCollection>
@@ -238,7 +327,18 @@
         <isOutput>true</isOutput>
     </variables>
     <variables>
-        <description>Estimated USD cost for this invocation based on the active Flex Credit rate card.</description>
+        <description>Opt-in fail-closed toggle for guardrail runtime faults. Defaults to false (Observe-Only safe bypass).</description>
+        <name>enforceFailClosed</name>
+        <dataType>Boolean</dataType>
+        <isCollection>false</isCollection>
+        <isInput>true</isInput>
+        <isOutput>false</isOutput>
+        <value>
+            <booleanValue>false</booleanValue>
+        </value>
+    </variables>
+    <variables>
+        <description>Estimated USD cost for this invocation based on the configured Flex Credit rate card.</description>
         <name>estimatedCostUsd</name>
         <dataType>Number</dataType>
         <isCollection>false</isCollection>
@@ -247,7 +347,7 @@
         <scale>6</scale>
     </variables>
     <variables>
-        <description>Estimated Flex Credits consumed by this invocation including any 10x trigger cascade multiplier.</description>
+        <description>Estimated Flex Credits consumed by this invocation including any configured trigger cascade multiplier.</description>
         <name>estimatedCredits</name>
         <dataType>Number</dataType>
         <isCollection>false</isCollection>
@@ -264,7 +364,7 @@
         <isOutput>true</isOutput>
     </variables>
     <variables>
-        <description>Human-readable explanation of the guardrail decision or runtime fault detail.</description>
+        <description>Human-readable sanitized explanation of the guardrail decision.</description>
         <name>reason</name>
         <dataType>String</dataType>
         <isCollection>false</isCollection>
@@ -272,7 +372,7 @@
         <isOutput>true</isOutput>
     </variables>
     <variables>
-        <description>Set true when the agent action triggers downstream Flow or Apex automation to meter the 10x cascade multiplier.</description>
+        <description>Set true when the agent action triggers downstream Flow or Apex automation to meter the configured cascade multiplier.</description>
         <name>triggersFlowOrApex</name>
         <dataType>Boolean</dataType>
         <isCollection>false</isCollection>

@@ -1,7 +1,7 @@
 /**
- * @description Supporting helper for AgentKillSwitchQueueable providing bulk BotVersion
- *              resolution, structured FinOps_Audit_Log__c construction, and Hierarchy Custom
- *              Setting circuit state persistence under strict with sharing and USER_MODE.
+ * @description Supporting helper for AgentKillSwitchQueueable providing structured
+ *              FinOps_Audit_Log__c construction and bot-scoped Hierarchy Custom Setting
+ *              circuit state persistence under strict with sharing and USER_MODE.
  */
 public with sharing class AgentKillSwitchHelper {
 
@@ -18,47 +18,7 @@ public with sharing class AgentKillSwitchHelper {
     }
 
     /**
-     * @description Resolves active BotVersion Ids in bulk for kill-switch requests missing a valid Id.
-     * @param requests Kill-switch request batch to inspect.
-     * @return Map of lowercased Bot API names to active BotVersion Ids.
-     */
-    public static Map<String, Id> resolveMissingBotVersions(
-        List<AgentKillSwitchQueueable.KillSwitchRequest> requests
-    ) {
-        Set<String> botsNeedingLookup = new Set<String>();
-        for (AgentKillSwitchQueueable.KillSwitchRequest req : requests) {
-            if (req != null
-                && String.isNotBlank(req.botApiName)
-                && tryParseSalesforceId(req.botVersionId) == null) {
-                botsNeedingLookup.add(req.botApiName.trim());
-            }
-        }
-        return FinOpsGuardrailService.resolveActiveBotVersions(botsNeedingLookup);
-    }
-
-    /**
-     * @description Resolves a valid BotVersion Id from the request or bulk-resolved fallback map.
-     * @param req              Kill-switch request being processed.
-     * @param resolvedVersions Bulk-resolved map of lowercased bot API names to BotVersion Ids.
-     * @return Valid BotVersion Id, or null when unavailable.
-     */
-    public static Id resolveBotVersionId(
-        AgentKillSwitchQueueable.KillSwitchRequest req,
-        Map<String, Id> resolvedVersions
-    ) {
-        Id parsedVersionId = tryParseSalesforceId(req.botVersionId);
-        String normalizedKey = String.isBlank(req.botApiName) ? '' : req.botApiName.left(80).toLowerCase();
-        if (parsedVersionId == null
-            && resolvedVersions != null
-            && resolvedVersions.containsKey(normalizedKey)) {
-            parsedVersionId = resolvedVersions.get(normalizedKey);
-            req.botVersionId = String.valueOf(parsedVersionId);
-        }
-        return parsedVersionId;
-    }
-
-    /**
-     * @description Builds a Layer 2 audit log representing the ConnectApi deactivation outcome.
+     * @description Builds a Layer 2 audit log representing a verified ConnectApi deactivation outcome.
      * @param req     Originating kill-switch request.
      * @param botName Normalized bot API name.
      * @param outcome Result returned by IBotActivationGateway.deactivateBotVersion.
@@ -73,18 +33,23 @@ public with sharing class AgentKillSwitchHelper {
         spec.botName = botName;
         spec.severity = 'CRITICAL';
         if (outcome != null && outcome.success == true) {
+            Boolean alreadyOff = 'ALREADY_INACTIVE'.equalsIgnoreCase(outcome.transitionState);
             spec.eventType = 'BOT_DEACTIVATED';
-            spec.actionTaken = 'Layer 2 Kill Switch succeeded: BotVersion transitioned to InActive.';
+            spec.actionTaken = alreadyOff
+                ? 'Layer 2 Kill Switch confirmed BotVersion was already InActive.'
+                : 'Layer 2 Kill Switch verified BotVersion transitioned to InActive.';
             spec.reasonDetail = 'Trigger reason: ' + req.tripReason
-                + ' | Status: ' + outcome.previousStatus + ' -> ' + outcome.newStatus;
+                + ' | Transition: ' + outcome.transitionState
+                + ' | Observed Status: ' + outcome.previousStatus + ' -> ' + outcome.newStatus;
             spec.latencyMs = outcome.latencyMs;
         } else {
             String errMsg = (outcome == null || String.isBlank(outcome.errorMessage))
                 ? 'Unknown ConnectApi BotVersionActivation failure.'
                 : outcome.errorMessage;
             spec.eventType = 'BOT_DEACTIVATION_FAILED';
-            spec.actionTaken = 'Layer 2 ConnectApi deactivation failed; Layer 1 inline block remains active.';
-            spec.reasonDetail = 'Gateway error: ' + errMsg + ' | Trigger reason: ' + req.tripReason;
+            spec.actionTaken = 'Layer 2 ConnectApi deactivation failed; Layer 1 durable block remains active.';
+            spec.reasonDetail = 'Transition: ' + (outcome == null ? 'FAILED' : outcome.transitionState)
+                + ' | Gateway error: ' + errMsg + ' | Trigger reason: ' + req.tripReason;
             spec.latencyMs = outcome == null ? 0 : outcome.latencyMs;
         }
         return buildAuditLog(req, spec);
@@ -110,6 +75,7 @@ public with sharing class AgentKillSwitchHelper {
             Credits_Observed__c = req.observedCredits,
             Credit_Cap__c = req.creditCap,
             Execution_Layer__c = 'LAYER_2_KILL_SWITCH',
+            Environment_Type__c = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
             Latency_Ms__c = spec.latencyMs == null ? 0 : spec.latencyMs,
             Correlation_Id__c = req.correlationId,
             Actor_User_Id__c = req.triggeredByUserId == null ? UserInfo.getUserId() : req.triggeredByUserId,
@@ -118,8 +84,8 @@ public with sharing class AgentKillSwitchHelper {
     }
 
     /**
-     * @description Persists fallback Hierarchy Custom Setting state for cache-eviction resilience.
-     * @param req Most recent tripped kill-switch request in the batch.
+     * @description Persists fallback Hierarchy Custom Setting state for verified tripped requests only.
+     * @param req Most recent verified tripped kill-switch request in the batch.
      */
     public static void persistCircuitStateSnapshot(AgentKillSwitchQueueable.KillSwitchRequest req) {
         FinOps_Circuit_State__c orgDefault = FinOps_Circuit_State__c.getOrgDefaults();
@@ -156,17 +122,6 @@ public with sharing class AgentKillSwitchHelper {
         targetState.Last_Bot_Version_Id__c = truncateOrNull(req.botVersionId, 18);
         targetState.Daily_Credits_Snapshot__c = req.observedCredits == null ? 0 : req.observedCredits;
         targetState.Active_Bot_Api_Name__c = truncateOrNull(req.botApiName, 80);
-    }
-
-    private static Id tryParseSalesforceId(String rawId) {
-        if (String.isBlank(rawId)) {
-            return null;
-        }
-        try {
-            return Id.valueOf(rawId.trim());
-        } catch (Exception ex) {
-            return null;
-        }
     }
 
     private static String truncateOrNull(String rawValue, Integer maxLength) {
