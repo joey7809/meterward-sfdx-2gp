@@ -13,339 +13,336 @@ public with sharing class FinOpsCommandController {
     @TestVisible
     private static DigitalWalletTelemetryService testTelemetryServiceOverride;
 
+    /**
+     * @description Active alert item displayed in the Command Center executive feed.
+     */
     public class AlertItem {
+        /** @description Record Id of the underlying FinOps_Audit_Log__c event. */
         @AuraEnabled public String id { get; set; }
+        /** @description Alert severity level (CRITICAL or WARNING). */
         @AuraEnabled public String severity { get; set; }
+        /** @description Target BotDefinition / Agentforce API name. */
         @AuraEnabled public String botApiName { get; set; }
+        /** @description Human-readable action or incident summary. */
         @AuraEnabled public String message { get; set; }
+        /** @description UTC timestamp when the alert event occurred. */
         @AuraEnabled public Datetime occurredAt { get; set; }
     }
 
+    /**
+     * @description Namespace-safe audit log row rendered in Command Center activity tables.
+     */
     public class AuditLogDto {
+        /** @description Record Id of the FinOps_Audit_Log__c row. */
         @AuraEnabled public String id { get; set; }
+        /** @description Auto-number name of the audit log record. */
         @AuraEnabled public String name { get; set; }
+        /** @description Target BotDefinition / Agentforce API name. */
         @AuraEnabled public String botApiName { get; set; }
+        /** @description Event classification (e.g., GUARDRAIL_ALLOW, GUARDRAIL_BLOCK). */
         @AuraEnabled public String eventType { get; set; }
+        /** @description Severity classification (INFO, WARNING, CRITICAL). */
         @AuraEnabled public String severity { get; set; }
+        /** @description Enforcement or telemetry action taken by MeterWard. */
         @AuraEnabled public String actionTaken { get; set; }
+        /** @description Execution layer identifier (Layer 1, Layer 2, Layer 3, UI). */
         @AuraEnabled public String executionLayer { get; set; }
+        /** @description Flex Credits observed for the event. */
         @AuraEnabled public Decimal creditsObserved { get; set; }
+        /** @description Estimated USD cost associated with observed credits. */
         @AuraEnabled public Decimal estimatedCostUsd { get; set; }
+        /** @description Measured guardrail execution latency in milliseconds. */
         @AuraEnabled public Long latencyMs { get; set; }
+        /** @description UTC timestamp when the audit event occurred. */
         @AuraEnabled public Datetime occurredAt { get; set; }
     }
 
+    /**
+     * @description Salesforce Data Storage health and retention metrics for MeterWard custom objects.
+     */
     public class StorageHealthDto {
+        /** @description Bounded count of FinOps_Audit_Log__c rows visible to the user. */
         @AuraEnabled public Integer auditLogCount { get; set; }
+        /** @description Bounded count of FinOps_Chargeback_Snapshot__c rows. */
         @AuraEnabled public Integer chargebackRowCount { get; set; }
+        /** @description Bounded count of FinOps_Invoice_Discrepancy__c rows. */
         @AuraEnabled public Integer discrepancyCount { get; set; }
+        /** @description Combined count of tracked MeterWard custom object records. */
         @AuraEnabled public Integer totalRecordsCount { get; set; }
+        /** @description Estimated Salesforce Data Storage usage in kilobytes (2 KB/record). */
         @AuraEnabled public Integer estimatedStorageKb { get; set; }
+        /** @description Active INFO telemetry retention window in days. */
         @AuraEnabled public Integer retentionDays { get; set; }
+        /** @description True when auditLogCount reached the bounded query cap of 10,000 rows. */
         @AuraEnabled public Boolean countCapped { get; set; }
+        /** @description True when the running user has delete permission to run storage purge. */
         @AuraEnabled public Boolean canRunStoragePurge { get; set; }
+        /** @description Storage health badge (OPTIMAL or PRUNE_RECOMMENDED). */
         @AuraEnabled public String healthStatus { get; set; }
     }
 
+    /**
+     * @description Executive Command Center KPI and telemetry summary payload for finOpsCommandCenter LWC.
+     */
     public class CommandCenterSummary {
+        /** @description Normalized lookback timeframe token (24H, 7D, 30D, QTD). */
         @AuraEnabled public String timeframe { get; set; }
+        /** @description Average Flex Credit burn rate per hour over the effective window. */
         @AuraEnabled public Decimal burnRateCreditsPerHour { get; set; }
+        /** @description Average USD burn rate per hour over the effective window. */
         @AuraEnabled public Decimal burnRateUsdPerHour { get; set; }
+        /** @description Flex Credits consumed during the current UTC day. */
         @AuraEnabled public Decimal dailyCreditsConsumed { get; set; }
+        /** @description Flex Credits consumed across the selected lookback window. */
         @AuraEnabled public Decimal windowCreditsConsumed { get; set; }
+        /** @description Flex Credits attributed to Sandbox environments in the window. */
         @AuraEnabled public Decimal sandboxCreditsConsumed { get; set; }
+        /** @description True when executing inside a Salesforce Sandbox org. */
         @AuraEnabled public Boolean sandboxOrgDetected { get; set; }
+        /** @description Aggregate daily Flex Credit cap across active budget policies. */
         @AuraEnabled public Decimal dailyCreditCap { get; set; }
+        /** @description Percentage utilization of the aggregate daily Flex Credit cap. */
         @AuraEnabled public Decimal dailyUtilizationPct { get; set; }
+        /** @description Extrapolated 30-day monthly spend in USD at current burn rate. */
         @AuraEnabled public Decimal projectedMonthlyUsd { get; set; }
+        /** @description Total count of active FinOps_Budget_Policy__mdt policies. */
         @AuraEnabled public Integer activePoliciesCount { get; set; }
+        /** @description Count of active policies configured in MONITOR_ONLY mode. */
         @AuraEnabled public Integer observeOnlyPoliciesCount { get; set; }
+        /** @description Count of active policies marked as allowlisted critical workflows. */
         @AuraEnabled public Integer allowlistedPoliciesCount { get; set; }
+        /** @description Count of agents whose Layer 1 circuit breaker is currently tripped. */
         @AuraEnabled public Integer trippedCircuitsCount { get; set; }
+        /** @description Count of open forensic invoice discrepancies awaiting resolution. */
         @AuraEnabled public Integer openDiscrepanciesCount { get; set; }
+        /** @description Total USD value of open forensic billing discrepancies. */
         @AuraEnabled public Decimal disputedAmountUsd { get; set; }
+        /** @description Status badge for Layer 1 inline Platform Cache guardrails. */
         @AuraEnabled public String layer1Status { get; set; }
+        /** @description Status badge for Layer 2 asynchronous BotVersion kill switch. */
         @AuraEnabled public String layer2Status { get; set; }
+        /** @description Status badge for Layer 3 zero-credit Digital Wallet & DLO telemetry. */
         @AuraEnabled public String layer3Status { get; set; }
+        /** @description Total contracted Flex Credit entitlement from Digital Wallet. */
         @AuraEnabled public Decimal walletEntitledCredits { get; set; }
+        /** @description Total consumed Flex Credits reported by Digital Wallet. */
         @AuraEnabled public Decimal walletConsumedCredits { get; set; }
+        /** @description Remaining Flex Credits reported by Digital Wallet. */
         @AuraEnabled public Decimal walletRemainingCredits { get; set; }
+        /** @description Salesforce Data Storage health summary for MeterWard tables. */
         @AuraEnabled public StorageHealthDto storageHealth { get; set; }
+        /** @description Up to 10 most recent CRITICAL/WARNING alerts. */
         @AuraEnabled public List<AlertItem> activeAlerts { get; set; }
+        /** @description Up to 25 most recent FinOps audit log entries. */
         @AuraEnabled public List<AuditLogDto> recentAuditLogs { get; set; }
     }
 
+    /**
+     * @description Per-agent circuit breaker card DTO feeding agentCircuitBreakerCard LWC.
+     */
     public class AgentCircuitCard {
+        /** @description DeveloperName of the governing FinOps_Budget_Policy__mdt record. */
         @AuraEnabled public String policyDeveloperName { get; set; }
+        /** @description Target BotDefinition / Agentforce API name. */
         @AuraEnabled public String botApiName { get; set; }
+        /** @description Resolved active 18-character BotVersion Id, if available. */
         @AuraEnabled public String botVersionId { get; set; }
+        /** @description Department or cost-center code assigned to the agent. */
         @AuraEnabled public String departmentCostCenter { get; set; }
+        /** @description Policy enforcement mode (MONITOR_ONLY, SOFT_THROTTLE, HARD_STOP, HARD_STOP_AND_KILL). */
         @AuraEnabled public String actionMode { get; set; }
+        /** @description True when Layer 2 BotVersion auto-deactivation is enabled on policy breach. */
         @AuraEnabled public Boolean autoKillEnabled { get; set; }
+        /** @description True when this workflow is allowlisted from hard circuit stops. */
         @AuraEnabled public Boolean isAllowlisted { get; set; }
+        /** @description Configured INFO telemetry retention window in days. */
         @AuraEnabled public Integer retentionDays { get; set; }
+        /** @description True when the Layer 1 circuit breaker is currently tripped. */
         @AuraEnabled public Boolean isTripped { get; set; }
+        /** @description Reason recorded when the circuit breaker tripped. */
         @AuraEnabled public String trippedReason { get; set; }
+        /** @description UTC timestamp when the circuit breaker tripped. */
         @AuraEnabled public Datetime trippedAt { get; set; }
+        /** @description Actions observed for this agent in the current UTC hour bucket. */
         @AuraEnabled public Integer hourlyActionsUsed { get; set; }
+        /** @description Configured maximum hourly actions allowed under policy. */
         @AuraEnabled public Integer hourlyActionCap { get; set; }
+        /** @description Percentage utilization of the hourly action cap. */
         @AuraEnabled public Decimal hourlyUtilizationPct { get; set; }
+        /** @description Flex Credits consumed by this agent in the current UTC day bucket. */
         @AuraEnabled public Decimal dailyCreditsUsed { get; set; }
+        /** @description Configured maximum daily Flex Credits allowed under policy. */
         @AuraEnabled public Decimal dailyCreditCap { get; set; }
+        /** @description Percentage utilization of the daily Flex Credit cap. */
         @AuraEnabled public Decimal dailyUtilizationPct { get; set; }
+        /** @description Display badge for Layer 1 inline latency SLA. */
         @AuraEnabled public String inlineLatencyBadge { get; set; }
+        /** @description Display badge for Layer 2 deactivation latency SLA. */
         @AuraEnabled public String deactivationLatencyBadge { get; set; }
+        /** @description Active counter storage source (PLATFORM_CACHE or CUSTOM_SETTING_FALLBACK). */
         @AuraEnabled public String cacheSource { get; set; }
+        /** @description True when the running user holds Emergency Kill Switch permission. */
         @AuraEnabled public Boolean canManageKillSwitch { get; set; }
     }
 
+    /**
+     * @description Response DTO returned after manual circuit trip or reset actions.
+     */
     public class CircuitActionResult {
+        /** @description True when the circuit breaker action completed successfully. */
         @AuraEnabled public Boolean success { get; set; }
+        /** @description Target BotDefinition / Agentforce API name. */
         @AuraEnabled public String botApiName { get; set; }
+        /** @description Target BotVersion Id, if provided. */
         @AuraEnabled public String botVersionId { get; set; }
+        /** @description Resulting circuit status token (TRIPPED_AND_QUEUED or ARMED). */
         @AuraEnabled public String status { get; set; }
+        /** @description Operator-facing confirmation message. */
         @AuraEnabled public String message { get; set; }
+        /** @description Trace correlation identifier written to cache, events, and audit logs. */
         @AuraEnabled public String correlationId { get; set; }
+        /** @description Elapsed controller execution time in milliseconds. */
         @AuraEnabled public Long latencyMs { get; set; }
     }
 
+    /**
+     * @description Per-cost-center monthly chargeback allocation row for cfoChargebackMatrix LWC.
+     */
     public class ChargebackRow {
+        /** @description Record Id of the FinOps_Chargeback_Snapshot__c snapshot. */
         @AuraEnabled public String id { get; set; }
+        /** @description Billing period formatted as YYYY-MM. */
         @AuraEnabled public String snapshotPeriod { get; set; }
+        /** @description Department cost-center code for GL allocation. */
         @AuraEnabled public String departmentCostCenter { get; set; }
+        /** @description Business unit name mapped to the cost center. */
         @AuraEnabled public String businessUnit { get; set; }
+        /** @description Target BotDefinition / Agentforce API name. */
         @AuraEnabled public String botApiName { get; set; }
+        /** @description Total agent actions allocated to this row. */
         @AuraEnabled public Decimal totalActions { get; set; }
+        /** @description Total Flex Credits allocated to this row. */
         @AuraEnabled public Decimal totalFlexCredits { get; set; }
+        /** @description Allocated USD spend for the billing period. */
         @AuraEnabled public Decimal allocatedCostUsd { get; set; }
+        /** @description Monthly department budget in USD. */
         @AuraEnabled public Decimal budgetUsd { get; set; }
+        /** @description Budget variance in USD (allocated minus budget). */
         @AuraEnabled public Decimal varianceUsd { get; set; }
+        /** @description Recommended Salesforce AI contract pricing model for this workload. */
         @AuraEnabled public String recommendedContractModel { get; set; }
+        /** @description Deterministic FOCUS 1.0 export key. */
         @AuraEnabled public String focusExportKey { get; set; }
     }
 
+    /**
+     * @description Aggregate monthly CFO Chargeback Matrix and contract optimizer payload.
+     */
     public class ChargebackMatrixSummary {
+        /** @description Normalized YYYY-MM billing period. */
         @AuraEnabled public String billingPeriod { get; set; }
+        /** @description Total agent actions across all chargeback rows. */
         @AuraEnabled public Decimal totalActions { get; set; }
+        /** @description Total Flex Credits across all chargeback rows. */
         @AuraEnabled public Decimal totalFlexCredits { get; set; }
+        /** @description Total allocated USD spend across all chargeback rows. */
         @AuraEnabled public Decimal totalAllocatedCostUsd { get; set; }
+        /** @description Total monthly budget in USD across all chargeback rows. */
         @AuraEnabled public Decimal totalBudgetUsd { get; set; }
+        /** @description Total budget variance in USD across all chargeback rows. */
         @AuraEnabled public Decimal totalVarianceUsd { get; set; }
+        /** @description Projected annualized cost under Flex Credits Pay-As-You-Go. */
         @AuraEnabled public Decimal flexPayGoAnnualUsd { get; set; }
+        /** @description Projected annualized cost under Flex Credits Commit Pack. */
         @AuraEnabled public Decimal flexCommitAnnualUsd { get; set; }
+        /** @description Projected annualized cost under Profile Pricing / UE add-on. */
         @AuraEnabled public Decimal profilePricingAnnualUsd { get; set; }
+        /** @description Annualized threshold cost for AELA Enterprise agreement. */
         @AuraEnabled public Decimal aelaThresholdAnnualUsd { get; set; }
+        /** @description Lowest-cost recommended contract model for projected org volume. */
         @AuraEnabled public String recommendedContractModel { get; set; }
+        /** @description Estimated annual savings in USD versus Pay-As-You-Go. */
         @AuraEnabled public Decimal estimatedAnnualSavingsUsd { get; set; }
+        /** @description Formula-safe FOCUS 1.0 CSV export payload. */
         @AuraEnabled public String focusCsvContent { get; set; }
+        /** @description Individual per-department chargeback allocation rows. */
         @AuraEnabled public List<ChargebackRow> rows { get; set; }
     }
 
+    /**
+     * @description Namespace-safe forensic invoice discrepancy row for invoiceDisputeAuditor LWC.
+     */
     public class InvoiceDiscrepancyDto {
+        /** @description Record Id of the FinOps_Invoice_Discrepancy__c record. */
         @AuraEnabled public String id { get; set; }
+        /** @description Auto-number name of the invoice discrepancy record. */
         @AuraEnabled public String name { get; set; }
+        /** @description Audited billing period formatted as YYYY-MM. */
         @AuraEnabled public String auditPeriod { get; set; }
+        /** @description Forensic anomaly classification (e.g., CXI_DOUBLE_BILLING). */
         @AuraEnabled public String discrepancyType { get; set; }
+        /** @description Discrepancy severity (CRITICAL, HIGH, MEDIUM, LOW). */
         @AuraEnabled public String severity { get; set; }
+        /** @description Workflow status (DETECTED, UNDER_REVIEW, DISPUTE_PACK_READY, RESOLVED). */
         @AuraEnabled public String status { get; set; }
+        /** @description API name of the affected agent or Data 360 resource. */
         @AuraEnabled public String resourceApiName { get; set; }
+        /** @description Department cost-center code impacted by the billing discrepancy. */
         @AuraEnabled public String departmentCostCenter { get; set; }
+        /** @description Expected Flex Credits calculated under Order Form contract terms. */
         @AuraEnabled public Decimal contractedCredits { get; set; }
+        /** @description Actual Flex Credits observed in billing telemetry. */
         @AuraEnabled public Decimal billedCredits { get; set; }
+        /** @description Overbilled credit variance (billed minus contracted). */
         @AuraEnabled public Decimal varianceCredits { get; set; }
+        /** @description Disputed USD amount eligible for vendor credit memo. */
         @AuraEnabled public Decimal disputedAmountUsd { get; set; }
+        /** @description Governing customer Order Form reference identifier. */
         @AuraEnabled public String orderFormReference { get; set; }
+        /** @description Tamper-evident 64-character SHA-256 evidence digest. */
         @AuraEnabled public String evidenceHash { get; set; }
+        /** @description Concise narrative summarizing forensic evidence for the anomaly. */
         @AuraEnabled public String evidenceSummary { get; set; }
+        /** @description UTC timestamp when the discrepancy was detected. */
         @AuraEnabled public Datetime detectedAt { get; set; }
     }
 
+    /**
+     * @description Tamper-evident Forensic Dispute Evidence Packet payload for export in LWC.
+     */
     public class DisputePacketResult {
+        /** @description Unique identifier generated for the dispute evidence packet. */
         @AuraEnabled public String packetId { get; set; }
+        /** @description Customer Order Form reference included in the packet. */
         @AuraEnabled public String orderFormRef { get; set; }
+        /** @description UTC timestamp when the evidence packet was assembled. */
         @AuraEnabled public Datetime generatedAt { get; set; }
+        /** @description Number of billing discrepancies bundled in the packet. */
         @AuraEnabled public Integer discrepancyCount { get; set; }
+        /** @description Total disputed USD value across bundled discrepancies. */
         @AuraEnabled public Decimal totalDisputedUsd { get; set; }
+        /** @description Combined SHA-256 digest over all included evidence hashes. */
         @AuraEnabled public String combinedEvidenceHash { get; set; }
+        /** @description Formatted Markdown dispute report ready for vendor submission. */
         @AuraEnabled public String markdownReport { get; set; }
+        /** @description Structured JSON payload for automated archival or ERP ingestion. */
         @AuraEnabled public String jsonPayload { get; set; }
     }
 
     /**
      * @description Executive Command Center summary feeding finOpsCommandCenter LWC.
-     * @param timeframe Window token ('24H', '7D', '30D').
+     * @param timeframe Window token ('24H', '7D', '30D', 'QTD').
      * @return CommandCenterSummary with KPIs, 3-layer status, alerts, and wallet cards.
      */
     @AuraEnabled(cacheable=true)
     public static CommandCenterSummary getCommandCenterSummary(String timeframe) {
         try {
-            String safeFrame = normalizeTimeframe(timeframe);
-            Integer lookbackHours = resolveLookbackHours(safeFrame);
-            Datetime cutoff = Datetime.now().addHours(-lookbackHours);
-
-            CommandCenterSummary summary = new CommandCenterSummary();
-            summary.timeframe = safeFrame;
-            summary.activeAlerts = new List<AlertItem>();
-            summary.recentAuditLogs = new List<AuditLogDto>();
-
-            List<AgentCircuitCard> cards = buildAgentCircuitCards();
-            Decimal totalCap = 0;
-            Decimal totalConsumed = 0;
-            Integer trippedCount = 0;
-            Integer observeOnlyCount = 0;
-            Integer allowlistedCount = 0;
-            Integer configuredRetention = FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS;
-            for (AgentCircuitCard card : cards) {
-                totalCap += (card.dailyCreditCap == null ? 0 : card.dailyCreditCap);
-                totalConsumed += (card.dailyCreditsUsed == null ? 0 : card.dailyCreditsUsed);
-                if (card.isTripped == true) {
-                    trippedCount += 1;
-                }
-                if (card.actionMode == 'MONITOR_ONLY') {
-                    observeOnlyCount += 1;
-                }
-                if (card.isAllowlisted == true) {
-                    allowlistedCount += 1;
-                }
-                if (card.retentionDays != null && card.retentionDays > 0) {
-                    configuredRetention = card.retentionDays;
-                }
-            }
-
-            summary.activePoliciesCount = cards.size();
-            summary.observeOnlyPoliciesCount = observeOnlyCount;
-            summary.allowlistedPoliciesCount = allowlistedCount;
-            summary.trippedCircuitsCount = trippedCount;
-            summary.sandboxOrgDetected = FinOpsGuardrailService.isSandboxOrg();
-            summary.dailyCreditCap = totalCap.setScale(2);
-
-            // Aggregate EXECUTED credits only (never phantom-count blocked/throttled or cumulative KillSwitch rows)
-            Decimal windowCredits = 0;
-            Decimal todayUtcCredits = 0;
-            Decimal sandboxCredits = 0;
-            Datetime nowUtc = Datetime.now();
-            Datetime utcMidnight = Datetime.newInstanceGmt(nowUtc.dateGmt(), Time.newInstance(0, 0, 0, 0));
-            Integer effectiveLookbackHours = Math.min(lookbackHours, configuredRetention * 24);
-            Datetime boundedCutoff = nowUtc.addHours(-effectiveLookbackHours);
-
-            if (Schema.sObjectType.FinOps_Audit_Log__c.isAccessible()) {
-                for (AggregateResult ar : [
-                    SELECT Environment_Type__c envType, SUM(Credits_Observed__c) totalCr
-                    FROM FinOps_Audit_Log__c
-                    WHERE Occurred_At__c >= :boundedCutoff
-                      AND Event_Type__c IN ('GUARDRAIL_ALLOW', 'GUARDRAIL_ALLOWLIST_BYPASS')
-                    WITH USER_MODE
-                    GROUP BY Environment_Type__c
-                ]) {
-                    Decimal bucketCr = ar.get('totalCr') == null ? 0 : (Decimal) ar.get('totalCr');
-                    windowCredits += bucketCr;
-                    if ('SANDBOX'.equalsIgnoreCase(String.valueOf(ar.get('envType')))) {
-                        sandboxCredits += bucketCr;
-                    }
-                }
-
-                List<AggregateResult> dayAgg = [
-                    SELECT SUM(Credits_Observed__c) dayCr
-                    FROM FinOps_Audit_Log__c
-                    WHERE Occurred_At__c >= :utcMidnight
-                      AND Event_Type__c IN ('GUARDRAIL_ALLOW', 'GUARDRAIL_ALLOWLIST_BYPASS')
-                    WITH USER_MODE
-                ];
-                if (!dayAgg.isEmpty() && dayAgg[0].get('dayCr') != null) {
-                    todayUtcCredits = (Decimal) dayAgg[0].get('dayCr');
-                }
-
-                List<FinOps_Audit_Log__c> rawLogs = [
-                    SELECT Id, Name, Bot_Api_Name__c, Event_Type__c, Severity__c, Action_Taken__c,
-                           Execution_Layer__c, Credits_Observed__c, Estimated_Cost_USD__c,
-                           Latency_Ms__c, Occurred_At__c
-                    FROM FinOps_Audit_Log__c
-                    WHERE Occurred_At__c >= :cutoff
-                    WITH USER_MODE
-                    ORDER BY Occurred_At__c DESC
-                    LIMIT 50
-                ];
-                SObjectAccessDecision logRead = Security.stripInaccessible(AccessType.READABLE, rawLogs);
-                Integer countAdded = 0;
-                for (SObject sobj : logRead.getRecords()) {
-                    FinOps_Audit_Log__c logRec = (FinOps_Audit_Log__c) sobj;
-                    if (countAdded < 25) {
-                        AuditLogDto dto = new AuditLogDto();
-                        dto.id = logRec.Id;
-                        dto.name = logRec.Name;
-                        dto.botApiName = logRec.Bot_Api_Name__c;
-                        dto.eventType = logRec.Event_Type__c;
-                        dto.severity = logRec.Severity__c;
-                        dto.actionTaken = logRec.Action_Taken__c;
-                        dto.executionLayer = logRec.Execution_Layer__c;
-                        dto.creditsObserved = logRec.Credits_Observed__c;
-                        dto.estimatedCostUsd = logRec.Estimated_Cost_USD__c;
-                        dto.latencyMs = logRec.Latency_Ms__c == null ? 0 : logRec.Latency_Ms__c.longValue();
-                        dto.occurredAt = logRec.Occurred_At__c;
-                        summary.recentAuditLogs.add(dto);
-                        countAdded += 1;
-                    }
-                    if ((logRec.Severity__c == 'CRITICAL' || logRec.Severity__c == 'WARNING') && summary.activeAlerts.size() < 10) {
-                        AlertItem alert = new AlertItem();
-                        alert.id = logRec.Id;
-                        alert.severity = logRec.Severity__c;
-                        alert.botApiName = logRec.Bot_Api_Name__c;
-                        alert.message = logRec.Action_Taken__c;
-                        alert.occurredAt = logRec.Occurred_At__c;
-                        summary.activeAlerts.add(alert);
-                    }
-                }
-            }
-
-            Decimal effectiveDailyCredits = Math.max(totalConsumed, todayUtcCredits);
-            Decimal effectiveWindowCredits = Math.max(effectiveDailyCredits, windowCredits);
-            summary.dailyCreditsConsumed = effectiveDailyCredits.setScale(2);
-            summary.windowCreditsConsumed = effectiveWindowCredits.setScale(2);
-            summary.sandboxCreditsConsumed = sandboxCredits.setScale(2);
-            summary.dailyUtilizationPct = (totalCap > 0)
-                ? ((effectiveDailyCredits / totalCap) * 100).setScale(2)
-                : 0;
-            summary.burnRateCreditsPerHour = (effectiveWindowCredits / Decimal.valueOf(Math.max(1, effectiveLookbackHours))).setScale(2);
-            summary.burnRateUsdPerHour = (summary.burnRateCreditsPerHour * CfoChargebackQueueable.PAYGO_USD_PER_CREDIT).setScale(4);
-            summary.projectedMonthlyUsd = (summary.burnRateUsdPerHour * 24 * 30).setScale(2);
-            summary.storageHealth = computeStorageHealth(configuredRetention);
-
-            // Open billing discrepancies (USER_MODE)
-            Integer openCount = 0;
-            Decimal openUsd = 0;
-            if (Schema.sObjectType.FinOps_Invoice_Discrepancy__c.isAccessible()) {
-                List<FinOps_Invoice_Discrepancy__c> rawDisc = [
-                    SELECT Id, Disputed_Amount_USD__c
-                    FROM FinOps_Invoice_Discrepancy__c
-                    WHERE Status__c IN ('DETECTED', 'UNDER_REVIEW', 'DISPUTE_PACK_READY')
-                    WITH USER_MODE
-                    LIMIT 500
-                ];
-                SObjectAccessDecision discRead = Security.stripInaccessible(AccessType.READABLE, rawDisc);
-                for (SObject sobj : discRead.getRecords()) {
-                    FinOps_Invoice_Discrepancy__c rec = (FinOps_Invoice_Discrepancy__c) sobj;
-                    openCount += 1;
-                    openUsd += (rec.Disputed_Amount_USD__c == null ? 0 : rec.Disputed_Amount_USD__c);
-                }
-            }
-            summary.openDiscrepanciesCount = openCount;
-            summary.disputedAmountUsd = openUsd.setScale(2);
-
-            // Digital Wallet consumption cards (Layer 3 zero-credit)
-            DigitalWalletTelemetryService telemetry = resolveTelemetryService();
-            DigitalWalletTelemetryService.DigitalWalletCardSnapshot walletSnap =
-                telemetry.getDigitalWalletCards('FLEX_CREDITS');
-            summary.walletEntitledCredits = walletSnap.entitledCredits;
-            summary.walletConsumedCredits = walletSnap.consumedCredits;
-            summary.walletRemainingCredits = walletSnap.remainingCredits;
-
-            summary.layer1Status = (trippedCount > 0) ? 'TRIPPED (<50ms Active)' : 'ARMED (<50ms Inline Cache)';
-            summary.layer2Status = (trippedCount > 0) ? 'ENGAGED (~1-3s Deactivation)' : 'STANDBY (~1-3s ConnectApi)';
-            summary.layer3Status = walletSnap.available ? 'ONLINE (0-Credit DLO + Wallet)' : 'AUDIT_FALLBACK (0-Credit)';
-
-            return summary;
+            return FinOpsCommandSummaryHelper.buildCommandCenterSummary(
+                timeframe,
+                FinOpsCommandSummaryHelper.resolveTelemetry(testTelemetryServiceOverride)
+            );
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to load FinOps Command Center summary.');
+            throw toSafeAuraException(ex, 'Unable to load FinOps Command Center summary.');
         }
     }
 
@@ -356,9 +353,9 @@ public with sharing class FinOpsCommandController {
     @AuraEnabled(cacheable=true)
     public static List<AgentCircuitCard> getAgentCircuitCards() {
         try {
-            return buildAgentCircuitCards();
+            return FinOpsCommandCircuitHelper.buildAgentCircuitCards();
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to load Agent Circuit Breaker cards.');
+            throw toSafeAuraException(ex, 'Unable to load Agent Circuit Breaker cards.');
         }
     }
 
@@ -376,32 +373,10 @@ public with sharing class FinOpsCommandController {
         String botVersionId,
         String reason
     ) {
-        Long startedAt = System.currentTimeMillis();
         try {
-            if (!FinOpsGuardrailService.hasEmergencyKillPermission()) {
-                throw buildSafeAuraException('Access denied: FinOps Guard Emergency Kill Switch permission required.');
-            }
-            if (String.isBlank(botApiName)) {
-                throw buildSafeAuraException('Bot API Name is required to engage the Emergency Kill Switch.');
-            }
-            if (FinOpsGuardrailService.isBotAllowlisted(botApiName)) {
-                throw buildSafeAuraException('Action blocked: ' + botApiName.trim() + ' is marked as an Allowlisted Critical Workflow. Remove Allowlist status in Custom Metadata before killing.');
-            }
-
-            String corrId = FinOpsGuardrailService.tripCircuitManually(botApiName, botVersionId, reason);
-            CircuitActionResult res = new CircuitActionResult();
-            res.success = true;
-            res.botApiName = botApiName.trim();
-            res.botVersionId = botVersionId;
-            res.status = 'TRIPPED_AND_QUEUED';
-            res.message = 'Layer 1 inline block active (<50ms); Layer 2 BotVersion deactivation queued (~1-3s).';
-            res.correlationId = corrId;
-            res.latencyMs = System.currentTimeMillis() - startedAt;
-            return res;
-        } catch (AuraHandledException ahe) {
-            throw ahe;
+            return FinOpsCommandCircuitHelper.executeEmergencyKillSwitch(botApiName, botVersionId, reason);
         } catch (Exception ex) {
-            throw buildSafeAuraException('Failed to engage Emergency Kill Switch.');
+            throw toSafeAuraException(ex, 'Failed to engage Emergency Kill Switch.');
         }
     }
 
@@ -413,28 +388,10 @@ public with sharing class FinOpsCommandController {
      */
     @AuraEnabled
     public static CircuitActionResult resetCircuitBreaker(String botApiName, String justification) {
-        Long startedAt = System.currentTimeMillis();
         try {
-            if (!FinOpsGuardrailService.hasEmergencyKillPermission()) {
-                throw buildSafeAuraException('Access denied: FinOps Guard Emergency Kill Switch permission required.');
-            }
-            if (String.isBlank(botApiName)) {
-                throw buildSafeAuraException('Bot API Name is required to reset circuit breaker.');
-            }
-
-            String corrId = FinOpsGuardrailService.resetCircuit(botApiName, justification);
-            CircuitActionResult res = new CircuitActionResult();
-            res.success = true;
-            res.botApiName = botApiName.trim();
-            res.status = 'ARMED';
-            res.message = 'Circuit breaker reset across Layer 1 Platform Cache and Custom Setting fallback.';
-            res.correlationId = corrId;
-            res.latencyMs = System.currentTimeMillis() - startedAt;
-            return res;
-        } catch (AuraHandledException ahe) {
-            throw ahe;
+            return FinOpsCommandCircuitHelper.executeCircuitReset(botApiName, justification);
         } catch (Exception ex) {
-            throw buildSafeAuraException('Failed to reset circuit breaker.');
+            throw toSafeAuraException(ex, 'Failed to reset circuit breaker.');
         }
     }
 
@@ -446,56 +403,9 @@ public with sharing class FinOpsCommandController {
     @AuraEnabled(cacheable=true)
     public static ChargebackMatrixSummary getChargebackMatrix(String billingPeriod) {
         try {
-            String safePeriod = normalizePeriod(billingPeriod);
-            ChargebackMatrixSummary summary = new ChargebackMatrixSummary();
-            summary.billingPeriod = safePeriod;
-            summary.totalActions = 0;
-            summary.totalFlexCredits = 0;
-            summary.totalAllocatedCostUsd = 0;
-            summary.totalBudgetUsd = 0;
-            summary.totalVarianceUsd = 0;
-            summary.rows = new List<ChargebackRow>();
-
-            List<FinOps_Chargeback_Snapshot__c> cleanSnapshots = queryChargebackSnapshots(safePeriod);
-            for (FinOps_Chargeback_Snapshot__c snap : cleanSnapshots) {
-                ChargebackRow row = new ChargebackRow();
-                row.id = snap.Id;
-                row.snapshotPeriod = snap.Snapshot_Period__c;
-                row.departmentCostCenter = snap.Department_Cost_Center__c;
-                row.businessUnit = snap.Business_Unit__c;
-                row.botApiName = snap.Bot_Api_Name__c;
-                row.totalActions = snap.Total_Actions__c == null ? 0 : snap.Total_Actions__c;
-                row.totalFlexCredits = snap.Total_Flex_Credits__c == null ? 0 : snap.Total_Flex_Credits__c;
-                row.allocatedCostUsd = snap.Allocated_Cost_USD__c == null ? 0 : snap.Allocated_Cost_USD__c;
-                row.budgetUsd = snap.Budget_USD__c == null ? 0 : snap.Budget_USD__c;
-                row.varianceUsd = snap.Variance_USD__c == null ? 0 : snap.Variance_USD__c;
-                row.recommendedContractModel = snap.Recommended_Contract_Model__c;
-                row.focusExportKey = snap.Focus_Export_Key__c;
-                summary.rows.add(row);
-
-                summary.totalActions += row.totalActions;
-                summary.totalFlexCredits += row.totalFlexCredits;
-                summary.totalAllocatedCostUsd += row.allocatedCostUsd;
-                summary.totalBudgetUsd += row.budgetUsd;
-                summary.totalVarianceUsd += row.varianceUsd;
-            }
-
-            CfoChargebackQueueable.ContractComparison orgComparison =
-                CfoChargebackQueueable.evaluateContractModels(
-                    summary.totalFlexCredits * 12,
-                    CfoChargebackQueueable.DEFAULT_ESTIMATED_SEATS
-                );
-
-            summary.flexPayGoAnnualUsd = orgComparison.flexPayGoAnnualUsd;
-            summary.flexCommitAnnualUsd = orgComparison.flexCommitAnnualUsd;
-            summary.profilePricingAnnualUsd = orgComparison.profilePricingAnnualUsd;
-            summary.aelaThresholdAnnualUsd = orgComparison.aelaThresholdAnnualUsd;
-            summary.recommendedContractModel = orgComparison.recommendedModel;
-            summary.estimatedAnnualSavingsUsd = orgComparison.estimatedAnnualSavingsUsd;
-            summary.focusCsvContent = CfoChargebackQueueable.generateFocusCsv(cleanSnapshots);
-            return summary;
+            return FinOpsCommandFinanceHelper.buildChargebackMatrix(billingPeriod);
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to load CFO Chargeback Matrix.');
+            throw toSafeAuraException(ex, 'Unable to load CFO Chargeback Matrix.');
         }
     }
 
@@ -507,9 +417,9 @@ public with sharing class FinOpsCommandController {
     @AuraEnabled(cacheable=true)
     public static String exportChargebackCsv(String billingPeriod) {
         try {
-            return CfoChargebackQueueable.generateFocusCsv(queryChargebackSnapshots(normalizePeriod(billingPeriod)));
+            return FinOpsCommandFinanceHelper.exportChargebackCsv(billingPeriod);
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to export Chargeback CSV.');
+            throw toSafeAuraException(ex, 'Unable to export Chargeback CSV.');
         }
     }
 
@@ -521,15 +431,10 @@ public with sharing class FinOpsCommandController {
     @AuraEnabled
     public static Id runChargebackNow(String billingPeriod) {
         try {
-            if (!Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isCreateable()
-                || !Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isUpdateable()) {
-                throw buildSafeAuraException('Access denied: FinOps Guard Admin permissions required to run chargeback allocation.');
-            }
-            return System.enqueueJob(new CfoChargebackQueueable(normalizePeriod(billingPeriod)));
-        } catch (AuraHandledException ahe) {
-            throw ahe;
+            String safePeriod = FinOpsCommandFinanceHelper.validateAndNormalizeChargebackPeriod(billingPeriod);
+            return System.enqueueJob(new CfoChargebackQueueable(safePeriod));
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to enqueue CFO Chargeback job.');
+            throw toSafeAuraException(ex, 'Unable to enqueue CFO Chargeback job.');
         }
     }
 
@@ -541,14 +446,9 @@ public with sharing class FinOpsCommandController {
     @AuraEnabled
     public static Id runStoragePurgeNow(Integer retentionDays) {
         try {
-            if (!Schema.sObjectType.FinOps_Audit_Log__c.isDeletable()) {
-                throw buildSafeAuraException('Access denied: FinOps Guard Admin delete permission required to run storage purge.');
-            }
-            return Database.executeBatch(new FinOpsStorageRetentionBatch(retentionDays), 200);
-        } catch (AuraHandledException ahe) {
-            throw ahe;
+            return FinOpsCommandAuditHelper.enqueueStoragePurge(retentionDays);
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to enqueue storage retention purge batch.');
+            throw toSafeAuraException(ex, 'Unable to enqueue storage retention purge batch.');
         }
     }
 
@@ -560,71 +460,9 @@ public with sharing class FinOpsCommandController {
     @AuraEnabled(cacheable=true)
     public static List<InvoiceDiscrepancyDto> getInvoiceDiscrepancies(String invoicePeriod) {
         try {
-            List<InvoiceDiscrepancyDto> results = new List<InvoiceDiscrepancyDto>();
-            if (!Schema.sObjectType.FinOps_Invoice_Discrepancy__c.isAccessible()) {
-                return results;
-            }
-
-            List<FinOps_Invoice_Discrepancy__c> rawRows;
-            Boolean hasValidPeriod = false;
-            String safePeriod = '';
-            if (invoicePeriod != null && String.isNotBlank(invoicePeriod)) {
-                String candidate = invoicePeriod.trim();
-                if (Pattern.matches('^\\d{4}-\\d{2}$', candidate)) {
-                    safePeriod = candidate;
-                    hasValidPeriod = true;
-                }
-            }
-            if (hasValidPeriod && String.isNotBlank(safePeriod)) {
-                rawRows = [
-                    SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
-                           Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,
-                           Billed_Credits__c, Variance_Credits__c, Disputed_Amount_USD__c,
-                           Order_Form_Reference__c, Evidence_Hash__c, Evidence_Summary__c, Detected_At__c
-                    FROM FinOps_Invoice_Discrepancy__c
-                    WHERE Audit_Period__c = :safePeriod
-                    WITH USER_MODE
-                    ORDER BY Disputed_Amount_USD__c DESC
-                    LIMIT 200
-                ];
-            } else {
-                rawRows = [
-                    SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
-                           Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,
-                           Billed_Credits__c, Variance_Credits__c, Disputed_Amount_USD__c,
-                           Order_Form_Reference__c, Evidence_Hash__c, Evidence_Summary__c, Detected_At__c
-                    FROM FinOps_Invoice_Discrepancy__c
-                    WITH USER_MODE
-                    ORDER BY Detected_At__c DESC
-                    LIMIT 200
-                ];
-            }
-
-            SObjectAccessDecision readDecision = Security.stripInaccessible(AccessType.READABLE, rawRows);
-            for (SObject sobj : readDecision.getRecords()) {
-                FinOps_Invoice_Discrepancy__c rec = (FinOps_Invoice_Discrepancy__c) sobj;
-                InvoiceDiscrepancyDto dto = new InvoiceDiscrepancyDto();
-                dto.id = rec.Id;
-                dto.name = rec.Name;
-                dto.auditPeriod = rec.Audit_Period__c;
-                dto.discrepancyType = rec.Discrepancy_Type__c;
-                dto.severity = rec.Severity__c;
-                dto.status = rec.Status__c;
-                dto.resourceApiName = rec.Resource_Api_Name__c;
-                dto.departmentCostCenter = rec.Department_Cost_Center__c;
-                dto.contractedCredits = rec.Contracted_Credits__c;
-                dto.billedCredits = rec.Billed_Credits__c;
-                dto.varianceCredits = rec.Variance_Credits__c;
-                dto.disputedAmountUsd = rec.Disputed_Amount_USD__c;
-                dto.orderFormReference = rec.Order_Form_Reference__c;
-                dto.evidenceHash = rec.Evidence_Hash__c;
-                dto.evidenceSummary = rec.Evidence_Summary__c;
-                dto.detectedAt = rec.Detected_At__c;
-                results.add(dto);
-            }
-            return results;
+            return FinOpsCommandFinanceHelper.fetchInvoiceDiscrepancies(invoicePeriod);
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to load forensic invoice discrepancies.');
+            throw toSafeAuraException(ex, 'Unable to load forensic invoice discrepancies.');
         }
     }
 
@@ -640,190 +478,20 @@ public with sharing class FinOpsCommandController {
         String orderFormRef
     ) {
         try {
-            if (discrepancyIds == null || discrepancyIds.isEmpty()) {
-                throw buildSafeAuraException('Select at least one billing discrepancy to generate a Dispute Packet.');
-            }
-
-            InvoiceDisputeAuditService auditSvc = new InvoiceDisputeAuditService(resolveTelemetryService());
-            InvoiceDisputeAuditService.DisputeEvidencePacket packet =
-                auditSvc.generateDisputeEvidencePacket(discrepancyIds, orderFormRef);
-
-            DisputePacketResult result = new DisputePacketResult();
-            result.packetId = packet.packetId;
-            result.orderFormRef = packet.orderFormRef;
-            result.generatedAt = packet.generatedAt;
-            result.discrepancyCount = packet.discrepancyCount;
-            result.totalDisputedUsd = packet.totalDisputedUsd;
-            result.combinedEvidenceHash = packet.combinedEvidenceHash;
-            result.markdownReport = packet.markdownReport;
-            result.jsonPayload = packet.jsonPayload;
-            return result;
-        } catch (AuraHandledException ahe) {
-            throw ahe;
+            return FinOpsCommandFinanceHelper.buildDisputeEvidencePacket(
+                discrepancyIds,
+                orderFormRef,
+                FinOpsCommandSummaryHelper.resolveTelemetry(testTelemetryServiceOverride)
+            );
         } catch (Exception ex) {
-            throw buildSafeAuraException('Unable to build Forensic Dispute Evidence Packet.');
+            throw toSafeAuraException(ex, 'Unable to build Forensic Dispute Evidence Packet.');
         }
     }
 
-    private static List<AgentCircuitCard> buildAgentCircuitCards() {
-        List<AgentCircuitCard> cards = new List<AgentCircuitCard>();
-        Boolean canManage = FinOpsGuardrailService.hasEmergencyKillPermission();
-        FinOps_Circuit_State__c orgState = FinOps_Circuit_State__c.getOrgDefaults();
-        List<FinOps_Budget_Policy__mdt> allPolicies = FinOpsGuardrailService.getAllPolicies();
-
-        Set<String> activeBotNames = new Set<String>();
-        for (FinOps_Budget_Policy__mdt p : allPolicies) {
-            if (p.Is_Active__c != false && String.isNotBlank(p.Target_Bot_Api_Name__c)) {
-                activeBotNames.add(p.Target_Bot_Api_Name__c.trim());
-            }
+    private static AuraHandledException toSafeAuraException(Exception ex, String fallbackMessage) {
+        if (ex instanceof AuraHandledException) {
+            return (AuraHandledException) ex;
         }
-        Map<String, Id> liveBotVersionIds = FinOpsGuardrailService.resolveActiveBotVersions(activeBotNames);
-
-        for (FinOps_Budget_Policy__mdt policy : allPolicies) {
-            if (policy.Is_Active__c == false) {
-                continue;
-            }
-            FinOpsGuardrailService.CacheReadResult stateRead =
-                FinOpsGuardrailService.inspectCounterState(policy.Target_Bot_Api_Name__c);
-
-            AgentCircuitCard card = new AgentCircuitCard();
-            card.policyDeveloperName = policy.DeveloperName;
-            card.botApiName = policy.Target_Bot_Api_Name__c;
-            String lowerBot = String.isBlank(policy.Target_Bot_Api_Name__c) ? '' : policy.Target_Bot_Api_Name__c.trim().toLowerCase();
-            if (liveBotVersionIds.containsKey(lowerBot)) {
-                card.botVersionId = String.valueOf(liveBotVersionIds.get(lowerBot));
-            } else {
-                card.botVersionId = (orgState != null
-                    && orgState.Active_Bot_Api_Name__c != null
-                    && orgState.Active_Bot_Api_Name__c.equalsIgnoreCase(policy.Target_Bot_Api_Name__c))
-                    ? orgState.Last_Bot_Version_Id__c
-                    : null;
-            }
-            card.departmentCostCenter = policy.Department_Cost_Center__c;
-            card.actionMode = String.isBlank(policy.Action_Mode__c) ? 'MONITOR_ONLY' : policy.Action_Mode__c;
-            card.autoKillEnabled = policy.Auto_Kill_Enabled__c == true;
-            card.isAllowlisted = policy.Is_Allowlisted__c == true;
-            card.retentionDays = policy.Retention_Days__c == null
-                ? FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS
-                : policy.Retention_Days__c.intValue();
-            card.isTripped = (stateRead != null && stateRead.state != null && stateRead.state.isTripped == true);
-            card.trippedReason = (stateRead != null && stateRead.state != null) ? stateRead.state.trippedReason : null;
-            card.trippedAt = (stateRead != null && stateRead.state != null) ? stateRead.state.trippedAt : null;
-            card.hourlyActionsUsed = (stateRead != null && stateRead.state != null && stateRead.state.hourlyActions != null)
-                ? stateRead.state.hourlyActions
-                : 0;
-            card.hourlyActionCap = policy.Hourly_Action_Cap__c == null ? 0 : policy.Hourly_Action_Cap__c.intValue();
-            card.hourlyUtilizationPct = (card.hourlyActionCap > 0)
-                ? ((Decimal.valueOf(card.hourlyActionsUsed) / Decimal.valueOf(card.hourlyActionCap)) * 100).setScale(2)
-                : 0;
-            card.dailyCreditsUsed = (stateRead != null && stateRead.state != null && stateRead.state.dailyCredits != null)
-                ? stateRead.state.dailyCredits.setScale(2)
-                : 0;
-            card.dailyCreditCap = policy.Daily_Credit_Cap__c == null ? 0 : policy.Daily_Credit_Cap__c.setScale(2);
-            card.dailyUtilizationPct = (card.dailyCreditCap > 0)
-                ? ((card.dailyCreditsUsed / card.dailyCreditCap) * 100).setScale(2)
-                : 0;
-            card.inlineLatencyBadge = '<50ms inline';
-            card.deactivationLatencyBadge = '~1-3s bot deactivation';
-            card.cacheSource = stateRead == null ? 'CUSTOM_SETTING_FALLBACK' : stateRead.source;
-            card.canManageKillSwitch = canManage;
-            cards.add(card);
-        }
-
-        return cards;
-    }
-
-    private static List<FinOps_Chargeback_Snapshot__c> queryChargebackSnapshots(String safePeriod) {
-        List<FinOps_Chargeback_Snapshot__c> clean = new List<FinOps_Chargeback_Snapshot__c>();
-        if (safePeriod == null || String.isBlank(safePeriod)
-            || !Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isAccessible()) {
-            return clean;
-        }
-        List<FinOps_Chargeback_Snapshot__c> raw = [
-            SELECT Id, Snapshot_Period__c, Department_Cost_Center__c, Business_Unit__c,
-                   Bot_Api_Name__c, Total_Actions__c, Total_Flex_Credits__c,
-                   Allocated_Cost_USD__c, Budget_USD__c, Variance_USD__c,
-                   Flex_Model_Projected_Annual_USD__c, Profile_Pricing_Annual_USD__c,
-                   AELA_Threshold_Annual_USD__c, Recommended_Contract_Model__c, Focus_Export_Key__c
-            FROM FinOps_Chargeback_Snapshot__c
-            WHERE Snapshot_Period__c = :safePeriod
-            WITH USER_MODE
-            ORDER BY Allocated_Cost_USD__c DESC
-            LIMIT 500
-        ];
-        SObjectAccessDecision readDecision = Security.stripInaccessible(AccessType.READABLE, raw);
-        for (SObject sobj : readDecision.getRecords()) {
-            clean.add((FinOps_Chargeback_Snapshot__c) sobj);
-        }
-        return clean;
-    }
-
-    private static DigitalWalletTelemetryService resolveTelemetryService() {
-        if (Test.isRunningTest() && testTelemetryServiceOverride != null) {
-            return testTelemetryServiceOverride;
-        }
-        return new DigitalWalletTelemetryService();
-    }
-
-    private static StorageHealthDto computeStorageHealth(Integer retentionDays) {
-        StorageHealthDto dto = new StorageHealthDto();
-        dto.retentionDays = (retentionDays == null || retentionDays <= 0)
-            ? FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS
-            : retentionDays;
-        dto.canRunStoragePurge = Schema.sObjectType.FinOps_Audit_Log__c.isDeletable();
-
-        // Bounded COUNT queries prevent uncatchable 50,000 Query Rows LimitException on large orgs
-        Integer auditCap = 10000;
-        dto.auditLogCount = Schema.sObjectType.FinOps_Audit_Log__c.isAccessible()
-            ? [SELECT COUNT() FROM FinOps_Audit_Log__c WITH USER_MODE LIMIT 10000]
-            : 0;
-        dto.chargebackRowCount = Schema.sObjectType.FinOps_Chargeback_Snapshot__c.isAccessible()
-            ? [SELECT COUNT() FROM FinOps_Chargeback_Snapshot__c WITH USER_MODE LIMIT 2000]
-            : 0;
-        dto.discrepancyCount = Schema.sObjectType.FinOps_Invoice_Discrepancy__c.isAccessible()
-            ? [SELECT COUNT() FROM FinOps_Invoice_Discrepancy__c WITH USER_MODE LIMIT 2000]
-            : 0;
-        dto.countCapped = (dto.auditLogCount >= auditCap);
-        dto.totalRecordsCount = dto.auditLogCount + dto.chargebackRowCount + dto.discrepancyCount;
-        dto.estimatedStorageKb = dto.totalRecordsCount * FinOpsStorageRetentionBatch.ESTIMATED_KB_PER_RECORD;
-        dto.healthStatus = (dto.countCapped || dto.estimatedStorageKb > 15360) ? 'PRUNE_RECOMMENDED' : 'OPTIMAL';
-        return dto;
-    }
-
-    private static String normalizeTimeframe(String raw) {
-        if (String.isBlank(raw)) {
-            return '24H';
-        }
-        String upper = raw.trim().toUpperCase();
-        if (upper == '7D' || upper == '30D' || upper == '24H' || upper == 'QTD') {
-            return upper;
-        }
-        return '24H';
-    }
-
-    private static Integer resolveLookbackHours(String timeframe) {
-        if (timeframe == 'QTD') {
-            return 2160;
-        }
-        if (timeframe == '7D') {
-            return 168;
-        }
-        if (timeframe == '30D') {
-            return 720;
-        }
-        return 24;
-    }
-
-    private static String normalizePeriod(String rawPeriod) {
-        if (String.isNotBlank(rawPeriod) && Pattern.matches('^\\d{4}-\\d{2}$', rawPeriod.trim())) {
-            return rawPeriod.trim();
-        }
-        return Datetime.now().formatGmt('yyyy-MM');
-    }
-
-    private static AuraHandledException buildSafeAuraException(String userFriendlyMessage) {
-        AuraHandledException ex = new AuraHandledException(userFriendlyMessage);
-        ex.setMessage(userFriendlyMessage);
-        return ex;
+        return FinOpsCommandFinanceHelper.newAuraException(fallbackMessage);
     }
 }

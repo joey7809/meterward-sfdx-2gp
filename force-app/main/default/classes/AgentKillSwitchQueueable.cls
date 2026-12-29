@@ -36,6 +36,11 @@ public with sharing class AgentKillSwitchQueueable implements Queueable, System.
         public Datetime trippedAt;
     }
 
+    private class ExecutionContext {
+        public Boolean hasManageBots;
+        public Map<String, Id> resolvedBotVersions;
+    }
+
     /**
      * @description Default production constructor using ConnectApiBotActivationGateway.
      * @param killRequests Deduplicated list of Layer 2 deactivation requests.
@@ -59,28 +64,26 @@ public with sharing class AgentKillSwitchQueueable implements Queueable, System.
      * @param fCtx Salesforce FinalizerContext.
      */
     public void execute(System.FinalizerContext fCtx) {
-        if (fCtx != null && fCtx.getResult() == ParentJobResult.UNHANDLED_EXCEPTION
-            && Schema.sObjectType.FinOps_Audit_Log__c.isCreateable()) {
-            String errMsg = fCtx.getException() != null ? fCtx.getException().getMessage() : 'Unhandled async failure';
-            FinOps_Audit_Log__c errLog = new FinOps_Audit_Log__c(
-                Bot_Api_Name__c = 'LAYER2_FINALIZER',
-                Event_Type__c = 'BOT_DEACTIVATION_FAILED',
-                Severity__c = 'CRITICAL',
-                Action_Taken__c = 'Layer 2 Queueable Finalizer captured unhandled exception.',
-                Reason_Detail__c = String.isBlank(errMsg) ? 'Unknown exception' : errMsg.left(1000),
-                Execution_Layer__c = 'LAYER_2_KILL_SWITCH',
-                Environment_Type__c = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
-                Pulse_Count__c = 1,
-                Latency_Ms__c = 0,
-                Actor_User_Id__c = UserInfo.getUserId(),
-                Occurred_At__c = Datetime.now()
-            );
-            SObjectAccessDecision dec = Security.stripInaccessible(
-                AccessType.CREATABLE,
-                new List<FinOps_Audit_Log__c>{ errLog }
-            );
-            Database.insert(dec.getRecords(), false, AccessLevel.USER_MODE);
+        if (fCtx == null
+            || fCtx.getResult() != ParentJobResult.UNHANDLED_EXCEPTION
+            || !Schema.sObjectType.FinOps_Audit_Log__c.isCreateable()) {
+            return;
         }
+        String errMsg = fCtx.getException() != null ? fCtx.getException().getMessage() : 'Unhandled async failure';
+        FinOps_Audit_Log__c errLog = new FinOps_Audit_Log__c(
+            Bot_Api_Name__c = 'LAYER2_FINALIZER',
+            Event_Type__c = 'BOT_DEACTIVATION_FAILED',
+            Severity__c = 'CRITICAL',
+            Action_Taken__c = 'Layer 2 Queueable Finalizer captured unhandled exception.',
+            Reason_Detail__c = String.isBlank(errMsg) ? 'Unknown exception' : errMsg.left(1000),
+            Execution_Layer__c = 'LAYER_2_KILL_SWITCH',
+            Environment_Type__c = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
+            Pulse_Count__c = 1,
+            Latency_Ms__c = 0,
+            Actor_User_Id__c = UserInfo.getUserId(),
+            Occurred_At__c = Datetime.now()
+        );
+        insertAuditLogs(new List<FinOps_Audit_Log__c>{ errLog });
     }
 
     /**
@@ -94,17 +97,9 @@ public with sharing class AgentKillSwitchQueueable implements Queueable, System.
             return;
         }
 
-        Id runningUserId = UserInfo.getUserId();
-        Boolean hasManageBots = this.gateway.hasManageBotsPermission(runningUserId);
-
-        // Bulk-resolve missing BotVersion Ids before the loop (zero SOQL inside loop)
-        Set<String> botsNeedingVersionLookup = new Set<String>();
-        for (KillSwitchRequest r : this.requests) {
-            if (r != null && String.isNotBlank(r.botApiName) && tryParseSalesforceId(r.botVersionId) == null) {
-                botsNeedingVersionLookup.add(r.botApiName.trim());
-            }
-        }
-        Map<String, Id> resolvedBotVersions = FinOpsGuardrailService.resolveActiveBotVersions(botsNeedingVersionLookup);
+        ExecutionContext execCtx = new ExecutionContext();
+        execCtx.hasManageBots = this.gateway.hasManageBotsPermission(UserInfo.getUserId());
+        execCtx.resolvedBotVersions = AgentKillSwitchHelper.resolveMissingBotVersions(this.requests);
 
         List<FinOps_Audit_Log__c> auditLogsToInsert = new List<FinOps_Audit_Log__c>();
         KillSwitchRequest lastTrippedRequest = null;
@@ -113,171 +108,66 @@ public with sharing class AgentKillSwitchQueueable implements Queueable, System.
             if (req == null) {
                 continue;
             }
-            Datetime eventTime = req.trippedAt == null ? Datetime.now() : req.trippedAt;
-            String botName = String.isBlank(req.botApiName) ? 'UNSPECIFIED_BOT' : req.botApiName.left(80);
-            Id parsedVersionId = tryParseSalesforceId(req.botVersionId);
-            if (parsedVersionId == null && resolvedBotVersions.containsKey(botName.toLowerCase())) {
-                parsedVersionId = resolvedBotVersions.get(botName.toLowerCase());
-                req.botVersionId = String.valueOf(parsedVersionId);
-            }
             lastTrippedRequest = req;
-
-            if (req.autoKillRequested != true) {
-                auditLogsToInsert.add(buildAuditLog(
-                    req,
-                    botName,
-                    'CIRCUIT_TRIPPED',
-                    'WARNING',
-                    'Layer 1 circuit tripped; Layer 2 auto-kill disabled by policy.',
-                    req.tripReason,
-                    0,
-                    eventTime
-                ));
-                continue;
-            }
-
-            if (!hasManageBots) {
-                auditLogsToInsert.add(buildAuditLog(
-                    req,
-                    botName,
-                    'BOT_DEACTIVATION_SKIPPED',
-                    'CRITICAL',
-                    'Layer 2 deactivation skipped: running user lacks native Salesforce Manage Bots permission.',
-                    'Assign Manage Bots permission to the FinOps automation/admin user. Original trigger: ' + req.tripReason,
-                    0,
-                    eventTime
-                ));
-                continue;
-            }
-
-            if (parsedVersionId == null) {
-                auditLogsToInsert.add(buildAuditLog(
-                    req,
-                    botName,
-                    'BOT_DEACTIVATION_SKIPPED',
-                    'WARNING',
-                    'Layer 2 deactivation skipped: valid 18-character BotVersion Id was not supplied.',
-                    'Layer 1 hard stop remains enforced in Platform Cache. Original trigger: ' + req.tripReason,
-                    0,
-                    eventTime
-                ));
-                continue;
-            }
-
-            BotActivationResult activationOutcome = this.gateway.deactivateBotVersion(parsedVersionId, botName);
-            if (activationOutcome != null && activationOutcome.success == true) {
-                auditLogsToInsert.add(buildAuditLog(
-                    req,
-                    botName,
-                    'BOT_DEACTIVATED',
-                    'CRITICAL',
-                    'Layer 2 Kill Switch succeeded: BotVersion transitioned to InActive.',
-                    'Trigger reason: ' + req.tripReason + ' | Status: ' + activationOutcome.previousStatus + ' -> ' + activationOutcome.newStatus,
-                    activationOutcome.latencyMs,
-                    eventTime
-                ));
-            } else {
-                String errMsg = (activationOutcome == null || String.isBlank(activationOutcome.errorMessage))
-                    ? 'Unknown ConnectApi BotVersionActivation failure.'
-                    : activationOutcome.errorMessage;
-                auditLogsToInsert.add(buildAuditLog(
-                    req,
-                    botName,
-                    'BOT_DEACTIVATION_FAILED',
-                    'CRITICAL',
-                    'Layer 2 ConnectApi deactivation failed; Layer 1 inline block remains active.',
-                    'Gateway error: ' + errMsg + ' | Trigger reason: ' + req.tripReason,
-                    activationOutcome == null ? 0 : activationOutcome.latencyMs,
-                    eventTime
-                ));
-            }
+            auditLogsToInsert.add(processRequest(req, execCtx));
         }
 
-        // Single bulk DML insert outside the loop with CRUD/FLS stripping and USER_MODE
-        if (!auditLogsToInsert.isEmpty() && Schema.sObjectType.FinOps_Audit_Log__c.isCreateable()) {
-            SObjectAccessDecision logDecision = Security.stripInaccessible(
-                AccessType.CREATABLE,
-                auditLogsToInsert
-            );
-            Database.insert(logDecision.getRecords(), false, AccessLevel.USER_MODE);
-        }
-
-        // Persist fallback Hierarchy Custom Setting state for resilience against cache eviction on any trip
+        insertAuditLogs(auditLogsToInsert);
         if (lastTrippedRequest != null) {
-            persistCircuitStateSnapshot(lastTrippedRequest);
+            AgentKillSwitchHelper.persistCircuitStateSnapshot(lastTrippedRequest);
         }
     }
 
-    private static void persistCircuitStateSnapshot(KillSwitchRequest req) {
-        FinOps_Circuit_State__c orgDefault = FinOps_Circuit_State__c.getOrgDefaults();
-        Boolean isNew = (orgDefault == null || orgDefault.Id == null);
+    private FinOps_Audit_Log__c processRequest(KillSwitchRequest req, ExecutionContext execCtx) {
+        String botName = String.isBlank(req.botApiName) ? 'UNSPECIFIED_BOT' : req.botApiName.left(80);
+        Id parsedVersionId = AgentKillSwitchHelper.resolveBotVersionId(req, execCtx.resolvedBotVersions);
 
-        if (isNew && Schema.sObjectType.FinOps_Circuit_State__c.isCreateable()) {
-            FinOps_Circuit_State__c freshState = new FinOps_Circuit_State__c(
-                SetupOwnerId = UserInfo.getOrganizationId(),
-                Is_Tripped__c = true,
-                Tripped_Reason__c = String.isBlank(req.tripReason) ? 'Layer 2 auto-kill engaged.' : req.tripReason.left(255),
-                Tripped_At__c = req.trippedAt == null ? Datetime.now() : req.trippedAt,
-                Last_Bot_Version_Id__c = String.isBlank(req.botVersionId) ? null : req.botVersionId.left(18),
-                Daily_Credits_Snapshot__c = req.observedCredits == null ? 0 : req.observedCredits,
-                Active_Bot_Api_Name__c = String.isBlank(req.botApiName) ? null : req.botApiName.left(80)
-            );
-            SObjectAccessDecision decision = Security.stripInaccessible(
-                AccessType.CREATABLE,
-                new List<FinOps_Circuit_State__c>{ freshState }
-            );
-            Database.insert(decision.getRecords(), false, AccessLevel.USER_MODE);
-        } else if (!isNew && Schema.sObjectType.FinOps_Circuit_State__c.isUpdateable()) {
-            orgDefault.Is_Tripped__c = true;
-            orgDefault.Tripped_Reason__c = String.isBlank(req.tripReason) ? 'Layer 2 auto-kill engaged.' : req.tripReason.left(255);
-            orgDefault.Tripped_At__c = req.trippedAt == null ? Datetime.now() : req.trippedAt;
-            orgDefault.Last_Bot_Version_Id__c = String.isBlank(req.botVersionId) ? null : req.botVersionId.left(18);
-            orgDefault.Daily_Credits_Snapshot__c = req.observedCredits == null ? 0 : req.observedCredits;
-            orgDefault.Active_Bot_Api_Name__c = String.isBlank(req.botApiName) ? null : req.botApiName.left(80);
-            SObjectAccessDecision decision = Security.stripInaccessible(
-                AccessType.UPDATABLE,
-                new List<FinOps_Circuit_State__c>{ orgDefault }
-            );
-            Database.update(decision.getRecords(), false, AccessLevel.USER_MODE);
+        if (req.autoKillRequested != true) {
+            AgentKillSwitchHelper.AuditLogSpec spec = new AgentKillSwitchHelper.AuditLogSpec();
+            spec.botName = botName;
+            spec.eventType = 'CIRCUIT_TRIPPED';
+            spec.severity = 'WARNING';
+            spec.actionTaken = 'Layer 1 circuit tripped; Layer 2 auto-kill disabled by policy.';
+            spec.reasonDetail = req.tripReason;
+            spec.latencyMs = 0;
+            return AgentKillSwitchHelper.buildAuditLog(req, spec);
         }
+
+        if (!execCtx.hasManageBots) {
+            AgentKillSwitchHelper.AuditLogSpec spec = new AgentKillSwitchHelper.AuditLogSpec();
+            spec.botName = botName;
+            spec.eventType = 'BOT_DEACTIVATION_SKIPPED';
+            spec.severity = 'CRITICAL';
+            spec.actionTaken = 'Layer 2 deactivation skipped: running user lacks native Salesforce Manage Bots permission.';
+            spec.reasonDetail = 'Assign Manage Bots permission to the FinOps automation/admin user. Original trigger: ' + req.tripReason;
+            spec.latencyMs = 0;
+            return AgentKillSwitchHelper.buildAuditLog(req, spec);
+        }
+
+        if (parsedVersionId == null) {
+            AgentKillSwitchHelper.AuditLogSpec spec = new AgentKillSwitchHelper.AuditLogSpec();
+            spec.botName = botName;
+            spec.eventType = 'BOT_DEACTIVATION_SKIPPED';
+            spec.severity = 'WARNING';
+            spec.actionTaken = 'Layer 2 deactivation skipped: valid 18-character BotVersion Id was not supplied.';
+            spec.reasonDetail = 'Layer 1 hard stop remains enforced in Platform Cache. Original trigger: ' + req.tripReason;
+            spec.latencyMs = 0;
+            return AgentKillSwitchHelper.buildAuditLog(req, spec);
+        }
+
+        BotActivationResult activationOutcome = this.gateway.deactivateBotVersion(parsedVersionId, botName);
+        return AgentKillSwitchHelper.buildDeactivationOutcomeLog(req, botName, activationOutcome);
     }
 
-    private static FinOps_Audit_Log__c buildAuditLog(
-        KillSwitchRequest req,
-        String botName,
-        String eventType,
-        String severity,
-        String actionTaken,
-        String reasonDetail,
-        Long latencyMs,
-        Datetime occurredAt
-    ) {
-        return new FinOps_Audit_Log__c(
-            Bot_Api_Name__c = botName,
-            Bot_Version_Id__c = String.isBlank(req.botVersionId) ? null : req.botVersionId.left(18),
-            Event_Type__c = eventType,
-            Severity__c = severity,
-            Action_Taken__c = String.isBlank(actionTaken) ? null : actionTaken.left(255),
-            Reason_Detail__c = String.isBlank(reasonDetail) ? null : reasonDetail.left(32000),
-            Credits_Observed__c = req.observedCredits,
-            Credit_Cap__c = req.creditCap,
-            Execution_Layer__c = 'LAYER_2_KILL_SWITCH',
-            Latency_Ms__c = latencyMs == null ? 0 : latencyMs,
-            Correlation_Id__c = req.correlationId,
-            Actor_User_Id__c = req.triggeredByUserId == null ? UserInfo.getUserId() : req.triggeredByUserId,
-            Occurred_At__c = occurredAt
+    private static void insertAuditLogs(List<FinOps_Audit_Log__c> auditLogs) {
+        if (auditLogs.isEmpty() || !Schema.sObjectType.FinOps_Audit_Log__c.isCreateable()) {
+            return;
+        }
+        SObjectAccessDecision logDecision = Security.stripInaccessible(
+            AccessType.CREATABLE,
+            auditLogs
         );
-    }
-
-    private static Id tryParseSalesforceId(String rawId) {
-        if (String.isBlank(rawId)) {
-            return null;
-        }
-        try {
-            return Id.valueOf(rawId.trim());
-        } catch (Exception ex) {
-            return null;
-        }
+        Database.insert(logDecision.getRecords(), false, AccessLevel.USER_MODE);
     }
 
     private static IBotActivationGateway resolveDefaultGateway() {

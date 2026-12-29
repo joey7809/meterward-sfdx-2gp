@@ -1123,36 +1123,39 @@ function analyzeInventory(inv) {
 function renderRiskGaugeSvg(score, tier, color) {
   const radius = 66;
   const circumference = 2 * Math.PI * radius;
-  const clamped = Math.max(0, Math.min(100, score));
+  const clamped = Math.max(0, Math.min(100, Number(score) || 0));
   const dashOffset = circumference * (1 - clamped / 100);
+  const safeColor = escapeHtml(color);
 
   return `<svg viewBox="0 0 180 180" width="176" height="176" role="img" aria-label="FinOps Risk Score ${clamped} out of 100">
     <circle cx="90" cy="90" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="14" />
-    <circle cx="90" cy="90" r="${radius}" fill="none" stroke="${color}" stroke-width="14"
+    <circle cx="90" cy="90" r="${radius}" fill="none" stroke="${safeColor}" stroke-width="14"
       stroke-linecap="round"
       stroke-dasharray="${circumference.toFixed(2)}"
       stroke-dashoffset="${dashOffset.toFixed(2)}"
       transform="rotate(-90 90 90)" />
-    <text x="90" y="84" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="38" font-weight="800" fill="#0f172a">${clamped}</text>
-    <text x="90" y="106" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#64748b">OF 100 RISK</text>
-    <rect x="44" y="118" width="92" height="22" rx="11" fill="${color}" fill-opacity="0.14" />
-    <text x="90" y="133" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="800" fill="${color}">${escapeHtml(tier)}</text>
+    <text x="90" y="84" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="38" font-weight="800" fill="#0f172a" style="font-variant-numeric:tabular-nums">${clamped}</text>
+    <text x="90" y="106" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="11" font-weight="700" fill="#64748b">OF 100 RISK</text>
+    <rect x="44" y="118" width="92" height="22" rx="11" fill="${safeColor}" fill-opacity="0.14" />
+    <text x="90" y="133" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="11" font-weight="800" fill="${safeColor}">${escapeHtml(tier)}</text>
   </svg>`;
 }
 
 function renderExposureBarsSvg(findings) {
   const active = findings.filter((f) => f.monthlyUsd > 0);
   if (active.length === 0) {
-    return `<svg viewBox="0 0 560 90" width="100%" height="90" role="img" aria-label="Zero estimated credit leaks">
-      <rect x="0" y="12" width="560" height="64" rx="10" fill="#f0fdf4" stroke="#bbf7d0" />
-      <text x="280" y="50" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="700" fill="#166534">Zero Active Credit Leak Exposure Detected in Scanned Scope</text>
+    return `<svg viewBox="0 0 640 90" width="100%" height="90" role="img" aria-label="Zero estimated credit leaks">
+      <rect x="0" y="12" width="640" height="64" rx="10" fill="#f0fdf4" stroke="#bbf7d0" />
+      <text x="320" y="50" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" fill="#166534">Zero Active Credit Leak Exposure Detected in Scanned Scope</text>
     </svg>`;
   }
 
   const maxUsd = Math.max(...active.map((f) => f.monthlyUsd), 1);
   const rowH = 42;
   const height = active.length * rowH + 16;
+  const barX = 215;
   const barMaxW = 285;
+  const valueX = barX + barMaxW + 12;
 
   const rows = active
     .map((f, idx) => {
@@ -1160,18 +1163,18 @@ function renderExposureBarsSvg(findings) {
       const w = Math.max(8, Math.round((f.monthlyUsd / maxUsd) * barMaxW));
       const fill =
         f.severity === 'P0 CRITICAL' ? '#dc2626' : f.severity === 'P1 HIGH' ? '#ea580c' : '#d97706';
-      const label = f.category.length > 31 ? f.category.slice(0, 30) + '...' : f.category;
+      const label = f.category.length > 30 ? f.category.slice(0, 29) + '...' : f.category;
       return `
       <g>
-        <text x="0" y="${y + 18}" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#1e293b">${escapeHtml(label)}</text>
-        <rect x="200" y="${y + 4}" width="${barMaxW}" height="20" rx="6" fill="#f1f5f9" />
-        <rect x="200" y="${y + 4}" width="${w}" height="20" rx="6" fill="${fill}" />
-        <text x="${200 + barMaxW + 10}" y="${y + 18}" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#0f172a">${escapeHtml(formatUsd(f.monthlyUsd))}/mo</text>
+        <text x="0" y="${y + 18}" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600" fill="#1e293b">${escapeHtml(label)}</text>
+        <rect x="${barX}" y="${y + 4}" width="${barMaxW}" height="20" rx="6" fill="#f1f5f9" />
+        <rect x="${barX}" y="${y + 4}" width="${w}" height="20" rx="6" fill="${fill}" />
+        <text x="${valueX}" y="${y + 18}" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a" style="font-variant-numeric:tabular-nums">${escapeHtml(formatUsd(f.monthlyUsd))}/mo</text>
       </g>`;
     })
     .join('');
 
-  return `<svg viewBox="0 0 585 ${height}" width="100%" height="${height}" role="img" aria-label="Estimated Monthly USD Exposure by Leak Vector">${rows}</svg>`;
+  return `<svg viewBox="0 0 640 ${height}" width="100%" height="${height}" role="img" aria-label="Estimated Monthly USD Exposure by Leak Vector">${rows}</svg>`;
 }
 
 function generateHtmlReport(inventory, analysis, meta) {
@@ -1271,11 +1274,12 @@ function generateHtmlReport(inventory, analysis, meta) {
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Salesforce Sans", "Segoe UI", Roboto, system-ui, sans-serif;
       background: var(--bg);
       color: var(--slate-900);
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
     .hero {
       background: linear-gradient(135deg, #0b1324 0%, #172554 55%, #0c4a6e 100%);
@@ -1329,6 +1333,7 @@ function generateHtmlReport(inventory, analysis, meta) {
       color: #cbd5e1;
     }
     .meta-strip strong { color: #ffffff; }
+    .meta-strip div { overflow-wrap: anywhere; word-break: break-word; }
     main {
       padding: 28px 24px 48px;
     }
@@ -1357,10 +1362,12 @@ function generateHtmlReport(inventory, analysis, meta) {
       font-size: 26px;
       font-weight: 800;
       letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
       color: var(--slate-900);
     }
     .kpi-value.danger { color: var(--critical); }
     .kpi-value.warn { color: var(--high); }
+    .kpi-value.healthy { color: var(--pass); }
     .kpi-sub {
       margin-top: 4px;
       font-size: 12px;
@@ -1405,6 +1412,7 @@ function generateHtmlReport(inventory, analysis, meta) {
       color: var(--slate-700);
       margin-bottom: 4px;
     }
+    .bd-head strong { font-variant-numeric: tabular-nums; }
     .bd-track {
       height: 7px;
       background: #e2e8f0;
@@ -1502,10 +1510,13 @@ function generateHtmlReport(inventory, analysis, meta) {
       border-radius: 4px;
       font-size: 11.5px;
       color: #0f172a;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .num-col {
       min-width: 145px;
       white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
     .usd-val {
       font-size: 15px;
@@ -1623,10 +1634,26 @@ function generateHtmlReport(inventory, analysis, meta) {
       .kpi-grid { grid-template-columns: 1fr; }
       .MeterWard-pill { white-space: normal; }
     }
+    @page {
+      margin: 12mm;
+    }
     @media print {
       body { background: #ffffff; }
-      .hero { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      .card, .kpi-card { break-inside: avoid; box-shadow: none; }
+      .hero,
+      .badge,
+      .bd-fill,
+      .plan-tag,
+      .pill-zero,
+      .MeterWard-callout,
+      .MeterWard-pill,
+      thead th {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .hero { padding: 20px 18px 22px; }
+      .card, .kpi-card, .MeterWard-callout, tr { break-inside: avoid; page-break-inside: avoid; box-shadow: none; }
+      thead { display: table-header-group; }
+      .table-wrap { overflow: visible; }
       .page-break { page-break-before: always; }
     }
   </style>
@@ -1654,17 +1681,17 @@ function generateHtmlReport(inventory, analysis, meta) {
     <section class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">FinOps Risk Score</div>
-        <div class="kpi-value ${analysis.riskScore >= 75 ? 'danger' : analysis.riskScore >= 50 ? 'warn' : ''}">${analysis.riskScore} / 100</div>
+        <div class="kpi-value ${analysis.riskScore >= 75 ? 'danger' : analysis.riskScore >= 50 ? 'warn' : analysis.riskScore === 0 ? 'healthy' : ''}">${analysis.riskScore} / 100</div>
         <div class="kpi-sub">Severity Band: <strong>${escapeHtml(analysis.riskTier)} EXPOSURE</strong></div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Est. Monthly Baseline Leak</div>
-        <div class="kpi-value danger">${escapeHtml(formatUsd(analysis.totalMonthlyUsd))}</div>
+        <div class="kpi-value ${analysis.totalMonthlyUsd > 0 ? 'danger' : 'healthy'}">${escapeHtml(formatUsd(analysis.totalMonthlyUsd))}</div>
         <div class="kpi-sub">${escapeHtml(formatNumber(analysis.totalMonthlyCredits))} Flex Credits / month (${escapeHtml(formatUsd(analysis.totalAnnualUsd))}/yr)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Runaway Incident P95 Risk</div>
-        <div class="kpi-value warn">${escapeHtml(formatUsd(analysis.totalP95Usd))}</div>
+        <div class="kpi-value ${analysis.totalP95Usd > 0 ? 'warn' : 'healthy'}">${escapeHtml(formatUsd(analysis.totalP95Usd))}</div>
         <div class="kpi-sub">Single uncapped loop or CXI spike (30-day overage exposure)</div>
       </div>
       <div class="kpi-card">
@@ -1758,10 +1785,10 @@ function generateHtmlReport(inventory, analysis, meta) {
         <div>
           <h3>Need Automated Hard Spend Caps Without Deploying MuleSoft (USD 2,000+/mo) or Moving Data Off Salesforce?</h3>
           <p>
-            Native Digital Wallet alerts are passive and never stop overages. Our independent <strong>100% On-Platform Salesforce 2GP FinOps Guard</strong> (API v65.0) delivers Layer-1 &lt;50ms inline circuit-breakers, Layer-2 ~1-3s autonomous Bot deactivation, Pre-Deploy CI/CD Credit Diffs, CFO Chargeback, and Forensic Invoice Auditing — with <strong>Zero Data Egress</strong> (0 Remote Site Settings, 0 outbound Named Credentials, 0 external servers) so InfoSec review clears without a SOC 2 blocker.
+            Native Digital Wallet alerts are passive and never stop overages. <strong>MeterWard FinOps Guard</strong> (100% On-Platform Salesforce 2GP, API v65.0) delivers Layer-1 &lt;50ms inline circuit-breakers, Layer-2 ~1-3s autonomous Bot deactivation, Pre-Deploy CI/CD Credit Diffs, CFO Chargeback, and Forensic Invoice Auditing — with <strong>Zero Data Egress</strong> (0 Remote Site Settings, 0 outbound Named Credentials, 0 external servers) so InfoSec review clears without a SOC 2 blocker.
           </p>
         </div>
-        <div class="MeterWard-pill">100% On-Platform 2GP &bull; Zero-Egress</div>
+        <div class="MeterWard-pill">MeterWard 2GP &bull; 100% Zero-Egress</div>
       </div>
     </section>
 

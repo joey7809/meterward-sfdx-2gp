@@ -10,16 +10,12 @@ public with sharing class DefaultSqlQueryGateway implements ISqlQueryGateway {
     private static final String ACTION_SF_SQL_QUERY = 'sfsqlquery';
     private static final String ACTION_COMPUTE_CONSUMPTION = 'computeConsumption';
 
-    private static final List<String> FORBIDDEN_SQL_SYMBOLS = new List<String>{
-        ';', '--', '/*', '*/'
-    };
-
-    private static final Pattern FORBIDDEN_SQL_KEYWORD_PATTERN = Pattern.compile(
-        '(?i)\\b(UNION|JOIN|DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|MERGE|EXEC|EXECUTE|INTO|CALL|GRANT|REVOKE)\\b'
+    private static final Pattern ALLOWED_SQL_STRUCTURE_PATTERN = Pattern.compile(
+        '^ SELECT (?!.*SELECT).+ FROM TENANTENRICHEDUSAGEEVENT__DLL .*$'
     );
 
-    private static final Pattern COMMA_JOIN_PATTERN = Pattern.compile(
-        '(?i)\\bFROM\\s+TENANTENRICHEDUSAGEEVENT__DLL\\s*,'
+    private static final Pattern FORBIDDEN_SQL_PATTERN = Pattern.compile(
+        '(?i)(;|--|/\\*|\\*/|\\b(UNION|JOIN|DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|MERGE|EXEC|EXECUTE|INTO|CALL|GRANT|REVOKE)\\b|\\bFROM\\s+TENANTENRICHEDUSAGEEVENT__DLL\\s*,)'
     );
 
     /**
@@ -35,28 +31,19 @@ public with sharing class DefaultSqlQueryGateway implements ISqlQueryGateway {
      */
     public List<Map<String, Object>> executeDataCloudSql(String sqlQuery, Map<String, Object> bindParams) {
         validateReadOnlyTelemetrySql(sqlQuery);
-
-        List<Map<String, Object>> rows = new List<Map<String, Object>>();
         try {
             Invocable.Action sqlAction = Invocable.Action.createStandardAction(ACTION_SF_SQL_QUERY);
             sqlAction.setInvocationParameter('sqlQuery', sqlQuery);
-            if (bindParams != null && bindParams.containsKey('dataSpace')) {
-                String dataSpace = String.valueOf(bindParams.get('dataSpace'));
-                if (isSafeIdentifier(dataSpace)) {
-                    sqlAction.setInvocationParameter('dataSpace', dataSpace);
+            if (bindParams != null) {
+                Object rawSpace = bindParams.get('dataSpace');
+                if (rawSpace instanceof String && isSafeIdentifier((String) rawSpace)) {
+                    sqlAction.setInvocationParameter('dataSpace', (String) rawSpace);
                 }
             }
-
-            List<Invocable.Action.Result> results = sqlAction.invoke();
-            if (results != null && !results.isEmpty() && results[0].isSuccess()) {
-                Map<String, Object> outputs = results[0].getOutputParameters();
-                rows.addAll(extractRowsFromOutput(outputs));
-            }
+            return extractRowsFromOutput(extractSuccessOutput(sqlAction.invoke()));
         } catch (Exception ex) {
-            // Graceful degradation in orgs where Data 360 / sfsqlquery is not yet provisioned.
-            System.debug(LoggingLevel.WARN, 'DefaultSqlQueryGateway: sfsqlquery unavailable -> ' + ex.getMessage());
+            return new List<Map<String, Object>>();
         }
-        return rows;
     }
 
     /**
@@ -68,25 +55,15 @@ public with sharing class DefaultSqlQueryGateway implements ISqlQueryGateway {
         Map<String, Object> responseMap = new Map<String, Object>();
         try {
             Invocable.Action walletAction = Invocable.Action.createStandardAction(ACTION_COMPUTE_CONSUMPTION);
-            if (inputs != null) {
-                for (String paramKey : inputs.keySet()) {
-                    if (isSafeIdentifier(paramKey) && inputs.get(paramKey) != null) {
-                        walletAction.setInvocationParameter(paramKey, inputs.get(paramKey));
-                    }
-                }
-            }
-
-            List<Invocable.Action.Result> results = walletAction.invoke();
-            if (results != null && !results.isEmpty() && results[0].isSuccess()) {
-                Map<String, Object> outputs = results[0].getOutputParameters();
-                if (outputs != null) {
-                    responseMap.putAll(outputs);
-                }
-                responseMap.put('available', true);
-            } else {
+            applySafeInputs(walletAction, inputs);
+            Map<String, Object> outputs = extractSuccessOutput(walletAction.invoke());
+            if (outputs == null) {
                 responseMap.put('available', false);
                 responseMap.put('reason', 'Digital Wallet computeConsumption returned unsuccessful status.');
+                return responseMap;
             }
+            responseMap.putAll(outputs);
+            responseMap.put('available', true);
         } catch (Exception ex) {
             responseMap.put('available', false);
             responseMap.put('reason', 'Digital Wallet computeConsumption unavailable in current org edition.');
@@ -109,29 +86,19 @@ public with sharing class DefaultSqlQueryGateway implements ISqlQueryGateway {
      * @param sqlQuery Candidate ANSI SQL string.
      */
     public static void validateReadOnlyTelemetrySql(String sqlQuery) {
+        String violation = null;
         if (String.isBlank(sqlQuery)) {
-            throw new SqlSecurityException('SQL query cannot be blank.');
-        }
-        String normalized = ' ' + sqlQuery.trim().replaceAll('\\s+', ' ').toUpperCase() + ' ';
-        if (!normalized.startsWith(' SELECT ')) {
-            throw new SqlSecurityException('Only read-only SELECT statements are permitted.');
-        }
-        if (normalized.indexOf('SELECT', 8) != -1) {
-            throw new SqlSecurityException('Subqueries and nested SELECT statements are prohibited.');
-        }
-        if (!normalized.contains(' FROM ' + ALLOWED_TELEMETRY_DLO.toUpperCase() + ' ')) {
-            throw new SqlSecurityException('Queries must target ' + ALLOWED_TELEMETRY_DLO + ' exclusively.');
-        }
-        for (String symbol : FORBIDDEN_SQL_SYMBOLS) {
-            if (normalized.contains(symbol)) {
-                throw new SqlSecurityException('Forbidden SQL token detected: ' + symbol);
+            violation = 'SQL query cannot be blank.';
+        } else {
+            String normalized = ' ' + sqlQuery.trim().replaceAll('\\s+', ' ').toUpperCase() + ' ';
+            if (!ALLOWED_SQL_STRUCTURE_PATTERN.matcher(normalized).matches()) {
+                violation = 'Only single read-only SELECT statements targeting ' + ALLOWED_TELEMETRY_DLO + ' are permitted.';
+            } else if (FORBIDDEN_SQL_PATTERN.matcher(normalized).find()) {
+                violation = 'Forbidden SQL token, join, or keyword detected.';
             }
         }
-        if (FORBIDDEN_SQL_KEYWORD_PATTERN.matcher(normalized).find()) {
-            throw new SqlSecurityException('Forbidden SQL keyword (JOIN/UNION/DML/DDL) detected.');
-        }
-        if (COMMA_JOIN_PATTERN.matcher(normalized).find()) {
-            throw new SqlSecurityException('Comma joins against secondary tables are prohibited.');
+        if (violation != null) {
+            throw new SqlSecurityException(violation);
         }
     }
 
@@ -141,36 +108,47 @@ public with sharing class DefaultSqlQueryGateway implements ISqlQueryGateway {
      * @return True if candidate matches ^[A-Za-z0-9_\\-]{1,80}$.
      */
     public static Boolean isSafeIdentifier(String candidate) {
-        if (String.isBlank(candidate)) {
-            return false;
-        }
-        return Pattern.matches('^[A-Za-z0-9_\\-]{1,80}$', candidate);
+        return String.isNotBlank(candidate) && Pattern.matches('^[A-Za-z0-9_\\-]{1,80}$', candidate);
     }
 
     @TestVisible
     private static List<Map<String, Object>> extractRowsFromOutput(Map<String, Object> outputs) {
         List<Map<String, Object>> normalizedRows = new List<Map<String, Object>>();
-        if (outputs == null || outputs.isEmpty()) {
+        if (outputs == null) {
             return normalizedRows;
         }
-
         Object rawPayload = outputs.containsKey('rows') ? outputs.get('rows') : outputs.get('resultJson');
-        if (rawPayload instanceof String && String.isNotBlank((String) rawPayload)) {
-            Object parsed = JSON.deserializeUntyped((String) rawPayload);
-            if (parsed instanceof List<Object>) {
-                for (Object item : (List<Object>) parsed) {
-                    if (item instanceof Map<String, Object>) {
-                        normalizedRows.add((Map<String, Object>) item);
-                    }
-                }
-            }
-        } else if (rawPayload instanceof List<Object>) {
-            for (Object item : (List<Object>) rawPayload) {
-                if (item instanceof Map<String, Object>) {
-                    normalizedRows.add((Map<String, Object>) item);
-                }
+        Object parsed = (rawPayload instanceof String && String.isNotBlank((String) rawPayload))
+            ? JSON.deserializeUntyped((String) rawPayload)
+            : rawPayload;
+        if (!(parsed instanceof List<Object>)) {
+            return normalizedRows;
+        }
+        for (Object item : (List<Object>) parsed) {
+            if (item instanceof Map<String, Object>) {
+                normalizedRows.add((Map<String, Object>) item);
             }
         }
         return normalizedRows;
+    }
+
+    private static void applySafeInputs(Invocable.Action action, Map<String, Object> inputs) {
+        if (inputs == null) {
+            return;
+        }
+        for (String paramKey : inputs.keySet()) {
+            Object val = inputs.get(paramKey);
+            if (val != null && isSafeIdentifier(paramKey)) {
+                action.setInvocationParameter(paramKey, val);
+            }
+        }
+    }
+
+    private static Map<String, Object> extractSuccessOutput(List<Invocable.Action.Result> results) {
+        if (results == null || results.isEmpty() || !results[0].isSuccess()) {
+            return null;
+        }
+        Map<String, Object> outputs = results[0].getOutputParameters();
+        return outputs == null ? new Map<String, Object>() : outputs;
     }
 }

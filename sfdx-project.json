@@ -4,8 +4,8 @@
       "path": "force-app",
       "default": true,
       "package": "MeterWard FinOps Guard Core",
-      "versionName": "Spring 26 GA — Anti-Sherlocking v2",
-      "versionNumber": "2.0.0.NEXT",
+      "versionName": "Spring 26 GA — MeterWard v2.4.0",
+      "versionNumber": "2.4.0.NEXT",
       "versionDescription": "100% On-Platform Zero-Egress Zero-ECA Agentforce and Data 360 FinOps Guardrail, 3-Layer Circuit Breaker, CFO Chargeback, and Forensic Invoice Dispute 2GP Core Package (No Data Kit)."
     }
   ],

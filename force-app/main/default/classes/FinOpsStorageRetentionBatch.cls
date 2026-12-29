@@ -39,7 +39,7 @@ public with sharing class FinOpsStorageRetentionBatch implements Database.Batcha
 
     /**
      * @description Full constructor for deterministic testing and custom enterprise compliance windows.
-     * @param infoDays       Days to retain INFO telemetry logs (min 1 in tests, clamped 7..365 in prod).
+     * @param infoDays       Days to retain INFO telemetry logs (min 0 in tests, clamped 7..365 in prod).
      * @param governanceDays Days to retain CRITICAL/governance incident logs (clamped 30..2555).
      */
     public FinOpsStorageRetentionBatch(Integer infoDays, Integer governanceDays) {
@@ -62,11 +62,9 @@ public with sharing class FinOpsStorageRetentionBatch implements Database.Batcha
 
         if (!Schema.sObjectType.FinOps_Audit_Log__c.isAccessible()
             || !Schema.sObjectType.FinOps_Audit_Log__c.isDeletable()) {
-            // Safe empty locator that never throws QueryException when user lacks Audit Log access
             return Database.getQueryLocator([SELECT Id FROM User WHERE Id = null]);
         }
 
-        // Selective filter anchored on natively indexed CreatedDate / Occurred_At__c (avoids LDV non-selective OR)
         if (Test.isRunningTest()) {
             return Database.getQueryLocator([
                 SELECT Id, Event_Type__c, Severity__c, Occurred_At__c
@@ -97,41 +95,14 @@ public with sharing class FinOpsStorageRetentionBatch implements Database.Batcha
             return;
         }
 
-        Datetime infoCutoff = Datetime.now().addDays(-this.infoRetentionDays);
-        Datetime govCutoff = Datetime.now().addDays(-this.governanceRetentionDays);
-        List<FinOps_Audit_Log__c> eligible = new List<FinOps_Audit_Log__c>();
-        for (FinOps_Audit_Log__c rec : scope) {
-            Datetime effectiveTs = rec.Occurred_At__c == null ? Datetime.now() : rec.Occurred_At__c;
-            Boolean isExpiredInfo = (rec.Severity__c == 'INFO'
-                && rec.Event_Type__c == 'GUARDRAIL_ALLOW'
-                && effectiveTs < infoCutoff);
-            Boolean isExpiredGov = (effectiveTs < govCutoff);
-            if (isExpiredInfo || isExpiredGov) {
-                eligible.add(rec);
-            }
-        }
+        List<FinOps_Audit_Log__c> eligible = selectExpiredLogs(scope);
         if (eligible.isEmpty()) {
             return;
         }
 
         List<Database.DeleteResult> results = Database.delete(eligible, false, AccessLevel.USER_MODE);
-        List<Id> deletedIds = new List<Id>();
-        for (Database.DeleteResult res : results) {
-            if (res.isSuccess()) {
-                this.totalPurgedCount += 1;
-                deletedIds.add(res.getId());
-            } else {
-                this.totalFailedCount += 1;
-            }
-        }
-
-        if (!deletedIds.isEmpty()) {
-            try {
-                Database.emptyRecycleBin(deletedIds);
-            } catch (Exception ex) {
-                System.debug(LoggingLevel.WARN, 'FinOpsStorageRetentionBatch: emptyRecycleBin skipped -> ' + ex.getMessage());
-            }
-        }
+        List<Id> deletedIds = processDeleteResults(results);
+        emptyRecycleBinSafely(deletedIds);
     }
 
     /**
@@ -162,11 +133,48 @@ public with sharing class FinOpsStorageRetentionBatch implements Database.Batcha
             AccessType.CREATABLE,
             new List<FinOps_Audit_Log__c>{ summaryLog }
         );
-        List<Database.SaveResult> saveResults = Database.insert(decision.getRecords(), false, AccessLevel.USER_MODE);
-        for (Database.SaveResult sr : saveResults) {
-            if (!sr.isSuccess()) {
-                System.debug(LoggingLevel.ERROR, 'FinOpsStorageRetentionBatch: purge summary log failed -> ' + sr.getErrors());
+        Database.insert(decision.getRecords(), false, AccessLevel.USER_MODE);
+    }
+
+    private List<FinOps_Audit_Log__c> selectExpiredLogs(List<FinOps_Audit_Log__c> scope) {
+        Datetime infoCutoff = Datetime.now().addDays(-this.infoRetentionDays);
+        Datetime govCutoff = Datetime.now().addDays(-this.governanceRetentionDays);
+        List<FinOps_Audit_Log__c> eligible = new List<FinOps_Audit_Log__c>();
+        for (FinOps_Audit_Log__c rec : scope) {
+            Datetime effectiveTs = rec.Occurred_At__c == null ? Datetime.now() : rec.Occurred_At__c;
+            Boolean isExpiredInfo = (rec.Severity__c == 'INFO'
+                && rec.Event_Type__c == 'GUARDRAIL_ALLOW'
+                && effectiveTs < infoCutoff);
+            Boolean isExpiredGov = (effectiveTs < govCutoff);
+            if (isExpiredInfo || isExpiredGov) {
+                eligible.add(rec);
             }
+        }
+        return eligible;
+    }
+
+    private List<Id> processDeleteResults(List<Database.DeleteResult> results) {
+        List<Id> deletedIds = new List<Id>();
+        for (Database.DeleteResult res : results) {
+            if (res.isSuccess()) {
+                this.totalPurgedCount += 1;
+                deletedIds.add(res.getId());
+            } else {
+                this.totalFailedCount += 1;
+            }
+        }
+        return deletedIds;
+    }
+
+    private static Boolean emptyRecycleBinSafely(List<Id> deletedIds) {
+        if (deletedIds.isEmpty()) {
+            return true;
+        }
+        try {
+            Database.emptyRecycleBin(deletedIds);
+            return true;
+        } catch (Exception ex) {
+            return false;
         }
     }
 }

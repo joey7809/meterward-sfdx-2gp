@@ -211,4 +211,81 @@ describe('c-agent-circuit-breaker-card', () => {
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="open-reset-btn"]').disabled).toBe(true);
     });
+
+    it('covers standalone wired refreshApex, ARMED badge, body.message/null errors, and edge-case modal guards', async () => {
+        const { refreshApex } = require('@salesforce/apex');
+        triggerEmergencyKillSwitch.mockResolvedValueOnce({});
+
+        const element = createElement('c-agent-circuit-breaker-card', {
+            is: AgentCircuitBreakerCard
+        });
+        element.botApiName = 'Sales_SDR_Agent';
+        document.body.appendChild(element);
+        await flushPromises();
+
+        // Standalone wired load with HARD_STOP -> ARMED & PROTECTED badge and missing pcts
+        getAgentCircuitCards.emit([
+            {
+                ...ARMED_AGENT,
+                hourlyUtilizationPct: undefined,
+                dailyUtilizationPct: undefined
+            }
+        ]);
+        await flushPromises();
+
+        expect(element.shadowRoot.querySelector('[data-testid="status-badge"]').label).toBe('ARMED & PROTECTED');
+
+        // Execute kill-switch in standalone wired mode -> triggers refreshApex(wiredCardsResult)
+        element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
+        await flushPromises();
+
+        // Non-Escape key keeps modal open
+        element.shadowRoot
+            .querySelector('[data-testid="confirmation-modal"]')
+            .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="confirmation-modal"]')).not.toBeNull();
+
+        element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
+        await flushPromises();
+        expect(refreshApex).toHaveBeenCalledTimes(1);
+
+        // Cover error.body.message and null error in extractError, plus null reason validation
+        triggerEmergencyKillSwitch.mockRejectedValueOnce({ body: { message: 'BotVersion activation forbidden' } });
+        element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
+        await flushPromises();
+        element.shadowRoot
+            .querySelector('[data-testid="reason-input"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: null } }));
+        element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="card-error"]').textContent).toContain('audit reason');
+
+        element.shadowRoot
+            .querySelector('[data-testid="reason-input"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: 'Emergency stop' } }));
+        element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="card-error"]').textContent).toContain(
+            'BotVersion activation forbidden'
+        );
+
+        triggerEmergencyKillSwitch.mockRejectedValueOnce(null);
+        element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
+        await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="card-error"]').textContent).toContain('Operation failed.');
+
+        // Cover empty botApiName in modalTitle and missing effectiveAgent guard on confirm
+        element.agent = { ...ARMED_AGENT, botApiName: '' };
+        await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
+        await flushPromises();
+        element.agent = null;
+        getAgentCircuitCards.emit([]);
+        await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
+        await flushPromises();
+    });
 });

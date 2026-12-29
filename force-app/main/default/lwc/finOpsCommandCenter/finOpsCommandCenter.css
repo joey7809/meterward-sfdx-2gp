@@ -36,7 +36,9 @@
 }
 
 .fgd-kpi-tile {
-    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
 }
 
 .fgd-kpi-label {
@@ -69,9 +71,8 @@
 .fgd-layer-card {
     background-color: var(--slds-g-color-surface-container-2, #f3f3f3);
     border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-border-base-1, #e5e5e5);
-    border-left-width: 4px;
+    border-left-width: var(--slds-g-sizing-border-4, 4px);
     border-radius: var(--slds-g-radius-border-2, 0.5rem);
-    height: 100%;
 }
 
 .fgd-layer-card-healthy {
@@ -105,7 +106,7 @@
 .fgd-alert-item {
     border-radius: var(--slds-g-radius-border-2, 0.5rem);
     border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-border-base-1, #e5e5e5);
-    border-left-width: 4px;
+    border-left-width: var(--slds-g-sizing-border-4, 4px);
     background-color: var(--slds-g-color-surface-container-2, #f3f3f3);
 }
 
@@ -157,7 +158,7 @@
 
 .fgd-spinner-region {
     position: relative;
-    min-height: 6rem;
+    min-height: var(--slds-g-sizing-12, 5rem);
 }
 
 .fgd-forecast-tile {

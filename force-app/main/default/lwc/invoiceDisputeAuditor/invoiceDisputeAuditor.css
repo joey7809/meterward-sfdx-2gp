@@ -32,11 +32,11 @@
 }
 
 .fgd-period-box {
-    min-width: 9.5rem;
+    min-width: var(--slds-g-sizing-13, 10rem);
 }
 
 .fgd-orderform-box {
-    min-width: 12.5rem;
+    min-width: var(--slds-g-sizing-13, 10rem);
 }
 
 .fgd-severity-filter {
@@ -46,22 +46,24 @@
 .fgd-cxi-alert {
     background-color: var(--slds-g-color-surface-container-1, #ffffff);
     border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-warning-base-50, #dd7a01);
-    border-left-width: 5px;
+    border-left-width: var(--slds-g-sizing-border-4, 4px);
     border-radius: var(--slds-g-radius-border-2, 0.5rem);
 }
 
 .fgd-cxi-amount {
-    font-size: 1.35rem;
+    font-size: var(--slds-g-font-scale-3, 1.25rem);
     font-weight: var(--slds-g-font-weight-7, 700);
     color: var(--slds-g-color-error-base-40, #ba0517);
 }
 
 .fgd-kpi-card {
-    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
 }
 
 .fgd-kpi-value {
-    font-size: 1.4rem;
+    font-size: var(--slds-g-font-scale-4, 1.5rem);
     font-weight: var(--slds-g-font-weight-7, 700);
     color: var(--slds-g-color-neutral-base-10, #181818);
 }
@@ -76,7 +78,7 @@
 }
 
 .fgd-col-check {
-    width: 2.5rem;
+    width: var(--slds-g-sizing-9, 2.5rem);
 }
 
 .fgd-resource-name {
@@ -114,16 +116,16 @@
     border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-border-base-1, #e5e5e5);
     border-radius: var(--slds-g-radius-border-2, 0.5rem);
     padding: var(--slds-g-spacing-3, 0.75rem);
-    max-height: 18rem;
+    max-height: var(--slds-g-sizing-14, 15rem);
     overflow: auto;
-    font-size: 0.78rem;
+    font-size: var(--slds-g-font-scale-neg-1, 0.75rem);
     white-space: pre-wrap;
 }
 
 .fgd-error-banner {
     background-color: var(--slds-g-color-surface-container-1, #ffffff);
     border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-error-base-40, #ba0517);
-    border-left-width: 4px;
+    border-left-width: var(--slds-g-sizing-border-4, 4px);
     border-radius: var(--slds-g-radius-border-2, 0.5rem);
     color: var(--slds-g-color-error-base-40, #ba0517);
 }

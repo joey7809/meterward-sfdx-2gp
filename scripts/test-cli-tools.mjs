@@ -233,6 +233,109 @@ try {
         assert.equal(parsedSafe.summary.totalSandboxCredits, 0, 'PASS file must not inflate Sandbox risk credits');
     });
 
+    runTest('HTML Executive Report XSS escaping, SLDS 2 / Apple typography, print CSS, and zero external assets', () => {
+        const xssDir = path.join(tmpBase, "xss'&org");
+        fs.mkdirSync(path.join(xssDir, 'bots'), { recursive: true });
+        fs.mkdirSync(path.join(xssDir, 'dataStreams'), { recursive: true });
+        // Metadata with quotes/ampersands/angle-bracket-like text and malicious payload in XML tag values
+        fs.writeFileSync(
+            path.join(xssDir, 'bots', 'EvilBot.botVersion-meta.xml'),
+            `<BotVersion><status>Active</status><masterLabel>Bot "onload=alert(1)" &amp; 'xss'</masterLabel></BotVersion>`,
+            'utf8'
+        );
+        fs.writeFileSync(
+            path.join(xssDir, 'dataStreams', 'Stream.dataStream-meta.xml'),
+            `<DataStream><refreshFrequency>EVERY_15_MINUTES" onclick="alert(1)</refreshFrequency><refreshMode>FULL_REFRESH</refreshMode></DataStream>`,
+            'utf8'
+        );
+        const outHtml = path.join(tmpBase, 'xss-report.html');
+        execFileSync(process.execPath, [SCANNER, '--project-dir', xssDir, '--out', outHtml], { encoding: 'utf8' });
+        const html = fs.readFileSync(outHtml, 'utf8');
+
+        // Zero script injection or unescaped event handler attributes
+        assert.equal(/<script\b/i.test(html), false, 'HTML report must contain zero <script> tags');
+        assert.equal(html.includes('onclick="alert(1)"'), false, 'Malicious attribute payload must be HTML-escaped');
+        assert.equal(html.includes('onload=alert(1)'), true, 'Escaped text content should still be visible');
+        assert.equal(html.includes('&quot;onload=alert(1)&quot;'), true, 'Quotes inside metadata must be escaped to &quot;');
+        assert.equal(html.includes('&#39;xss&#39;'), true, 'Single quotes must be escaped to &#39;');
+        assert.equal(/https?:\/\//i.test(html), false, 'Self-contained HTML report must have zero external http/https URLs');
+        // Typography, tabular-nums, print CSS & responsive SVG checks
+        assert.equal(html.includes('SF Pro Text'), true, 'Report should include Apple-grade SF Pro / system font stack');
+        assert.equal(html.includes('font-variant-numeric: tabular-nums'), true, 'Report should use tabular-nums for financial metrics');
+        assert.equal(html.includes('@page'), true, 'Report should define print @page margins');
+        assert.equal(html.includes('display: table-header-group'), true, 'Report should repeat table headers on print page breaks');
+        assert.equal(html.includes('viewBox="0 0 640'), true, 'Exposure chart SVG should use wide 640px viewBox to prevent clipping');
+    });
+
+    runTest('cicd-credit-diff DataStream, GenAiFunction, PromptTemplate, XML comments, and --strict mode checks', () => {
+        const edgeDir = path.join(tmpBase, 'cicd-edge-pr');
+        fs.mkdirSync(edgeDir, { recursive: true });
+        // Commented-out loop & DataStream FULL_REFRESH should NOT cause false positives
+        fs.writeFileSync(
+            path.join(edgeDir, 'CleanCommented.flow-meta.xml'),
+            `<Flow>
+                <!-- <loops><name>CommentedLoop</name></loops><actionType>generatePromptResponse</actionType> -->
+                <description>Never use generatePromptResponse inside loops</description>
+                <processType>AutoLaunchedFlow</processType>
+            </Flow>`,
+            'utf8'
+        );
+        fs.writeFileSync(
+            path.join(edgeDir, 'SafeStream.dataStream-meta.xml'),
+            `<DataStream>
+                <!-- <refreshFrequency>EVERY_15_MINUTES</refreshFrequency><refreshMode>FULL_REFRESH</refreshMode> -->
+                <refreshFrequency>DAILY</refreshFrequency>
+                <refreshMode>UPSERT</refreshMode>
+            </DataStream>`,
+            'utf8'
+        );
+        const cleanRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', edgeDir], { encoding: 'utf8' });
+        assert.equal(cleanRes.status, 0, `Commented XML should PASS cleanly, got ${cleanRes.status}: ${cleanRes.stderr}`);
+
+        // Aggressive DataStream FULL_REFRESH must BLOCK
+        const badStreamDir = path.join(tmpBase, 'bad-stream-pr');
+        fs.mkdirSync(badStreamDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(badStreamDir, 'BurnStream.dataStream-meta.xml'),
+            `<DataStream><refreshFrequency>EVERY_15_MINUTES</refreshFrequency><refreshMode>FULL_REFRESH</refreshMode></DataStream>`,
+            'utf8'
+        );
+        const badStreamJson = path.join(tmpBase, 'bad-stream.json');
+        const badStreamRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--dir', badStreamDir, '--json', badStreamJson],
+            { encoding: 'utf8' }
+        );
+        assert.notEqual(badStreamRes.status, 0, 'Aggressive FULL_REFRESH DataStream must BLOCK');
+        const streamReport = JSON.parse(fs.readFileSync(badStreamJson, 'utf8'));
+        assert.equal(streamReport.results[0].findings[0].ruleId, 'RULE-03-AGGRESSIVE-DATASTREAM');
+
+        // --strict turns WARN into non-zero exit code (guarded GenAiFunction produces WARN)
+        const warnDir = path.join(tmpBase, 'warn-strict-pr');
+        fs.mkdirSync(warnDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(warnDir, 'GuardedFn.genAiFunction-meta.xml'),
+            `<GenAiFunction>
+                <masterLabel>Guarded Lookup</masterLabel>
+                <invocationTarget>FinOpsGuardrailService</invocationTarget>
+                <invocationTargetType>apex</invocationTargetType>
+            </GenAiFunction>`,
+            'utf8'
+        );
+        const nonStrictRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999'],
+            { encoding: 'utf8' }
+        );
+        assert.equal(nonStrictRes.status, 0, 'WARN should exit 0 without --strict');
+        const strictRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999', '--strict'],
+            { encoding: 'utf8' }
+        );
+        assert.notEqual(strictRes.status, 0, 'WARN should exit non-zero under --strict');
+    });
+
     console.log(`\nCLI Suite Result: ${passed} passed, ${process.exitCode ? 'FAILURES DETECTED' : '0 failed'}`);
 } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });

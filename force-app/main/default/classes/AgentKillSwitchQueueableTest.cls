@@ -53,7 +53,7 @@ private class AgentKillSwitchQueueableTest {
             Test.stopTest();
 
             Assert.areEqual(1, mockGateway.deactivatedVersionIds.size(), 'Duplicate events must deduplicate to 1 deactivation call.');
-            Assert.areEqual(targetVersionId, mockGateway.deactivatedVersionIds[0]);
+            Assert.areEqual(targetVersionId, mockGateway.deactivatedVersionIds[0], 'Deactivated BotVersion Id must match the tripped event target.');
 
             List<FinOps_Audit_Log__c> logs = [
                 SELECT Event_Type__c, Severity__c, Execution_Layer__c, Bot_Version_Id__c, Latency_Ms__c
@@ -62,13 +62,13 @@ private class AgentKillSwitchQueueableTest {
                 WITH USER_MODE
             ];
             Assert.areEqual(1, logs.size(), 'BOT_DEACTIVATED audit record must be created.');
-            Assert.areEqual('CRITICAL', logs[0].Severity__c);
-            Assert.areEqual('LAYER_2_KILL_SWITCH', logs[0].Execution_Layer__c);
-            Assert.areEqual(String.valueOf(targetVersionId), logs[0].Bot_Version_Id__c);
+            Assert.areEqual('CRITICAL', logs[0].Severity__c, 'Successful kill-switch audit log must have CRITICAL severity.');
+            Assert.areEqual('LAYER_2_KILL_SWITCH', logs[0].Execution_Layer__c, 'Audit log must record LAYER_2_KILL_SWITCH execution layer.');
+            Assert.areEqual(String.valueOf(targetVersionId), logs[0].Bot_Version_Id__c, 'Audit log must record the deactivated BotVersion Id.');
 
             FinOps_Circuit_State__c orgState = FinOps_Circuit_State__c.getOrgDefaults();
             Assert.isTrue(orgState.Is_Tripped__c, 'Fallback Hierarchy Custom Setting must be marked tripped.');
-            Assert.areEqual(String.valueOf(targetVersionId), orgState.Last_Bot_Version_Id__c);
+            Assert.areEqual(String.valueOf(targetVersionId), orgState.Last_Bot_Version_Id__c, 'Org default circuit state must persist the last deactivated BotVersion Id.');
         }
     }
 
@@ -101,9 +101,9 @@ private class AgentKillSwitchQueueableTest {
                 WHERE Correlation_Id__c = 'FGD-NOPERM-1'
                 WITH USER_MODE
             ];
-            Assert.areEqual(1, logs.size());
-            Assert.areEqual('BOT_DEACTIVATION_SKIPPED', logs[0].Event_Type__c);
-            Assert.isTrue(logs[0].Action_Taken__c.contains('Manage Bots'));
+            Assert.areEqual(1, logs.size(), 'Missing Manage Bots permission must write exactly one skipped audit log.');
+            Assert.areEqual('BOT_DEACTIVATION_SKIPPED', logs[0].Event_Type__c, 'Event type must be BOT_DEACTIVATION_SKIPPED when Manage Bots is missing.');
+            Assert.isTrue(logs[0].Action_Taken__c.contains('Manage Bots'), 'Action summary must reference the missing Manage Bots permission.');
         }
     }
 
@@ -154,9 +154,9 @@ private class AgentKillSwitchQueueableTest {
                 byCorr.put(logRec.Correlation_Id__c, logRec);
             }
 
-            Assert.areEqual('BOT_DEACTIVATION_FAILED', byCorr.get('FGD-FAIL-1').Event_Type__c);
-            Assert.areEqual('BOT_DEACTIVATION_SKIPPED', byCorr.get('FGD-FAIL-2').Event_Type__c);
-            Assert.areEqual('CIRCUIT_TRIPPED', byCorr.get('FGD-FAIL-3').Event_Type__c);
+            Assert.areEqual('BOT_DEACTIVATION_FAILED', byCorr.get('FGD-FAIL-1').Event_Type__c, 'Failed gateway call must log BOT_DEACTIVATION_FAILED.');
+            Assert.areEqual('BOT_DEACTIVATION_SKIPPED', byCorr.get('FGD-FAIL-2').Event_Type__c, 'Invalid BotVersion Id must log BOT_DEACTIVATION_SKIPPED.');
+            Assert.areEqual('CIRCUIT_TRIPPED', byCorr.get('FGD-FAIL-3').Event_Type__c, 'Auto-kill disabled request must log CIRCUIT_TRIPPED.');
         }
     }
 
@@ -175,7 +175,7 @@ private class AgentKillSwitchQueueableTest {
                 'TestCtxBot'
             );
             Assert.isFalse(testCtxRes.success, 'Live ConnectApi invocation in test context must return handled failure.');
-            Assert.isNotNull(testCtxRes.errorMessage);
+            Assert.isNotNull(testCtxRes.errorMessage, 'Handled ConnectApi failure must populate a diagnostic errorMessage.');
 
             Assert.isFalse(prodGateway.hasManageBotsPermission(null), 'Null user id must return false.');
             Boolean auditorHasBots = prodGateway.hasManageBotsPermission(auditorUser.Id);

@@ -1,7 +1,8 @@
 # MeterWard FinOps Guard v2.1 — Triple Verification & Red-Team QA Report
 
-**Product:** MeterWard FinOps Guard (Salesforce Agentforce & Data 360 FinOps Firewall, CI/CD Gate & Billing Auditor)  
-**Package Version:** `2.1.0` (Salesforce 2GP Pure Platform, API v65.0, Namespace `fgd`)  
+**Product:** MeterWard FinOps Guard by **Clock & Comet Studio LLC** (Salesforce Agentforce & Data 360 FinOps Firewall, CI/CD Gate & Billing Auditor)  
+**Package Version:** `2.1.0` *(Historical Milestone Report — see `docs/CLOUD_BUILD_VERIFICATION_EVIDENCE_v2.3.md` for latest Cloud Build & Code Analyzer v5 runs)*  
+**Live Interactive Simulator:** [https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)  
 **Verification Standard:** 100 % Post-Edit Re-Verification (every gate executed AFTER the final Red-Team patch commit)  
 **Budget Spent:** `USD 0.00`  
 

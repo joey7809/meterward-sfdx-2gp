@@ -1,5 +1,6 @@
 # MeterWard FinOps Guard v2.2 — Live Google Cloud Build & Salesforce Code Analyzer v5 Evidence Report
 
+**Provider:** MeterWard, a division of **Clock & Comet Studio LLC** (Puerto Rico / US LLC) *(Historical Milestone Log — see `docs/CLOUD_BUILD_VERIFICATION_EVIDENCE_v2.3.md` for subsequent SLDS 2 build verification)*  
 **Build Platform:** Google Cloud Build (`clock-and-comet-android-qa`, Free Tier `e2-medium`, **USD 0.00**)  
 **Verified Build ID:** `98975951-4304-46c8-9ffc-178bbd5a843d`  
 **Build Status:** **`SUCCESS`** (`startTime: 2026-12-29T12:22:47Z`, `finishTime: 2026-12-29T12:34:20Z`)  

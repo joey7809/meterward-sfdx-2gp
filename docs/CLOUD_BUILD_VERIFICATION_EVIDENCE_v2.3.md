@@ -13,7 +13,7 @@
 1. **1-Click Salesforce Lightning App Shell (`MeterWard_FinOps`):**
    - Added `applications/MeterWard_FinOps.app-meta.xml`, `tabs/FinOps_Command_Center.tab-meta.xml`, and `flexipages/FinOps_Command_Center.flexipage-meta.xml` pre-assembling `c:finOpsCommandCenter`, `c:cfoChargebackMatrix`, and `c:invoiceDisputeAuditor` inside the 9-dot Salesforce App Launcher (zero manual App Builder setup).
    - Granted automatic app & tab visibility in both `FinOps_Guard_Admin` and `FinOps_Guard_Auditor` Permission Sets.
-2. **1:1 Visual Alignment on Live Web Simulator (`meterward-simulator`):**
+2. **1:1 Visual Alignment on Live Web Simulator ([https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)):**
    - Default theme aligned to official **Salesforce SLDS 2 / Cosmos Light** (`#F3F3F3` canvas, `#FFFFFF` cards, `#E5E5E5` hairline borders, `#0176D3` Salesforce Cloud Blue, `#2E844A` Success, `#BA0517` Crimson, `#DD7A01` Warning, plus authentic 9-dot App Launcher Waffle header) with 1-click `Cosmos Dark` switcher preserved.
    - Verified in real Chrome across `1440×900`, `1280×800`, `768×1024`, and `390×844` with `0` console errors, `0` uncaught exceptions, and `0 px` horizontal overflow.
 

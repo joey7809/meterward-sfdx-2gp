@@ -274,14 +274,149 @@ describe('c-fin-ops-command-center', () => {
         const element = createElement('c-fin-ops-command-center', {
             is: FinOpsCommandCenter
         });
+        element.defaultTimeframe = '';
         document.body.appendChild(element);
 
         getAgentCircuitCards.error({ message: 'Agent wire error' });
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain('Agent wire error');
 
+        // Second agents wire error when errorMessage is already set keeps existing message
+        getAgentCircuitCards.error({ message: 'Secondary error ignored' });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain('Agent wire error');
+
         getCommandCenterSummary.error({});
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain('FinOps_Guard_Auditor');
+    });
+
+    it('covers wallet exhausted & zero-burn runways, What-If extremes, sparse DTOs, and disabled purge permission', async () => {
+        const element = createElement('c-fin-ops-command-center', {
+            is: FinOpsCommandCenter
+        });
+        document.body.appendChild(element);
+
+        // 1. Wallet exhausted + countCapped + canRunStoragePurge=false + WARNING storage + 0 policies + ERROR layer
+        getCommandCenterSummary.emit({
+            walletRemainingCredits: 0,
+            dailyCreditsConsumed: 5000,
+            activePoliciesCount: 0,
+            layer1Status: 'ERROR',
+            layer2Status: 'DEGRADED',
+            storageHealth: {
+                estimatedStorageKb: 4200,
+                totalRecordsCount: 50000,
+                countCapped: true,
+                healthStatus: 'WARNING',
+                canRunStoragePurge: false
+            },
+            activeAlerts: [{ title: 'Generic alert without resource fields' }]
+        });
+        getAgentCircuitCards.emit({});
+        await flushPromises();
+
+        expect(element.shadowRoot.querySelector('[data-testid="forecast-runway-days"]').textContent).toContain(
+            'Wallet Exhausted'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="storage-purge-btn"]')).toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="storage-summary-text"]').textContent).toContain('50,000+');
+        expect(element.shadowRoot.querySelector('[data-testid="readiness-badge"]').label).toBe('1/4 READY');
+
+        // Open checklist to render ACTION NEEDED items for policies, layers, and storage
+        element.shadowRoot.querySelector('[data-testid="toggle-checklist-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelectorAll('[data-testid="readiness-item"]').length).toBe(4);
+
+        // 2. Zero daily burn runway + sparse summary without storageHealth + invalid/missing growth multiplier
+        getCommandCenterSummary.emit({
+            walletRemainingCredits: 250000,
+            dailyCreditsConsumed: 0,
+            projectedMonthlyUsd: 0
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="forecast-runway-days"]').textContent).toContain(
+            '365+ days (Low Burn)'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="storage-health-section"]')).toBeNull();
+
+        const growthCombo = element.shadowRoot.querySelector('[data-testid="growth-scenario-select"]');
+        growthCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '0' } }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="forecast-monthly-usd"]').textContent).toContain('USD 0.00');
+
+        growthCombo.dispatchEvent(new CustomEvent('change', { detail: {} }));
+        await flushPromises();
+
+        // Same timeframe and empty timeframe are no-ops
+        const tfCombo = element.shadowRoot.querySelector('[data-testid="timeframe-select"]');
+        tfCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '24H' } }));
+        tfCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '' } }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="loading-spinner"]')).toBeNull();
+    });
+
+    it('covers Close Guide button, non-Escape modal keys, clipboard failure catches, and null purge errors', async () => {
+        const element = createElement('c-fin-ops-command-center', {
+            is: FinOpsCommandCenter
+        });
+        document.body.appendChild(element);
+
+        getCommandCenterSummary.emit({
+            ...MOCK_SUMMARY,
+            storageHealth: {
+                estimatedStorageKb: 120,
+                totalRecordsCount: 60,
+                canRunStoragePurge: true
+            }
+        });
+        getAgentCircuitCards.emit(MOCK_AGENTS);
+        await flushPromises();
+
+        // Open guide, press non-Escape key (stays open), then click Close Guide button
+        element.shadowRoot.querySelector('[data-testid="setup-guide-btn"]').click();
+        await flushPromises();
+        const modal = element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]');
+        modal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]')).not.toBeNull();
+
+        // Clipboard failure catch paths for SDK snippet & Executive Brief
+        const origClipboard = navigator.clipboard;
+        Object.defineProperty(navigator, 'clipboard', {
+            value: {
+                writeText: jest.fn(() => Promise.reject({ body: { message: 'Clipboard access blocked' } }))
+            },
+            configurable: true
+        });
+        try {
+            element.shadowRoot.querySelector('[data-testid="copy-sdk-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain(
+                'Clipboard access blocked'
+            );
+
+            element.shadowRoot.querySelector('[data-testid="close-guide-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]')).toBeNull();
+
+            navigator.clipboard.writeText.mockRejectedValueOnce(new Error('Brief copy rejected'));
+            element.shadowRoot.querySelector('[data-testid="copy-brief-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain(
+                'Brief copy rejected'
+            );
+        } finally {
+            Object.defineProperty(navigator, 'clipboard', { value: origClipboard, configurable: true });
+        }
+
+        // Storage purge with missing retentionDays defaults to 30 and handles null rejection
+        runStoragePurgeNow.mockRejectedValueOnce(null);
+        element.shadowRoot.querySelector('[data-testid="storage-purge-btn"]').click();
+        await flushPromises();
+        expect(runStoragePurgeNow).toHaveBeenCalledWith({ retentionDays: 30 });
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain(
+            'Unknown error loading FinOps Command Center telemetry.'
+        );
     });
 });

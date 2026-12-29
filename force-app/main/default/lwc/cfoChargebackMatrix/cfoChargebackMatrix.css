@@ -34,15 +34,17 @@
 }
 
 .fgd-filter-input {
-    min-width: 14rem;
+    min-width: var(--slds-g-sizing-13, 10rem);
 }
 
 .fgd-metric-tile {
-    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
 }
 
 .fgd-metric-value {
-    font-size: 1.4rem;
+    font-size: var(--slds-g-font-scale-4, 1.5rem);
     font-weight: var(--slds-g-font-weight-7, 700);
     color: var(--slds-g-color-neutral-base-10, #181818);
 }
@@ -61,12 +63,11 @@
     background-color: var(--slds-g-color-surface-container-2, #f3f3f3);
     border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-border-base-1, #e5e5e5);
     border-radius: var(--slds-g-radius-border-2, 0.5rem);
-    height: 100%;
 }
 
 .fgd-model-recommended {
     border-color: var(--slds-g-color-success-base-40, #2e844a);
-    border-width: 2px;
+    border-width: var(--slds-g-sizing-border-2, 2px);
 }
 
 .fgd-model-name {
@@ -81,9 +82,9 @@
 }
 
 .fgd-recommended-pill {
-    font-size: 0.7rem;
+    font-size: var(--slds-g-font-scale-neg-1, 0.75rem);
     font-weight: var(--slds-g-font-weight-7, 700);
-    padding: 0.15rem 0.45rem;
+    padding: var(--slds-g-spacing-1, 0.25rem) var(--slds-g-spacing-2, 0.5rem);
     border-radius: var(--slds-g-radius-border-pill, 9999px);
     background-color: var(--slds-g-color-success-base-40, #2e844a);
     color: var(--slds-g-color-on-accent-1, #ffffff);
@@ -101,7 +102,7 @@
 .fgd-error-banner {
     background-color: var(--slds-g-color-surface-container-1, #ffffff);
     border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-error-base-40, #ba0517);
-    border-left-width: 4px;
+    border-left-width: var(--slds-g-sizing-border-4, 4px);
     border-radius: var(--slds-g-radius-border-2, 0.5rem);
     color: var(--slds-g-color-error-base-40, #ba0517);
 }

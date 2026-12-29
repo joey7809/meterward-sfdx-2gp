@@ -210,4 +210,95 @@ describe('c-cfo-chargeback-matrix', () => {
 
         expect(element.shadowRoot.querySelector('[data-testid="chargeback-error"]').textContent).toContain('Chargeback snapshot read denied');
     });
+
+    it('covers FLEX_COMMIT & AELA models, null rows/NaN numbers, pre-built CSV, timer revoke, and error variants', async () => {
+        jest.useFakeTimers();
+        const origCreate = URL.createObjectURL;
+        const origRevoke = URL.revokeObjectURL;
+        URL.createObjectURL = jest.fn(() => 'blob:mock-prebuilt-csv');
+        URL.revokeObjectURL = jest.fn();
+
+        try {
+            const element = createElement('c-cfo-chargeback-matrix', {
+                is: CfoChargebackMatrix
+            });
+            element.defaultBillingPeriod = '2026-12';
+            document.body.appendChild(element);
+
+            // FLEX_COMMIT model with flexCommitAnnualUsd, pre-built focusCsvContent, null rows, NaN credits
+            getChargebackMatrix.emit({
+                ...MOCK_MATRIX,
+                totalFlexCredits: Number.NaN,
+                totalVarianceUsd: undefined,
+                recommendedContractModel: 'FLEX_COMMIT',
+                flexCommitAnnualUsd: 89000,
+                focusCsvContent: 'BillingPeriod,DepartmentCostCenter\r\n2026-12,Finance',
+                rows: null
+            });
+            await flushPromises();
+
+            expect(element.shadowRoot.querySelector('[data-testid="model-flex"]').textContent).toContain(
+                'Flex Credits Commit Pack (-10%)'
+            );
+            expect(element.shadowRoot.querySelector('[data-testid="model-flex"]').textContent).toContain(
+                'USD 89,000.00 / yr'
+            );
+            expect(element.shadowRoot.querySelector('[data-testid="empty-rows-state"]')).not.toBeNull();
+
+            // Pre-built focusCsvContent skips Apex exportChargebackCsv and invokes URL.revokeObjectURL via timer
+            element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
+            await flushPromises();
+            expect(exportChargebackCsv).not.toHaveBeenCalled();
+            expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+            jest.advanceTimersByTime(150);
+            expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-prebuilt-csv');
+
+            // Same-period and empty-period no-op guard
+            const periodCombo = element.shadowRoot.querySelector('[data-testid="period-select"]');
+            periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '2026-12' } }));
+            periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '' } }));
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="chargeback-spinner"]')).toBeNull();
+
+            // Cover extractError(new Error(...)) and extractError(null), plus client CSV null cell sanitization
+            URL.createObjectURL = undefined;
+            getChargebackMatrix.emit({
+                ...MOCK_MATRIX,
+                focusCsvContent: '',
+                recommendedContractModel: 'AELA',
+                rows: [
+                    {
+                        id: 'row-null',
+                        departmentCostCenter: null,
+                        actionCount: 0,
+                        totalFlexCredits: 0,
+                        allocatedCostUsd: 0,
+                        budgetUsd: 0
+                    }
+                ]
+            });
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="model-aela"]').className).toContain(
+                'fgd-model-recommended'
+            );
+
+            exportChargebackCsv.mockRejectedValueOnce(new Error('Plain JS CSV failure'));
+            element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="chargeback-error"]').textContent).toContain(
+                'Plain JS CSV failure'
+            );
+
+            runChargebackNow.mockRejectedValueOnce(null);
+            element.shadowRoot.querySelector('[data-testid="recalculate-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="chargeback-error"]').textContent).toContain(
+                'Unexpected error retrieving CFO Chargeback data.'
+            );
+        } finally {
+            URL.createObjectURL = origCreate;
+            URL.revokeObjectURL = origRevoke;
+            jest.useRealTimers();
+        }
+    });
 });

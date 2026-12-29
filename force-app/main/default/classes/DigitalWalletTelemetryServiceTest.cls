@@ -42,16 +42,22 @@ private class DigitalWalletTelemetryServiceTest {
 
         System.runAs(auditorUser) {
             DigitalWalletTelemetryService svc = new DigitalWalletTelemetryService(mockSql);
-            Assert.isTrue(svc.isDloAvailable());
+            Assert.isTrue(svc.isDloAvailable(), 'Mock SQL gateway must report DLO accessibility as true.');
 
             // Reverse dates intentionally to verify automatic start/end normalization
             List<DigitalWalletTelemetryService.TelemetryUsageRow> rows =
                 svc.getUsageTelemetryFromDlo(Date.newInstance(2026, 3, 31), Date.newInstance(2026, 3, 1), 'Agentforce_Service_Agent');
 
-            Assert.areEqual(2, rows.size());
-            Assert.areEqual(1, mockSql.capturedSqlQueries.size());
-            Assert.isTrue(mockSql.capturedSqlQueries[0].contains('FROM TenantEnrichedUsageEvent__dll'));
-            Assert.isTrue(mockSql.capturedSqlQueries[0].contains('ResourceApiName__c = \'Agentforce_Service_Agent\''));
+            Assert.areEqual(2, rows.size(), 'Both mocked DLO telemetry rows must be returned and mapped.');
+            Assert.areEqual(1, mockSql.capturedSqlQueries.size(), 'Exactly one Data Cloud SQL query must be issued.');
+            Assert.isTrue(
+                mockSql.capturedSqlQueries[0].contains('FROM TenantEnrichedUsageEvent__dll'),
+                'Generated SQL must target TenantEnrichedUsageEvent__dll.'
+            );
+            Assert.isTrue(
+                mockSql.capturedSqlQueries[0].contains('ResourceApiName__c = \'Agentforce_Service_Agent\''),
+                'Generated SQL must include the validated ResourceApiName__c filter.'
+            );
 
             // Verify anomaly detection catches BOTH 6x spike (30k vs 5k baseline) AND 10x trigger cascade
             List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies =
@@ -61,11 +67,11 @@ private class DigitalWalletTelemetryServiceTest {
             // Verify Digital Wallet computeConsumption card snapshot
             DigitalWalletTelemetryService.DigitalWalletCardSnapshot wallet =
                 svc.getDigitalWalletCards('FLEX_CREDITS');
-            Assert.isTrue(wallet.available);
-            Assert.areEqual(5000000, wallet.entitledCredits);
-            Assert.areEqual(1250000, wallet.consumedCredits);
-            Assert.areEqual(3750000, wallet.remainingCredits);
-            Assert.areEqual(25.00, wallet.burnPercentage);
+            Assert.isTrue(wallet.available, 'Digital Wallet snapshot must reflect available status.');
+            Assert.areEqual(5000000, wallet.entitledCredits, 'Entitled Flex Credits must match mock wallet entitlement.');
+            Assert.areEqual(1250000, wallet.consumedCredits, 'Consumed Flex Credits must match mock wallet consumption.');
+            Assert.areEqual(3750000, wallet.remainingCredits, 'Remaining Flex Credits must equal entitled minus consumed.');
+            Assert.areEqual(25.00, wallet.burnPercentage, 'Burn percentage must calculate 1.25M / 5M = 25.00%.');
         }
     }
 

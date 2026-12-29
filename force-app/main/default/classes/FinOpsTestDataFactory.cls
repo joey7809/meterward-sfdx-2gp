@@ -7,6 +7,31 @@
 public class FinOpsTestDataFactory {
 
     /**
+     * @description Parameter object defining fields for an in-memory FinOps_Budget_Policy__mdt record.
+     */
+    public class PolicySpec {
+        public String devName;
+        public String botApiName;
+        public String costCenter;
+        public Decimal dailyCap;
+        public Decimal hourlyCap;
+        public String actionMode;
+        public Boolean autoKill = false;
+    }
+
+    /**
+     * @description Parameter object defining fields for an in-memory Flex_Credit_Rate_Card__mdt record.
+     */
+    public class RateCardSpec {
+        public String devName;
+        public String actionType;
+        public Decimal creditsPerUnit;
+        public Decimal unitPriceUsd;
+        public Decimal triggerMultiplier;
+        public Boolean isSandbox = false;
+    }
+
+    /**
      * @description Deterministic mock for IBotActivationGateway avoiding live ConnectApi calls.
      */
     public class MockBotActivationGateway implements IBotActivationGateway {
@@ -16,6 +41,12 @@ public class FinOpsTestDataFactory {
         public List<Id> deactivatedVersionIds = new List<Id>();
         public List<String> deactivatedBotNames = new List<String>();
 
+        /**
+         * @description Simulates Layer 2 BotVersion deactivation and records invocation arguments.
+         * @param botVersionId Target BotVersion Id.
+         * @param botApiName   Target Bot API name.
+         * @return Simulated BotActivationResult outcome.
+         */
         public BotActivationResult deactivateBotVersion(Id botVersionId, String botApiName) {
             this.deactivatedVersionIds.add(botVersionId);
             this.deactivatedBotNames.add(botApiName);
@@ -35,6 +66,11 @@ public class FinOpsTestDataFactory {
             return res;
         }
 
+        /**
+         * @description Returns the configured mock Manage Bots permission state.
+         * @param userId User Id being evaluated.
+         * @return Configured allowManageBots flag.
+         */
         public Boolean hasManageBotsPermission(Id userId) {
             return this.allowManageBots;
         }
@@ -54,16 +90,31 @@ public class FinOpsTestDataFactory {
         public Boolean dloAccessible = true;
         public List<String> capturedSqlQueries = new List<String>();
 
+        /**
+         * @description Validates SQL against DefaultSqlQueryGateway allowlist and returns mock rows.
+         * @param sqlQuery   Read-only ANSI SQL query to validate and capture.
+         * @param bindParams Optional query bind metadata.
+         * @return Configured list of mock telemetry rows.
+         */
         public List<Map<String, Object>> executeDataCloudSql(String sqlQuery, Map<String, Object> bindParams) {
             DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(sqlQuery);
             this.capturedSqlQueries.add(sqlQuery);
             return this.mockRows;
         }
 
+        /**
+         * @description Returns configured mock Digital Wallet computeConsumption outputs.
+         * @param inputs Invocation parameters for computeConsumption.
+         * @return Configured mockWalletOutput map.
+         */
         public Map<String, Object> invokeComputeConsumption(Map<String, Object> inputs) {
             return this.mockWalletOutput;
         }
 
+        /**
+         * @description Returns configured mock DLO accessibility flag.
+         * @return Configured dloAccessible flag.
+         */
         public Boolean isTelemetryDloAccessible() {
             return this.dloAccessible;
         }
@@ -135,25 +186,20 @@ public class FinOpsTestDataFactory {
 
     /**
      * @description Builds an in-memory FinOps_Budget_Policy__mdt record via JSON deserialization.
+     * @param spec PolicySpec defining policy metadata fields.
+     * @return Deserialized FinOps_Budget_Policy__mdt test record.
      */
-    public static FinOps_Budget_Policy__mdt buildPolicy(
-        String devName,
-        String botApiName,
-        String costCenter,
-        Decimal dailyCap,
-        Decimal hourlyCap,
-        String actionMode,
-        Boolean autoKill
-    ) {
+    public static FinOps_Budget_Policy__mdt buildPolicy(PolicySpec spec) {
+        PolicySpec safe = (spec == null) ? new PolicySpec() : spec;
         Map<String, Object> raw = new Map<String, Object>{
-            'DeveloperName' => devName,
-            'MasterLabel' => devName,
-            'Target_Bot_Api_Name__c' => botApiName,
-            'Department_Cost_Center__c' => costCenter,
-            'Daily_Credit_Cap__c' => dailyCap,
-            'Hourly_Action_Cap__c' => hourlyCap,
-            'Action_Mode__c' => actionMode,
-            'Auto_Kill_Enabled__c' => autoKill,
+            'DeveloperName' => safe.devName,
+            'MasterLabel' => safe.devName,
+            'Target_Bot_Api_Name__c' => safe.botApiName,
+            'Department_Cost_Center__c' => safe.costCenter,
+            'Daily_Credit_Cap__c' => safe.dailyCap,
+            'Hourly_Action_Cap__c' => safe.hourlyCap,
+            'Action_Mode__c' => safe.actionMode,
+            'Auto_Kill_Enabled__c' => safe.autoKill,
             'Is_Active__c' => true,
             'Monthly_Budget_USD__c' => 6000.00,
             'Warning_Threshold_Pct__c' => 80.00
@@ -166,23 +212,19 @@ public class FinOpsTestDataFactory {
 
     /**
      * @description Builds an in-memory Flex_Credit_Rate_Card__mdt record via JSON deserialization.
+     * @param spec RateCardSpec defining rate card metadata fields.
+     * @return Deserialized Flex_Credit_Rate_Card__mdt test record.
      */
-    public static Flex_Credit_Rate_Card__mdt buildRateCard(
-        String devName,
-        String actionType,
-        Decimal creditsPerUnit,
-        Decimal unitPriceUsd,
-        Decimal triggerMultiplier,
-        Boolean isSandbox
-    ) {
+    public static Flex_Credit_Rate_Card__mdt buildRateCard(RateCardSpec spec) {
+        RateCardSpec safe = (spec == null) ? new RateCardSpec() : spec;
         Map<String, Object> raw = new Map<String, Object>{
-            'DeveloperName' => devName,
-            'MasterLabel' => devName,
-            'Action_Type__c' => actionType,
-            'Credits_Per_Unit__c' => creditsPerUnit,
-            'Unit_Price_USD__c' => unitPriceUsd,
-            'Trigger_Multiplier__c' => triggerMultiplier,
-            'Is_Sandbox_Rate__c' => isSandbox
+            'DeveloperName' => safe.devName,
+            'MasterLabel' => safe.devName,
+            'Action_Type__c' => safe.actionType,
+            'Credits_Per_Unit__c' => safe.creditsPerUnit,
+            'Unit_Price_USD__c' => safe.unitPriceUsd,
+            'Trigger_Multiplier__c' => safe.triggerMultiplier,
+            'Is_Sandbox_Rate__c' => safe.isSandbox
         };
         return (Flex_Credit_Rate_Card__mdt) JSON.deserialize(
             JSON.serialize(raw),
@@ -192,6 +234,8 @@ public class FinOpsTestDataFactory {
 
     /**
      * @description Returns a syntactically valid 18-char fake BotVersion Id (prefix 0X9).
+     * @param seq Positive sequence number padded to form a unique BotVersion Id.
+     * @return Syntactically valid Salesforce Id with prefix 0X9.
      */
     public static Id fakeBotVersionId(Integer seq) {
         String padded = String.valueOf(seq).leftPad(12, '0');

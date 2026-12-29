@@ -9,16 +9,27 @@ public with sharing class FinOpsStorageRetentionScheduler implements Schedulable
 
     private final Integer retentionDays;
 
+    /**
+     * @description Default constructor using FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS.
+     */
     public FinOpsStorageRetentionScheduler() {
         this(FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS);
     }
 
+    /**
+     * @description Constructs a scheduler with an explicit INFO telemetry retention window.
+     * @param infoRetentionDays Number of days to retain INFO telemetry logs before pruning.
+     */
     public FinOpsStorageRetentionScheduler(Integer infoRetentionDays) {
         this.retentionDays = (infoRetentionDays == null)
             ? FinOpsStorageRetentionBatch.DEFAULT_INFO_RETENTION_DAYS
             : infoRetentionDays;
     }
 
+    /**
+     * @description Executes the nightly storage retention batch job in chunks of 200 records.
+     * @param sc SchedulableContext supplied by the Salesforce scheduler runtime.
+     */
     public void execute(SchedulableContext sc) {
         Database.executeBatch(new FinOpsStorageRetentionBatch(this.retentionDays), 200);
     }

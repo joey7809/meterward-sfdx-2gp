@@ -183,22 +183,38 @@ function isTestApexClass(content, filePath) {
 }
 
 const CORE_FRAMEWORK_FILES = new Set([
+    'agentkillswitchhelper.cls',
     'agentkillswitchqueueable.cls',
     'botactivationresult.cls',
+    'cfochargebackmodelhelper.cls',
     'cfochargebackqueueable.cls',
+    'cfochargebackrolluphelper.cls',
     'connectapibotactivationgateway.cls',
     'defaultsqlquerygateway.cls',
+    'digitalwallettelemetryhelper.cls',
     'digitalwallettelemetryservice.cls',
     'finopscircuittriptrigger.trigger',
     'finopscircuittriptriggerhandler.cls',
+    'finopscommandaudithelper.cls',
+    'finopscommandcircuithelper.cls',
     'finopscommandcontroller.cls',
+    'finopscommandfinancehelper.cls',
+    'finopscommandsummaryhelper.cls',
+    'finopsguardrailcachehelper.cls',
+    'finopsguardrailcontrolhelper.cls',
+    'finopsguardraildecisionhelper.cls',
+    'finopsguardrailevaluator.cls',
+    'finopsguardrailpolicyhelper.cls',
+    'finopsguardrailruntimehelper.cls',
     'finopsguardrailservice.cls',
     'finopsstorageretentionbatch.cls',
     'finopsstorageretentionscheduler.cls',
     'finopsusagepulsetrigger.trigger',
     'finopsusagepulsetriggerhandler.cls',
     'ibotactivationgateway.cls',
+    'invoicedisputeaudithelper.cls',
     'invoicedisputeauditservice.cls',
+    'invoicedisputeevidencehelper.cls',
     'isqlquerygateway.cls'
 ]);
 
@@ -431,27 +447,28 @@ function analyzeApexTrigger(content, relPath, options) {
 function analyzeFlow(content, relPath, options) {
     const findings = [];
     const monthlyVol = options.monthlyVolume;
+    const executable = stripCommentsAndDescriptions(content, 'Flow');
     const hasGuardrail = hasGuardrailWrapper(content, 'Flow');
 
-    const hasLoop = /<loops>[\s\S]*?<\/loops>/i.test(content);
+    const hasLoop = /<loops>[\s\S]*?<\/loops>/i.test(executable);
     const hasPromptAction =
         /<actionType>\s*generatePromptResponse\s*<\/actionType>|<actionName>[^<]*(Prompt|Einstein|Agent|GenAi)[^<]*<\/actionName>/i.test(
-            content
+            executable
         );
-    const hasApexAction = /<actionType>\s*apex\s*<\/actionType>/i.test(content);
-    const hasDmlInFlow = /<(recordUpdates|recordCreates|recordDeletes)>/i.test(content);
-    const isRecordTriggered = /<triggerType>\s*Record(After|Before)Save\s*<\/triggerType>/i.test(content);
+    const hasApexAction = /<actionType>\s*apex\s*<\/actionType>/i.test(executable);
+    const hasDmlInFlow = /<(recordUpdates|recordCreates|recordDeletes)>/i.test(executable);
+    const isRecordTriggered = /<triggerType>\s*Record(After|Before)Save\s*<\/triggerType>/i.test(executable);
     const isAutoLaunchedOrPrompt =
-        /<processType>\s*(AutoLaunchedFlow|PromptFlow|RoutingFlow)\s*<\/processType>/i.test(content);
-    const hasFaultConnector = /<faultConnector>/i.test(content);
+        /<processType>\s*(AutoLaunchedFlow|PromptFlow|RoutingFlow)\s*<\/processType>/i.test(executable);
+    const hasFaultConnector = /<faultConnector>/i.test(executable);
 
     // Check if a <loops> block references an actionCall (Prompt Builder / Apex / Subflow) inside loop
     let loopCallsPromptOrAction = false;
     if (hasLoop && (hasPromptAction || hasApexAction)) {
-        const loopNextTargets = [...content.matchAll(/<nextValueConnector>[\s\S]*?<targetReference>([^<]+)<\/targetReference>/gi)].map(
+        const loopNextTargets = [...executable.matchAll(/<nextValueConnector>[\s\S]*?<targetReference>([^<]+)<\/targetReference>/gi)].map(
             (m) => m[1].trim()
         );
-        const actionNames = [...content.matchAll(/<actionCalls>[\s\S]*?<name>([^<]+)<\/name>[\s\S]*?<\/actionCalls>/gi)].map(
+        const actionNames = [...executable.matchAll(/<actionCalls>[\s\S]*?<name>([^<]+)<\/name>[\s\S]*?<\/actionCalls>/gi)].map(
             (m) => m[1].trim()
         );
         const directLoopHit = loopNextTargets.some((target) => actionNames.includes(target));
@@ -461,7 +478,7 @@ function analyzeFlow(content, relPath, options) {
 
     // RULE-02: Prompt Builder / GenAI Action Inside Flow Loop
     if (loopCallsPromptOrAction) {
-        const loc = findLineNumber(content, /<loops>|<actionType>\s*generatePromptResponse/i);
+        const loc = findLineNumber(executable, /<loops>|<actionType>\s*generatePromptResponse/i);
         const loopMonthlyCredits =
             Math.round(monthlyVol * 0.4) *
             RATE_CARD.PROMPT_LOOP_AVG_ITERATIONS *
@@ -485,7 +502,7 @@ function analyzeFlow(content, relPath, options) {
 
     // RULE-01: 10x Trigger/Flow Trap (Record-Triggered Flow calling AI OR Autolaunched Agent Flow doing cascading DML)
     if ((isRecordTriggered && (hasPromptAction || hasApexAction)) || (isAutoLaunchedOrPrompt && hasDmlInFlow && (hasPromptAction || hasApexAction))) {
-        const loc = findLineNumber(content, /<recordUpdates>|<recordCreates>|<triggerType>/i);
+        const loc = findLineNumber(executable, /<recordUpdates>|<recordCreates>|<triggerType>/i);
         const deltaCredits = monthlyVol * RATE_CARD.TRIGGER_TRAP_DELTA_CREDITS;
         findings.push({
             ruleId: 'RULE-01-TRIGGER-TRAP-10X',
@@ -508,7 +525,7 @@ function analyzeFlow(content, relPath, options) {
     // RULE-04: Missing Guardrail in AI/Agent Flow
     const isAiFlow = hasPromptAction || (isAutoLaunchedOrPrompt && hasApexAction);
     if (isAiFlow && !hasGuardrail) {
-        const loc = findLineNumber(content, /<actionCalls>|<processType>/i);
+        const loc = findLineNumber(executable, /<actionCalls>|<processType>/i);
         const unguardedCredits = Math.round(monthlyVol * 0.5) * RATE_CARD.TRIGGER_TRAP_ACTION_CREDITS;
         findings.push({
             ruleId: 'RULE-04-MISSING-FINOPS-GUARDRAIL',
@@ -533,12 +550,13 @@ function analyzeFlow(content, relPath, options) {
 function analyzeGenAiFunction(content, relPath, options) {
     const findings = [];
     const monthlyVol = options.monthlyVolume;
+    const executable = stripCommentsAndDescriptions(content, 'GenAiFunction');
     const hasGuardrail = hasGuardrailWrapper(content, 'GenAiFunction');
-    const targetTypeMatch = /<invocationTargetType>([^<]+)<\/invocationTargetType>/i.exec(content);
+    const targetTypeMatch = /<invocationTargetType>([^<]+)<\/invocationTargetType>/i.exec(executable);
     const targetType = targetTypeMatch ? targetTypeMatch[1].trim().toLowerCase() : '';
 
     if (targetType === 'flow' || targetType === 'apex') {
-        const loc = findLineNumber(content, /<invocationTargetType>/i);
+        const loc = findLineNumber(executable, /<invocationTargetType>/i);
         const deltaCredits = monthlyVol * RATE_CARD.TRIGGER_TRAP_DELTA_CREDITS;
         findings.push({
             ruleId: 'RULE-01-TRIGGER-TRAP-10X',
@@ -556,7 +574,7 @@ function analyzeGenAiFunction(content, relPath, options) {
     }
 
     if (!hasGuardrail) {
-        const loc = findLineNumber(content, /<invocationTarget>|<masterLabel>/i);
+        const loc = findLineNumber(executable, /<invocationTarget>|<masterLabel>/i);
         findings.push({
             ruleId: 'RULE-04-MISSING-FINOPS-GUARDRAIL',
             severity: 'WARN',
@@ -576,12 +594,13 @@ function analyzeGenAiFunction(content, relPath, options) {
 function analyzePromptTemplate(content, relPath, options) {
     const findings = [];
     const monthlyVol = options.monthlyVolume;
+    const noXmlComments = content.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\r\n]/g, ' '));
     const hasGuardrail = hasGuardrailWrapper(content, 'PromptTemplate');
-    const usesFlowOrApexGrounding = /\{\!\$(Flow|Apex):/i.test(content) || /<templateDataProviders>/i.test(content);
-    const hasRelatedListUnbounded = /\{\!\$Input:[^}]*\.\w+s\b|\bRelatedList\b/i.test(content);
+    const usesFlowOrApexGrounding = /\{\!\$(Flow|Apex):/i.test(noXmlComments) || /<templateDataProviders>/i.test(noXmlComments);
+    const hasRelatedListUnbounded = /\{\!\$Input:[^}]*\.\w+s\b|\bRelatedList\b/i.test(noXmlComments);
 
     if (usesFlowOrApexGrounding || hasRelatedListUnbounded) {
-        const loc = findLineNumber(content, /\{\!\$(Flow|Apex):|<templateDataProviders>|RelatedList/i);
+        const loc = findLineNumber(noXmlComments, /\{\!\$(Flow|Apex):|<templateDataProviders>|RelatedList/i);
         const deltaCredits = Math.round(monthlyVol * 0.5) * RATE_CARD.PROMPT_ACTION_CREDITS;
         findings.push({
             ruleId: 'RULE-02-ASYNC-RECURSION-LOOP',
@@ -600,7 +619,7 @@ function analyzePromptTemplate(content, relPath, options) {
     }
 
     if (!hasGuardrail && usesFlowOrApexGrounding) {
-        const loc = findLineNumber(content, /<masterLabel>|<templateVersions>/i);
+        const loc = findLineNumber(noXmlComments, /<masterLabel>|<templateVersions>/i);
         findings.push({
             ruleId: 'RULE-04-MISSING-FINOPS-GUARDRAIL',
             severity: 'WARN',
@@ -619,8 +638,9 @@ function analyzePromptTemplate(content, relPath, options) {
 
 function analyzeDataStream(content, relPath) {
     const findings = [];
-    const freqMatch = /<refreshFrequency>([^<]+)<\/refreshFrequency>/i.exec(content);
-    const modeMatch = /<refreshMode>([^<]+)<\/refreshMode>/i.exec(content);
+    const executable = stripCommentsAndDescriptions(content, 'DataStream');
+    const freqMatch = /<refreshFrequency>([^<]+)<\/refreshFrequency>/i.exec(executable);
+    const modeMatch = /<refreshMode>([^<]+)<\/refreshMode>/i.exec(executable);
     const freq = (freqMatch ? freqMatch[1] : '').trim().toUpperCase();
     const mode = (modeMatch ? modeMatch[1] : '').trim().toUpperCase();
 
@@ -641,7 +661,7 @@ function analyzeDataStream(content, relPath) {
     const isFullRefresh = mode === 'FULL_REFRESH' || mode === 'REPLACE';
 
     if (isAggressiveFreq && (isFullRefresh || runsPerMonth >= 1440)) {
-        const loc = findLineNumber(content, /<refreshFrequency>|<refreshMode>/i);
+        const loc = findLineNumber(executable, /<refreshFrequency>|<refreshMode>/i);
         const creditsPerRun = isFullRefresh
             ? RATE_CARD.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN
             : RATE_CARD.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN;

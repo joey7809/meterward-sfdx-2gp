@@ -195,14 +195,176 @@ describe('c-invoice-dispute-auditor', () => {
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
+        element.defaultInvoicePeriod = 'invalid-period';
         document.body.appendChild(element);
 
         getInvoiceDiscrepancies.emit([]);
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="empty-discrepancies"]')).not.toBeNull();
 
+        // Non-array truthy payload falls back cleanly to empty list
+        getInvoiceDiscrepancies.emit({});
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="empty-discrepancies"]')).not.toBeNull();
+
         getInvoiceDiscrepancies.error({ message: 'Discrepancy object inaccessible' });
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain('Discrepancy object inaccessible');
+    });
+
+    it('covers LOW severity filter, missing evidence/CXI fields, hidden-selection guard, and same-period no-op', async () => {
+        const element = createElement('c-invoice-dispute-auditor', {
+            is: InvoiceDisputeAuditor
+        });
+        document.body.appendChild(element);
+
+        const edgeItems = [
+            {
+                id: 'a01000000000004AAA',
+                severity: 'LOW',
+                discrepancyType: 'MINOR_ROUNDING',
+                evidenceSummary: 'Detected DOUBLE BILL mismatch on line 4',
+                contractedCredits: Number.NaN,
+                billedCredits: 100,
+                varianceCredits: undefined,
+                disputedAmountUsd: undefined
+            },
+            {
+                id: 'a01000000000005AAA',
+                discrepancyType: undefined,
+                evidenceSummary: undefined,
+                severity: undefined,
+                contractedCredits: 50,
+                billedCredits: 60,
+                varianceCredits: 10,
+                disputedAmountUsd: 0.05
+            }
+        ];
+        getInvoiceDiscrepancies.emit(edgeItems);
+        await flushPromises();
+
+        // CXI banner detects 'DOUBLE BILL' in evidenceSummary even when discrepancyType is generic
+        expect(element.shadowRoot.querySelector('[data-testid="cxi-double-billing-banner"]')).not.toBeNull();
+        expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(2);
+
+        // Filter to LOW severity
+        element.shadowRoot
+            .querySelector('[data-testid="severity-filter"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: 'LOW' } }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(1);
+
+        // Keep only the LOW row selected, then switch filter to CRITICAL so selected item is hidden
+        const selectAll = element.shadowRoot.querySelector('[data-testid="select-all-checkbox"]');
+        selectAll.checked = false;
+        selectAll.dispatchEvent(new CustomEvent('change'));
+        await flushPromises();
+
+        const lowRowCheck = element.shadowRoot.querySelector('[data-testid="row-checkbox"]');
+        lowRowCheck.checked = true;
+        lowRowCheck.dispatchEvent(new CustomEvent('change'));
+        await flushPromises();
+
+        element.shadowRoot
+            .querySelector('[data-testid="severity-filter"]')
+            .dispatchEvent(new CustomEvent('change', { detail: { value: 'CRITICAL' } }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(0);
+
+        // Clicking generate when only hidden rows are selected shows clear guard error
+        element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain(
+            'Select at least one visible discrepancy'
+        );
+
+        // Same period or empty period change is a no-op
+        const periodCombo = element.shadowRoot.querySelector('[data-testid="invoice-period-select"]');
+        const currentPeriod = periodCombo.value;
+        periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: currentPeriod } }));
+        periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '' } }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="auditor-spinner"]')).toBeNull();
+    });
+
+    it('uses Blob/URL.createObjectURL download path with revokeObjectURL, fallback orderFormRef, and error variants', async () => {
+        jest.useFakeTimers();
+        const origCreate = URL.createObjectURL;
+        const origRevoke = URL.revokeObjectURL;
+        URL.createObjectURL = jest.fn(() => 'blob:mock-dispute-packet');
+        URL.revokeObjectURL = jest.fn();
+
+        try {
+            generateDisputeEvidencePacket.mockResolvedValueOnce({
+                packetId: '',
+                orderFormRef: 'OF-2026-12',
+                totalDisputedUsd: 250.0,
+                combinedEvidenceHash: 'sha256-digest-xyz',
+                markdownReport: '',
+                jsonPayload: '{"packet":"explicit-json"}'
+            });
+
+            const element = createElement('c-invoice-dispute-auditor', {
+                is: InvoiceDisputeAuditor
+            });
+            element.defaultInvoicePeriod = '2026-12';
+            document.body.appendChild(element);
+
+            // Emit item with no orderFormReference so default OF-<period> is used
+            getInvoiceDiscrepancies.emit([
+                {
+                    id: 'a01000000000009AAA',
+                    name: 'DISC-0009',
+                    discrepancyType: 'RATE_CARD_REGRESSION',
+                    severity: 'HIGH',
+                    contractedCredits: 1000,
+                    billedCredits: 2000,
+                    varianceCredits: 1000,
+                    disputedAmountUsd: 5.0
+                }
+            ]);
+            await flushPromises();
+
+            element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+            await flushPromises();
+
+            expect(generateDisputeEvidencePacket).toHaveBeenCalledWith({
+                discrepancyIds: ['a01000000000009AAA'],
+                orderFormRef: 'OF-2026-12'
+            });
+
+            // Download Markdown & JSON via Blob + URL.createObjectURL
+            element.shadowRoot.querySelector('[data-testid="download-packet-md-btn"]').click();
+            expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+            expect(lastAnchor.href).toBe('blob:mock-dispute-packet');
+            expect(lastAnchor.download).toBe('dispute-packet.md');
+
+            element.shadowRoot.querySelector('[data-testid="download-packet-json-btn"]').click();
+            expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+            expect(lastAnchor.download).toBe('dispute-packet.json');
+
+            jest.advanceTimersByTime(150);
+            expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+            expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-dispute-packet');
+
+            // Cover extractError(new Error(...)) and extractError(null)
+            generateDisputeEvidencePacket.mockRejectedValueOnce(new Error('Plain JS packet failure'));
+            element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain(
+                'Plain JS packet failure'
+            );
+
+            generateDisputeEvidencePacket.mockRejectedValueOnce(null);
+            element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain(
+                'Unexpected error auditing invoice discrepancies.'
+            );
+        } finally {
+            URL.createObjectURL = origCreate;
+            URL.revokeObjectURL = origRevoke;
+            jest.useRealTimers();
+        }
     });
 });

@@ -1,36 +1,42 @@
 # MeterWard FinOps Guard — Legal Terms, Zero-Egress Privacy Policy & Liability Boundary
 
 **Effective Date:** December 29, 2026  
-**Provider:** MeterWard, a division of **Clock & Comet Studio LLC** ("Provider")  
-**Applies To:** MeterWard FinOps Guard 2GP Managed Package (`fgd`), `sf-credit-leak-scanner.mjs` (MIT), `cicd-credit-diff.mjs`, and the MeterWard Interactive Web Simulator.
+**Product Version:** MeterWard FinOps Guard `v2.4.0` (Salesforce 2GP Managed Package, Namespace `fgd`, API v65.0)  
+**Provider:** **MeterWard**, a B2B software division of **Clock & Comet Studio LLC** (a Puerto Rico / United States Limited Liability Company) ("Provider")  
+**Applies To:** MeterWard FinOps Guard 2GP Managed Package (`MeterWard_FinOps` Lightning App & Apex/LWC suite), `sf-credit-leak-scanner.mjs` (MIT), `cicd-credit-diff.mjs`, `FinOpsLeakInspector.apex`, and the MeterWard Interactive Web Simulator ([https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/)).
 
 ---
 
-## 1. Zero-Egress Privacy Policy (Data Processing Attestation)
+## 1. Zero-Egress Privacy Policy & AppExchange BYO-DAST Attestation
 
-MeterWard FinOps Guard is engineered under a strict **Zero-Egress** architecture:
-- **Zero Customer Data Collection:** Neither the Salesforce 2GP Managed Package nor the local Node.js CLI tools transmit, copy, log, or store customer CRM records, PII, prompts, credentials, or Flex Credit usage telemetry to any server owned or operated by Clock & Comet Studio LLC or any third party.
-- **Zero Outbound Network Surface:** The 2GP package contains **0 HTTP callouts**, **0 Remote Site Settings**, **0 Named Credentials**, **0 External Credentials**, and **0 External Client Apps**.
-- **Web Simulator Privacy:** The public interactive simulator (`meterward-simulator`) executes 100 % locally in the visitor's browser with zero cookies, zero tracking pixels, zero analytics beacons, and strict CSP `connect-src 'none'`.
-- **GDPR / CCPA / HIPAA / SOC 2 Alignment:** Because Provider never receives, accesses, or acts as a sub-processor of subscriber production data, all subscriber records remain 100 % inside the subscriber's existing Salesforce Trust Boundary (inheriting Salesforce Shield, SOC 2, ISO 27001, Private OWD, and FLS controls).
+MeterWard FinOps Guard is engineered under a strict, verifiable **100% On-Platform Zero-Egress** architecture:
 
----
-
-## 2. Administrative Control & Safe Operational Boundary
-
-- **Safe-by-Default Observe-Only Mode:** All shipped budget policies default to `MONITOR_ONLY` (`Auto_Kill_Enabled__c = false`). Enforcement actions (Soft Throttle, Hard Cap, or Layer 2 Bot Deactivation) activate **only** when explicitly configured and armed by an authorized Salesforce System Administrator holding `FinOps_Guard_Admin` and `FinOps_Guard_Emergency_Kill` permissions.
-- **Subscriber Responsibility:** Subscriber retains exclusive administrative control over custom metadata budget thresholds, Allowlist exemptions (`Is_Allowlisted__c`), `PlatformEventSubscriberConfig` integration user permissions, and contract/invoice negotiations with Salesforce, Inc.
-- **Informational Estimates & Rate Cards:** Pre-deploy CI/CD Credit-Diff estimates, What-If Forecasts, and ROI calculators rely on publicly published Salesforce Flex Credit rate cards (e.g., USD 500 per 100,000 Flex Credits) and subscriber-entered assumptions. Actual vendor invoicing is governed solely by Subscriber's Order Form with Salesforce, Inc.
+- **Zero Customer Data Collection:** Neither the Salesforce 2GP Managed Package nor the local Node.js CLI tools transmit, copy, log, proxy, or store customer CRM records, PII, PHI, PCI, LLM prompts, credentials, or Flex Credit telemetry to any server owned or operated by Clock & Comet Studio LLC or any third party.
+- **Zero Outbound Network Surface:** The 2GP package contains **0 Apex HTTP callouts**, **0 Remote Site Settings**, **0 Named Credentials**, **0 External Credentials**, **0 CSP Trusted Sites**, and **0 External Client Apps**.
+- **Salesforce AppExchange BYO-DAST Exemption:** Because MeterWard has zero external web applications, zero external API endpoints, zero outbound callouts, and zero third-party cloud backends processing subscriber org data, the 2GP Managed Package qualifies for **Salesforce AppExchange Security Review's native On-Platform / BYO-DAST exemption**. All security verification is performed via static and graph analysis (Checkmarx SAST + Salesforce Code Analyzer v5 `AppExchange` / `Recommended:Security` / `sfge` / `flow` rulesets) and least-privilege `System.runAs` Apex/LWC testing.
+- **Interactive Web Simulator Privacy:** The public browser simulator at [https://joey7809.github.io/meterward-simulator/](https://joey7809.github.io/meterward-simulator/) executes 100% client-side with zero cookies, zero tracking pixels, zero analytics beacons, zero external CDN requests, and strict Content Security Policy `connect-src 'none'`.
+- **GDPR / CCPA / HIPAA / SOC 2 Alignment:** Because Provider never receives, accesses, hosts, or acts as a sub-processor of subscriber production data, 100% of subscriber records remain exclusively inside the subscriber's existing Salesforce Hyperforce Trust Boundary — automatically inheriting Salesforce Shield Platform Encryption, SOC 2 Type II, ISO 27001, Private OWD, `with sharing`, and `WITH USER_MODE` CRUD/FLS controls.
+- **Automated Storage Retention Governance:** Data retention inside the subscriber org is 100% controlled by the subscriber, supported by the optional `FinOpsStorageRetentionBatch` + `FinOpsStorageRetentionScheduler` engine (default 30-day Recycle-Bin-free purge for `INFO`/`WARN` telemetry and 365-day preservation for `CRITICAL` governance logs).
 
 ---
 
-## 3. Limitation of Liability & Warranty Disclaimer
+## 2. Administrative Control & Safe-by-Default Operational Boundary
 
-- **As-Is MIT Open-Source Tools:** The standalone open-source `sf-credit-leak-scanner.mjs` CLI and `FinOpsLeakInspector.apex` diagnostic script are provided under the **MIT License**, strictly "AS IS" without warranty of any kind.
-- **Commercial 2GP Subscription Cap:** Unless superseded by a mutually executed Master Subscription Agreement (MSA), Provider's aggregate cumulative liability for any claim arising out of or relating to the commercial software shall not exceed the subscription fees actually paid by Subscriber during the twelve (12) months preceding the claim (or USD 500 during any unpaid Pilot/Evaluation period). In no event shall Provider be liable for indirect, incidental, consequential, punitive, or lost-profit damages, or for third-party vendor consumption charges caused by subscriber misconfiguration, unguarded custom flows, or disabled circuit-breaker policies.
+- **Observe-Only Default Posture:** Every shipped `FinOps_Budget_Policy__mdt` template defaults strictly to **`MONITOR_ONLY`** (`Auto_Kill_Enabled__c = false`). Automated enforcement (Soft Throttle, Hard Cap, or Layer 2 Bot Version Deactivation via `ConnectApi.BotVersionActivation`) activates **only** when explicitly configured and armed by an authorized subscriber Salesforce System Administrator holding `FinOps_Guard_Admin`, `FinOps_Guard_Emergency_Kill`, and Salesforce's native `Manage Bots` permission.
+- **Mission-Critical Workflow Safeguards:** Subscribers can designate critical checkout, emergency, or SLA-bound agents with **`Is_Allowlisted__c = true`** so they log `GUARDRAIL_ALLOWLIST_BYPASS` warnings without ever halting live operations.
+- **Subscriber Responsibility:** Subscriber retains sole administrative control over custom metadata budget thresholds, Allowlist exemptions, `PlatformEventSubscriberConfig` integration user assignments, scheduled retention policies, and commercial invoice or contract negotiations with Salesforce, Inc.
+- **Informational Estimates, Forecasters & Rate Cards:** Pre-deploy CI/CD Credit-Diff estimates, What-If Budget Forecasts, ROI models, and Invoice Dispute Audit Packs rely on publicly published Salesforce Winter '27 Flex Credit rate cards (e.g., USD 500 per 100,000 Flex Credits; 20 cr Production / 16 cr Sandbox / 30 cr Production Voice / 24 cr Sandbox Voice) and subscriber-entered contract parameters. Actual vendor invoicing is governed solely by Subscriber's Order Form with Salesforce, Inc.
+
+---
+
+## 3. Limitation of Liability, Warranty Disclaimer & Governing Law
+
+- **As-Is MIT Open-Source Utilities:** The standalone open-source `sf-credit-leak-scanner.mjs` CLI and `FinOpsLeakInspector.apex` read-only diagnostic script are provided under the **MIT License**, strictly "AS IS" without warranty of any kind, express or implied.
+- **Commercial 2GP Subscription Cap:** Unless superseded by a mutually executed Master Subscription Agreement (MSA) or Design Partner Order Form, Provider's aggregate cumulative liability for any claim arising out of or relating to the commercial software shall not exceed the subscription fees actually paid by Subscriber during the twelve (12) months preceding the claim (or **USD 500** during any unpaid Pilot, Sandbox Evaluation, or NFR period). In no event shall Provider be liable for indirect, incidental, special, consequential, punitive, or lost-profit damages, or for third-party vendor consumption charges caused by subscriber misconfiguration, unguarded custom Flows/Apex, disabled circuit-breaker policies, or missing `PlatformEventSubscriberConfig` permissions.
+- **Governing Law & Entity Jurisdiction:** Provider is **Clock & Comet Studio LLC**, a Limited Liability Company organized under the laws of the **Commonwealth of Puerto Rico, United States** (US LLC). Unless otherwise agreed in writing in an enterprise MSA, these terms are governed by the applicable federal laws of the United States and the laws of the Commonwealth of Puerto Rico, without regard to conflict-of-laws principles.
 
 ---
 
 ## 4. Independent Software & Trademark Non-Affiliation Notice
 
-**MeterWard** is an independent software product created by **Clock & Comet Studio LLC**. Salesforce, AppExchange, Agentforce, Data 360, Data Cloud, Lightning, Apex, Einstein, and MuleSoft are registered trademarks or trademarks of Salesforce, Inc. MeterWard is **not affiliated with, sponsored by, or endorsed by Salesforce, Inc.**
+**MeterWard** and **MeterWard FinOps Guard** are independent B2B software products created by **Clock & Comet Studio LLC** (Puerto Rico / US LLC). Salesforce, AppExchange, Agentforce, Data 360, Data Cloud, Digital Wallet, Lightning, Apex, Einstein, Hyperforce, Salesforce Shield, and MuleSoft are registered trademarks or trademarks of Salesforce, Inc. **MeterWard is not affiliated with, sponsored by, or endorsed by Salesforce, Inc.**
