@@ -125,7 +125,7 @@ private class FinOpsV25AddonsTest {
         AgentKillSwitchQueueable.testGatewayOverride = mockGw;
         Id armedVer = FinOpsTestDataFactory.fakeBotVersionId(55);
         String currentOrg = UserInfo.getOrganizationId();
-        String todayStr = String.valueOf(Date.today());
+        String todayStr = Datetime.now().formatGmt('yyyy-MM-dd');
 
         FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>{
             'armed_unwrapped_agent' => buildPolicy('Armed_Policy', 'Armed_Unwrapped_Agent', 'HARD_STOP_AND_KILL|10000|false')
@@ -170,7 +170,7 @@ private class FinOpsV25AddonsTest {
         User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('v25w', 'FinOps_Guard_Admin');
         configureMockAlertDelivery('0ML000000000009AAA');
         String currentOrg = UserInfo.getOrganizationId();
-        String todayStr = String.valueOf(Date.today());
+        String todayStr = Datetime.now().formatGmt('yyyy-MM-dd');
 
         FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>{
             'late_page_bot' => buildPolicy('Late_Policy', 'Late_Page_Bot', 'MONITOR_ONLY|10000|false')
@@ -211,6 +211,98 @@ private class FinOpsV25AddonsTest {
             FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = null;
             FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = null;
             FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = null;
+        }
+    }
+
+    @IsTest
+    static void testWatchdogNeverAutoTripsOnYesterdayOrPartialWindow() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('v25h', 'FinOps_Guard_Admin');
+        configureMockAlertDelivery('0ML000000000010AAA');
+        FinOpsTestDataFactory.MockBotActivationGateway mockGw = new FinOpsTestDataFactory.MockBotActivationGateway();
+        AgentKillSwitchQueueable.testGatewayOverride = mockGw;
+        Id armedVer = FinOpsTestDataFactory.fakeBotVersionId(77);
+        String currentOrg = UserInfo.getOrganizationId();
+        String todayUtc = Datetime.now().formatGmt('yyyy-MM-dd');
+        String yesterdayUtc = Datetime.now().addDays(-1).formatGmt('yyyy-MM-dd');
+
+        FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>{
+            'yesterday_armed_bot' => buildPolicy('Yest_Armed', 'Yesterday_Armed_Bot', 'HARD_STOP_AND_KILL|10000|false'),
+            'partial_armed_bot' => buildPolicy('Part_Armed', 'Partial_Armed_Bot', 'HARD_STOP_AND_KILL|10000|false')
+        };
+        FinOpsGuardrailControlHelper.testActiveBotVersionsOverride = new Map<String, Id>{
+            'yesterday_armed_bot' => armedVer,
+            'partial_armed_bot' => armedVer
+        };
+
+        System.runAs(adminUser) {
+            // 1. Yesterday's 4 x 5,000 = 20,000 > 10,000 cap on HARD_STOP_AND_KILL MUST ONLY log historical alert
+            //    and NEVER modify today's durable counter or request bot deactivation!
+            configureWatchdogTelemetry(new List<Map<String, Object>>{
+                buildRefTelemetryRow(yesterdayUtc + 'T08:00:00Z', 'Yesterday_Armed_Bot|' + currentOrg, 5000),
+                buildRefTelemetryRow(yesterdayUtc + 'T09:00:00Z', 'Yesterday_Armed_Bot|' + currentOrg, 5000),
+                buildRefTelemetryRow(yesterdayUtc + 'T10:00:00Z', 'Yesterday_Armed_Bot|' + currentOrg, 5000),
+                buildRefTelemetryRow(yesterdayUtc + 'T11:00:00Z', 'Yesterday_Armed_Bot|' + currentOrg, 5000)
+            });
+
+            Test.startTest();
+            Integer histEval = FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+            Test.getEventBus().deliver();
+
+            Assert.areEqual(1, histEval, 'Yesterday anomaly must be evaluated as a historical observe-only alert.');
+            Assert.areEqual(0, mockGw.deactivatedVersionIds.size(), 'Yesterday rows must NEVER request Layer 2 deactivation.');
+            Assert.isNull(
+                FinOpsBudgetCounterHelper.inspectDurableCounter('Yesterday_Armed_Bot', 'PRODUCTION'),
+                'Yesterday rows must NEVER create or trip today durable guardrail counter.'
+            );
+            List<FinOps_Audit_Log__c> histLogs = [
+                SELECT Action_Taken__c, Reason_Detail__c
+                FROM FinOps_Audit_Log__c
+                WHERE Bot_Api_Name__c = 'Yesterday_Armed_Bot'
+                WITH USER_MODE
+            ];
+            Assert.areEqual(1, histLogs.size(), 'Yesterday anomaly must persist a historical observe-only audit log.');
+            Assert.isTrue(
+                histLogs[0].Action_Taken__c.contains('HISTORICAL_ANOMALY_ALERT'),
+                'Audit log must clearly distinguish historical observe-only alert from auto-trip.'
+            );
+
+            // 2. Partial/truncated window on TODAY with HARD_STOP_AND_KILL over cap MUST NOT trip or write WDDEDUP,
+            //    and subsequent COMPLETE window on TODAY MUST still trip cleanly!
+            FinOpsTestDataFactory.MockSqlQueryGateway partialArmedSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            partialArmedSql.pagedMockRows = new List<List<Map<String, Object>>>{
+                new List<Map<String, Object>>{
+                    buildRefTelemetryRow(todayUtc + 'T10:00:00Z', 'Partial_Armed_Bot|' + currentOrg, 30000)
+                },
+                new List<Map<String, Object>>{
+                    buildRefTelemetryRow(todayUtc + 'T11:00:00Z', 'Partial_Armed_Bot|' + currentOrg, 1000)
+                }
+            };
+            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(partialArmedSql);
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = 1;
+            FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = 1;
+            FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = 1;
+
+            FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+            Test.getEventBus().deliver();
+
+            Assert.areEqual(0, mockGw.deactivatedVersionIds.size(), 'Partial/truncated window must NEVER trigger auto-deactivation.');
+            Assert.isNull(
+                FinOpsBudgetCounterHelper.inspectDurableCounter('Partial_Armed_Bot', 'PRODUCTION'),
+                'Partial/truncated window must NEVER mutate durable bot counter.'
+            );
+
+            // Now complete window runs for Partial_Armed_Bot -> positive auto-trip MUST succeed!
+            FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = null;
+            FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = null;
+            FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = null;
+            configureWatchdogTelemetry(new List<Map<String, Object>>{
+                buildRefTelemetryRow(todayUtc + 'T10:00:00Z', 'Partial_Armed_Bot|' + currentOrg, 30000)
+            });
+            FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+            Test.getEventBus().deliver();
+            Test.stopTest();
+
+            Assert.areEqual(1, mockGw.deactivatedVersionIds.size(), 'Complete active-day window MUST still auto-trip armed policy.');
         }
     }
 

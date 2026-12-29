@@ -207,7 +207,8 @@ public with sharing class FinOpsGuardrailDecisionHelper {
         }
         evalCtx.ctx.seenOperationKeys.add(opKey);
         if (evalCtx.ctx.durableAvailable) {
-            String slug = evalCtx.botName.trim().toLowerCase() + '|' + evalCtx.ctx.dayBucket + '|' + evalCtx.operationId.trim();
+            String normOpId = FinOpsBudgetCounterHelper.normalizeOperationId(evalCtx.operationId);
+            String slug = evalCtx.botName.trim().toLowerCase() + '|' + evalCtx.ctx.dayBucket + '|' + normOpId;
             evalCtx.ctx.opDedupeRecordsToInsert.add(new FinOps_Budget_Counter__c(
                 Counter_Key__c = FinOpsBudgetCounterHelper.buildOperationDedupeKey(
                     UserInfo.getOrganizationId(),
@@ -221,7 +222,7 @@ public with sharing class FinOpsGuardrailDecisionHelper {
                 Utc_Hour_Bucket__c = evalCtx.ctx.hourBucket,
                 Daily_Credits_Reserved__c = evalCtx.estimate.credits,
                 Hourly_Actions_Reserved__c = evalCtx.unitActions,
-                Last_Operation_Id__c = evalCtx.operationId.left(120)
+                Last_Operation_Id__c = normOpId
             ));
         }
     }

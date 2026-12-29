@@ -93,12 +93,13 @@ public with sharing class FinOpsCommandFinanceHelper {
 
     /**
      * @description Executes production period invoice reconciliation via InvoiceDisputeAuditService
-     *              after enforcing Admin create/read permissions (MW-20).
+     *              after enforcing Admin create/read permissions and returns explicit telemetry status
+     *              and completeness alongside independent contract-totals checks (MW-20).
      * @param input     ReconciliationInput containing period, Order Form ref, and optional invoice totals.
      * @param telemetry DigitalWalletTelemetryService instance.
-     * @return List of persisted FinOpsInvoiceDiscrepancyDto items flagged for human review.
+     * @return FinOpsReconciliationResultDto carrying telemetry status, completeness, and findings.
      */
-    public static List<FinOpsInvoiceDiscrepancyDto> runPeriodReconciliation(
+    public static FinOpsReconciliationResultDto runPeriodReconciliation(
         ReconciliationInput input,
         DigitalWalletTelemetryService telemetry
     ) {
@@ -116,12 +117,24 @@ public with sharing class FinOpsCommandFinanceHelper {
         contract.contractedPeriodCredits = safeIn.contractedCredits;
         contract.billedPeriodCredits = safeIn.billedCredits;
 
+        InvoiceDisputeAuditService auditSvc = new InvoiceDisputeAuditService(telemetry);
         List<FinOpsInvoiceDiscrepancyDto> dtos = new List<FinOpsInvoiceDiscrepancyDto>();
-        for (FinOps_Invoice_Discrepancy__c rec :
-            new InvoiceDisputeAuditService(telemetry).auditPeriodAgainstOrderForm(safePeriod, contract, true)) {
+        for (FinOps_Invoice_Discrepancy__c rec : auditSvc.auditPeriodAgainstOrderForm(safePeriod, contract, true)) {
             dtos.add(mapDiscrepancyDto(rec));
         }
-        return dtos;
+
+        FinOpsReconciliationResultDto outcome = new FinOpsReconciliationResultDto();
+        outcome.auditPeriod = safePeriod;
+        outcome.orderFormRef = contract.orderFormReference;
+        outcome.telemetryStatus = String.isBlank(auditSvc.lastTelemetryStatus) ? 'ERROR' : auditSvc.lastTelemetryStatus;
+        outcome.telemetryDetail = auditSvc.lastTelemetryDetail;
+        outcome.telemetryComplete = (auditSvc.lastTelemetryComplete == true);
+        outcome.usageReconciliationExecuted = (auditSvc.lastTelemetryComplete == true);
+        outcome.contractTotalsEvaluated = (contract.contractedPeriodCredits != null
+            && contract.billedPeriodCredits != null);
+        outcome.findings = dtos;
+        outcome.findingCount = dtos.size();
+        return outcome;
     }
 
     /**

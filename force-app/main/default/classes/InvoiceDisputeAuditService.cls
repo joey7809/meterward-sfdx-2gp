@@ -100,6 +100,9 @@ public with sharing class InvoiceDisputeAuditService {
     /** @description Explicit status returned by the last DLO telemetry query (MW-20). */
     public String lastTelemetryStatus;
 
+    /** @description Diagnostic detail returned by the last DLO telemetry query (MW-20). */
+    public String lastTelemetryDetail;
+
     /** @description True ONLY when the last DLO telemetry query completed cleanly with zero truncation (MW-20). */
     public Boolean lastTelemetryComplete = false;
 
@@ -132,6 +135,7 @@ public with sharing class InvoiceDisputeAuditService {
         //    Page-2 failures, permission errors, stale reads, or >10,000-row truncations NEVER persist partial findings!
         DigitalWalletTelemetryService.TelemetryResult telResult = fetchCompletePeriodTelemetry(safePeriod);
         this.lastTelemetryStatus = telResult.status;
+        this.lastTelemetryDetail = telResult.statusDetail;
         this.lastTelemetryComplete = (telResult.isComplete == true && telResult.hasMore != true
             && (telResult.status == 'OK' || telResult.status == 'NO_DATA'));
         if (this.lastTelemetryComplete) {
@@ -175,6 +179,7 @@ public with sharing class InvoiceDisputeAuditService {
             new DigitalWalletTelemetryService.TelemetryQueryOptions();
         opts.startDate = startDate;
         opts.endDate = endDate;
+        opts.reconcileLateArrivals = true;
         if (Test.isRunningTest() && testPageSizeOverride != null) {
             opts.pageSize = testPageSizeOverride;
         }

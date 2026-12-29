@@ -47,6 +47,8 @@ private class FinOpsGuardrailServiceTest {
         FinOpsGuardrailCacheHelper.testSimulateCacheReadFailure = false;
         FinOpsGuardrailCacheHelper.testSimulateCacheWriteFailure = false;
         FinOpsBudgetCounterHelper.testForceDurableUnavailable = false;
+        FinOpsBudgetCounterStore.testForceInsertFailure = false;
+        FinOpsBudgetCounterStore.testForceUpdateFailure = false;
         FinOpsBudgetCounterHelper.invalidateInspectCache();
         FinOpsGuardrailRuntimeHelper.testSimulatedPublishFailures = 0;
         FinOpsGuardrailControlHelper.testActiveBotVersionsOverride = null;
@@ -169,6 +171,73 @@ private class FinOpsGuardrailServiceTest {
                 FinOpsBudgetCounterHelper.toCounterState(priorDayRec, nowUtc.formatGmt('yyyyMMdd'), nowUtc.formatGmt('yyyyMMddHH'));
             Assert.areEqual(0, rolled.dailyCredits, 'UTC day rollover must reset dailyCredits to 0.');
             Assert.isNull(rolled.lastOperationId, 'UTC day rollover must clear prior UTC day lastOperationId.');
+
+            // MW-05 REV-0003 regression: atomic rollback when counter update fails leaves 0 OPDEDUP rows,
+            // reflects DURABLE_WRITE_FAILED + BLOCKED, and allows retry to reserve cleanly!
+            FinOpsTestDataFactory.PolicySpec atomicSpec = newPolicySpec('Atomic_Bot', 'CC-2100-SERVICE', 'HARD_STOP');
+            atomicSpec.dailyCap = 100;
+            atomicSpec.hourlyCap = 50;
+            FinOpsGuardrailService.testPoliciesByBot.put('atomic_bot', FinOpsTestDataFactory.buildPolicy(atomicSpec));
+            insert new FinOps_Budget_Counter__c(
+                Counter_Key__c = FinOpsBudgetCounterHelper.buildCounterKey(
+                    UserInfo.getOrganizationId(),
+                    'PRODUCTION',
+                    'Atomic_Bot'
+                ),
+                Org_Id__c = UserInfo.getOrganizationId(),
+                Environment_Type__c = 'PRODUCTION',
+                Bot_Api_Name__c = 'Atomic_Bot',
+                Utc_Day_Bucket__c = nowUtc.formatGmt('yyyyMMdd'),
+                Utc_Hour_Bucket__c = nowUtc.formatGmt('yyyyMMddHH'),
+                Daily_Credits_Reserved__c = 80,
+                Hourly_Actions_Reserved__c = 1,
+                Is_Tripped__c = false
+            );
+
+            FinOpsGuardrailService.GuardrailRequest atomicReq = new FinOpsGuardrailService.GuardrailRequest();
+            atomicReq.botApiName = 'Atomic_Bot';
+            atomicReq.actionType = 'STANDARD_ACTION';
+            atomicReq.operationId = 'OP-ATOMIC-ROLLBACK-1';
+
+            FinOpsBudgetCounterStore.testForceUpdateFailure = true;
+            FinOpsGuardrailService.GuardrailDecision failedUpdate = FinOpsGuardrailService.checkBudget(atomicReq);
+            FinOpsBudgetCounterStore.testForceUpdateFailure = false;
+
+            Assert.isFalse(failedUpdate.allowed, 'Enforced policy must fail-closed when atomic durable update rolls back.');
+            Assert.areEqual('BLOCKED', failedUpdate.decision, 'Atomic rollback under HARD_STOP must return BLOCKED.');
+            Assert.areEqual('DURABLE_WRITE_FAILED', failedUpdate.cacheSource, 'Cache source must report DURABLE_WRITE_FAILED.');
+            Assert.areEqual(
+                1,
+                [SELECT COUNT() FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'Atomic_Bot' WITH USER_MODE],
+                'Rollback must prevent orphaned OPDEDUP row when counter update fails (only original counter row exists).'
+            );
+
+            // Retry with exact same operationId after failure clears MUST NOT be falsely deduplicated and MUST reserve 20!
+            FinOpsGuardrailService.GuardrailDecision retryAfterRollback = FinOpsGuardrailService.checkBudget(atomicReq);
+            Assert.isTrue(retryAfterRollback.allowed, 'Retry after rolled-back commit must succeed cleanly.');
+            Assert.areEqual(0, retryAfterRollback.remainingDailyCredits, 'Retry must actually reserve 20 credits (80 -> 100/100).');
+
+            // Insert failure rollback on MONITOR_ONLY preserves Observe-Only bypass without blocking
+            FinOpsBudgetCounterStore.testForceInsertFailure = true;
+            FinOpsGuardrailService.GuardrailRequest monFailReq = new FinOpsGuardrailService.GuardrailRequest();
+            monFailReq.botApiName = 'Monitor_Bot';
+            monFailReq.actionType = 'STANDARD_ACTION';
+            monFailReq.operationId = 'OP-MON-ROLLBACK-1';
+            FinOpsGuardrailService.GuardrailDecision monRollback = FinOpsGuardrailService.checkBudget(monFailReq);
+            FinOpsBudgetCounterStore.testForceInsertFailure = false;
+            Assert.isTrue(monRollback.allowed, 'Observe-Only MONITOR_ONLY must bypass safely on durable insert rollback.');
+            Assert.areEqual('OBSERVE_ERROR_BYPASS', monRollback.decision, 'Observe-Only rollback must return OBSERVE_ERROR_BYPASS.');
+            Assert.areEqual('DURABLE_WRITE_FAILED', monRollback.cacheSource, 'Observe-Only rollback must report DURABLE_WRITE_FAILED.');
+
+            // >120-character operationId normalization parity between preloadDurableOperationKeys and initEvalContext
+            String longOpId = 'OP-LONG-' + 'X'.repeat(140) + '-TAIL';
+            FinOpsGuardrailService.GuardrailRequest longReq1 = new FinOpsGuardrailService.GuardrailRequest();
+            longReq1.botApiName = 'Aba_Bot';
+            longReq1.actionType = 'STANDARD_ACTION';
+            longReq1.operationId = longOpId;
+            FinOpsGuardrailService.checkBudget(longReq1);
+            FinOpsGuardrailService.GuardrailDecision longRetry = FinOpsGuardrailService.checkBudget(longReq1);
+            Assert.isTrue(longRetry.reason.contains('Idempotent'), 'Long >120-char operationId must normalize identically across preload and eval.');
         }
     }
 

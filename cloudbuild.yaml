@@ -42,22 +42,71 @@ steps:
         npm run test:cli 2>&1 | tee out/cli-tests.log
         node scripts/cicd-credit-diff.mjs --dir force-app --output out/cloudbuild-credit-diff.md --json out/cloudbuild-credit-diff.json
         node scripts/sf-credit-leak-scanner.mjs --demo --no-delay --out out/cloudbuild-scanner-demo.html --json out/cloudbuild-scanner-demo.json
-        # MW-01 / MW-16 Linux Container Evidence (provenance verified on node:22-bookworm)
-        mkdir -p /tmp/mw_linux_ev/empty /tmp/mw_linux_ev/bad_amp/flows /tmp/mw_linux_ev/bad_attr/flows /tmp/mw_linux_ev/valid_dummy/flows /tmp/mw_linux_ev/before/flows /tmp/mw_linux_ev/after/flows
+        # MW-01 / MW-16 / MW-17 Linux Container Evidence + OS-Independent Git-Blob & LF SHA-256 Tree Provenance
+        node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const crypto = require("crypto");
+          const roots = ["force-app", "scripts", "samples", "docs", "README.md", "CHECKMARX_FALSE_POSITIVE_GUIDE.md", "cloudbuild.yaml", "package.json"];
+          const files = [];
+          function walk(p) {
+            if (!fs.existsSync(p)) return;
+            const st = fs.statSync(p);
+            if (st.isDirectory()) { for (const e of fs.readdirSync(p)) walk(path.join(p, e)); }
+            else if (st.isFile()) files.push(p.replace(/\\/g, "/"));
+          }
+          for (const r of roots) walk(r);
+          files.sort();
+          const lines = files.map((f) => {
+            const raw = fs.readFileSync(f);
+            const lf = Buffer.from(raw.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+            const gitBlobSha1 = crypto.createHash("sha1").update(Buffer.concat([Buffer.from("blob " + lf.length + "\0"), lf])).digest("hex");
+            const lfSha256 = crypto.createHash("sha256").update(lf).digest("hex");
+            return gitBlobSha1 + "  " + lfSha256 + "  " + f;
+          });
+          const body = lines.join("\n") + "\n";
+          fs.writeFileSync("out/source-tree-git-blobs.txt", body, "utf8");
+          const rootSha256 = crypto.createHash("sha256").update(body, "utf8").digest("hex");
+          fs.writeFileSync("out/source-tree-root-sha256.txt", rootSha256 + "\n", "utf8");
+          console.log("SOURCE_TREE_FILES=" + files.length + " SOURCE_TREE_ROOT_SHA256=" + rootSha256);
+        '
+        TREE_ROOT_SHA=$$(cat out/source-tree-root-sha256.txt)
+        mkdir -p /tmp/mw_linux_ev/empty /tmp/mw_linux_ev/bad_amp/flows /tmp/mw_linux_ev/bad_attr/flows /tmp/mw_linux_ev/bad_ref_null/flows /tmp/mw_linux_ev/bad_ref_x1/flows /tmp/mw_linux_ev/valid_ref/flows /tmp/mw_linux_ev/valid_dummy/flows /tmp/mw_linux_ev/before_empty /tmp/mw_linux_ev/before/flows /tmp/mw_linux_ev/after/flows /tmp/mw_linux_ev/rc
         sed 's/Case Summarizer/Case \& Summarizer/g' samples/bad-runaway-flow.flow-meta.xml > /tmp/mw_linux_ev/bad_amp/flows/BadAmp.flow-meta.xml
         echo '<Flow attr=unquoted><processType>AutoLaunchedFlow</processType></Flow>' > /tmp/mw_linux_ev/bad_attr/flows/Unquoted.flow-meta.xml
+        sed 's/Case Summarizer/Case \&#0; Summarizer/g' samples/bad-runaway-flow.flow-meta.xml > /tmp/mw_linux_ev/bad_ref_null/flows/BadRefNull.flow-meta.xml
+        sed 's/Case Summarizer/Case \&#x1; Summarizer/g' samples/bad-runaway-flow.flow-meta.xml > /tmp/mw_linux_ev/bad_ref_x1/flows/BadRefX1.flow-meta.xml
+        sed 's/Case Summarizer/Case \&#x26; Summarizer/g' samples/bad-runaway-flow.flow-meta.xml > /tmp/mw_linux_ev/valid_ref/flows/ValidRef.flow-meta.xml
         sed 's/<start>/<dummy attr="a"\/><start>/' samples/bad-runaway-flow.flow-meta.xml > /tmp/mw_linux_ev/valid_dummy/flows/ValidDummy.flow-meta.xml
         node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/empty --no-delay --json out/linux_mw01_empty.json --out out/linux_mw01_empty.html 2>&1 | tee out/linux_mw01_empty_console.txt
         node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/bad_amp --no-delay --json out/linux_mw01_bad_amp.json --out out/linux_mw01_bad_amp.html 2>&1 | tee out/linux_mw01_bad_amp_console.txt
         node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/bad_attr --no-delay --json out/linux_mw01_bad_attr.json --out out/linux_mw01_bad_attr.html 2>&1 | tee out/linux_mw01_bad_attr_console.txt
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/bad_ref_null --no-delay --json out/linux_mw01_bad_ref_null.json --out out/linux_mw01_bad_ref_null.html 2>&1 | tee out/linux_mw01_bad_ref_null_console.txt
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/bad_ref_x1 --no-delay --json out/linux_mw01_bad_ref_x1.json --out out/linux_mw01_bad_ref_x1.html 2>&1 | tee out/linux_mw01_bad_ref_x1_console.txt
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/valid_ref --no-delay --json out/linux_mw01_valid_ref.json --out out/linux_mw01_valid_ref.html 2>&1 | tee out/linux_mw01_valid_ref_console.txt
         node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/valid_dummy --no-delay --json out/linux_mw01_valid_dummy.json --out out/linux_mw01_valid_dummy.html 2>&1 | tee out/linux_mw01_valid_dummy_console.txt
         node scripts/sf-credit-leak-scanner.mjs --project-dir samples --no-delay --json out/linux_mw01_samples.json --out out/linux_mw01_samples.html 2>&1 | tee out/linux_mw01_samples_console.txt
         cp samples/bad-runaway-flow.flow-meta.xml /tmp/mw_linux_ev/before/flows/Legacy.flow-meta.xml
         cp samples/bad-runaway-flow.flow-meta.xml /tmp/mw_linux_ev/after/flows/NewLeak.flow-meta.xml
-        node scripts/cicd-credit-diff.mjs --before-dir /tmp/mw_linux_ev/before --after-dir /tmp/mw_linux_ev/after --output out/linux_mw16_default_advisory.md --json out/linux_mw16_default_advisory.json 2>&1 | tee out/linux_mw16_default_advisory_console.txt
+        node scripts/cicd-credit-diff.mjs --before-dir /tmp/mw_linux_ev/before_empty --after-dir /tmp/mw_linux_ev/after --output out/linux_mw16_add_leak_advisory.md --json out/linux_mw16_add_leak_advisory.json 2>&1 | tee out/linux_mw16_add_leak_advisory_console.txt
+        set +e
+        node scripts/cicd-credit-diff.mjs --before-dir /tmp/mw_linux_ev/before_empty --after-dir /tmp/mw_linux_ev/after --mode enforce --output out/linux_mw16_add_leak_enforce.md --json out/linux_mw16_add_leak_enforce.json 2>&1 | tee out/linux_mw16_add_leak_enforce_console.txt
+        ENFORCE_EXIT=$$?
+        set -e
+        test "$$ENFORCE_EXIT" -eq 1
         rm -f /tmp/mw_linux_ev/after/flows/NewLeak.flow-meta.xml
         node scripts/cicd-credit-diff.mjs --before-dir /tmp/mw_linux_ev/before --after-dir /tmp/mw_linux_ev/after --output out/linux_mw16_delete_negative.md --json out/linux_mw16_delete_negative.json 2>&1 | tee out/linux_mw16_delete_negative_console.txt
-        printf '{"buildId":"%s","commitSha":"%s","nodeVersion":"%s","uname":"%s","timestampUtc":"%s"}\n' "${BUILD_ID}" "${_COMMIT_SHA}" "$$(node -v)" "$$(uname -srm)" "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" > out/build-provenance.json
+        # MW-17 Linux rate-card checks (2026-02-30, price mismatch, PREPAID_UNUSED) on BOTH engines
+        printf '{"usdPerCredit":0.005,"packSizeCredits":100000,"packPriceUsd":500,"effectiveDate":"2026-02-30","standardActionCredits":20,"voiceActionCredits":30,"sandboxActionCredits":16,"registeredExternalSimpleActionCredits":2,"data360TierModel":"TIER_A","commitmentBasis":"MARGINAL_OVERAGE"}\n' > /tmp/mw_linux_ev/rc/bad_date.json
+        printf '{"usdPerCredit":0.005,"packSizeCredits":100000,"packPriceUsd":100,"effectiveDate":"2026-01-15","standardActionCredits":20,"voiceActionCredits":30,"sandboxActionCredits":16,"registeredExternalSimpleActionCredits":2,"data360TierModel":"TIER_A","commitmentBasis":"MARGINAL_OVERAGE"}\n' > /tmp/mw_linux_ev/rc/mismatch.json
+        printf '{"usdPerCredit":0.005,"packSizeCredits":100000,"packPriceUsd":500,"effectiveDate":"2026-01-15","expiresAt":"2027-12-31","standardActionCredits":20,"voiceActionCredits":30,"sandboxActionCredits":16,"registeredExternalSimpleActionCredits":2,"data360TierModel":"TIER_A","commitmentBasis":"PREPAID_UNUSED"}\n' > /tmp/mw_linux_ev/rc/prepaid.json
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/valid_ref --rate-card /tmp/mw_linux_ev/rc/bad_date.json --no-delay --json out/linux_mw17_scan_bad_date.json --out out/linux_mw17_scan_bad_date.html
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/valid_ref --rate-card /tmp/mw_linux_ev/rc/mismatch.json --no-delay --json out/linux_mw17_scan_mismatch.json --out out/linux_mw17_scan_mismatch.html
+        node scripts/sf-credit-leak-scanner.mjs --project-dir /tmp/mw_linux_ev/valid_ref --rate-card /tmp/mw_linux_ev/rc/prepaid.json --no-delay --json out/linux_mw17_scan_prepaid.json --out out/linux_mw17_scan_prepaid.html
+        node scripts/cicd-credit-diff.mjs --dir /tmp/mw_linux_ev/valid_ref --rate-card /tmp/mw_linux_ev/rc/bad_date.json --json out/linux_mw17_diff_bad_date.json --output out/linux_mw17_diff_bad_date.md
+        node scripts/cicd-credit-diff.mjs --dir /tmp/mw_linux_ev/valid_ref --rate-card /tmp/mw_linux_ev/rc/mismatch.json --json out/linux_mw17_diff_mismatch.json --output out/linux_mw17_diff_mismatch.md
+        node scripts/cicd-credit-diff.mjs --dir /tmp/mw_linux_ev/valid_ref --rate-card /tmp/mw_linux_ev/rc/prepaid.json --json out/linux_mw17_diff_prepaid.json --output out/linux_mw17_diff_prepaid.md
+        printf '{"buildId":"%s","commitSha":"%s","sourceTreeRootSha256":"%s","nodeVersion":"%s","uname":"%s","timestampUtc":"%s"}\n' "${BUILD_ID}" "${_COMMIT_SHA}" "$$TREE_ROOT_SHA" "$$(node -v)" "$$(uname -srm)" "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" > out/build-provenance.json
 
   # 4. Official Salesforce Code Analyzer v5 (AppExchange + Security + PMD + SFGE + Flow) on force-app
   - id: salesforce-code-analyzer-v5

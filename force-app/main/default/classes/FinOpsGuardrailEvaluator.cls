@@ -38,6 +38,7 @@ public with sharing class FinOpsGuardrailEvaluator {
         public List<FinOps_Usage_Pulse__e> pulsesToPublish = new List<FinOps_Usage_Pulse__e>();
         public List<FinOps_Circuit_Trip__e> tripsToPublish = new List<FinOps_Circuit_Trip__e>();
         public Set<String> trippedBotsInTx = new Set<String>();
+        public List<SingleEvalContext> evalContexts = new List<SingleEvalContext>();
         public Map<String, List<FinOpsGuardrailService.GuardrailDecision>> decisionsByBot =
             new Map<String, List<FinOpsGuardrailService.GuardrailDecision>>();
     }
@@ -147,7 +148,7 @@ public with sharing class FinOpsGuardrailEvaluator {
             ctx.decisionsByBot.put(botLower, new List<FinOpsGuardrailService.GuardrailDecision>());
         }
         ctx.decisionsByBot.get(botLower).add(evalCtx.decision);
-        ctx.pulsesToPublish.add(FinOpsGuardrailPolicyHelper.buildUsagePulse(buildPulseInput(evalCtx)));
+        ctx.evalContexts.add(evalCtx);
         return evalCtx.decision;
     }
 
@@ -162,7 +163,7 @@ public with sharing class FinOpsGuardrailEvaluator {
         evalCtx.correlationId = String.isNotBlank(req.correlationId)
             ? req.correlationId.trim()
             : FinOpsGuardrailPolicyHelper.generateCorrelationId(evalCtx.botName);
-        evalCtx.operationId = String.isBlank(req.operationId) ? null : req.operationId.trim().left(120);
+        evalCtx.operationId = FinOpsBudgetCounterHelper.normalizeOperationId(req.operationId);
         evalCtx.policy = ctx.policiesByBot.get(evalCtx.botName.toLowerCase());
 
         Decimal units = (req.actionUnits != null && req.actionUnits > 0) ? req.actionUnits : 1;
@@ -214,7 +215,12 @@ public with sharing class FinOpsGuardrailEvaluator {
         evalCtx.decision.isAllowlisted = evalCtx.settings.isAllowlisted;
     }
 
-    private static FinOpsGuardrailPolicyHelper.UsagePulseInput buildPulseInput(SingleEvalContext evalCtx) {
+    /**
+     * @description Builds a usage pulse payload reflecting the final post-commit GuardrailDecision.
+     * @param evalCtx Evaluated SingleEvalContext.
+     * @return Populated UsagePulseInput ready for FinOpsGuardrailPolicyHelper.buildUsagePulse.
+     */
+    public static FinOpsGuardrailPolicyHelper.UsagePulseInput buildPulseInput(SingleEvalContext evalCtx) {
         FinOpsGuardrailPolicyHelper.UsagePulseInput pulseInput = new FinOpsGuardrailPolicyHelper.UsagePulseInput();
         pulseInput.botName = evalCtx.botName;
         pulseInput.actionType = evalCtx.effectiveActionType;

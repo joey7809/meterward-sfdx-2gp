@@ -120,16 +120,26 @@ describe('c-invoice-dispute-auditor', () => {
         jest.clearAllMocks();
     });
 
-    it('renders honest POTENTIAL_OVERLAP_NEEDS_REVIEW banner, runs period reconciliation, filters severity, and toggles selections', async () => {
-        runInvoiceReconciliation.mockResolvedValueOnce([MOCK_DISCREPANCIES[0]]);
+    it('renders honest POTENTIAL_OVERLAP_NEEDS_REVIEW banner, distinguishes complete/NO_DATA/PARTIAL_TRUNCATED/ERROR reconciliations, filters severity, and toggles selections', async () => {
+        runInvoiceReconciliation.mockResolvedValueOnce({
+            auditPeriod: '2025-01',
+            orderFormRef: 'OF-2026-00412',
+            telemetryStatus: 'OK',
+            telemetryDetail: 'Retrieved complete window of 120 telemetry row(s).',
+            telemetryComplete: true,
+            usageReconciliationExecuted: true,
+            contractTotalsEvaluated: true,
+            findingCount: 1,
+            findings: [MOCK_DISCREPANCIES[0]]
+        });
         const toasts = [];
-        const reconcileSpy = jest.fn();
+        const reconcileEvents = [];
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
         element.defaultInvoicePeriod = '2025-01';
         element.addEventListener(SHOW_TOAST_EVENT, (evt) => toasts.push(evt.detail));
-        element.addEventListener('reconciliationcomplete', reconcileSpy);
+        element.addEventListener('reconciliationcomplete', (evt) => reconcileEvents.push(evt.detail));
         document.body.appendChild(element);
 
         getInvoiceDiscrepancies.emit(MOCK_DISCREPANCIES);
@@ -141,7 +151,7 @@ describe('c-invoice-dispute-auditor', () => {
         expect(overlapBanner.textContent).toContain('co-occurrence does not establish double billing');
         expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(3);
 
-        // MW-20: Run Period Reconciliation production trigger
+        // MW-20: 1) Complete OK reconciliation with 1 finding -> success toast & banner
         element.shadowRoot
             .querySelector('[data-testid="contracted-credits-input"]')
             .dispatchEvent(new CustomEvent('change', { detail: { value: '500000' } }));
@@ -162,15 +172,95 @@ describe('c-invoice-dispute-auditor', () => {
             unitPriceUsd: 0.005
         });
         expect(refreshApex).toHaveBeenCalledTimes(1);
-        expect(reconcileSpy).toHaveBeenCalledTimes(1);
-        expect(toasts[0].message).toContain('Flagged 1 possible variance item(s)');
+        expect(reconcileEvents[0]).toEqual(
+            expect.objectContaining({ telemetryStatus: 'OK', telemetryComplete: true, findingCount: 1 })
+        );
+        expect(toasts[0].title).toBe('Period Reconciliation Complete');
+        expect(toasts[0].variant).toBe('success');
+        expect(toasts[0].message).toContain('flagged 1 possible variance item(s)');
 
-        // Zero-finding and error reconciliation branches
-        runInvoiceReconciliation.mockResolvedValueOnce([]);
+        // MW-20: 2) Complete OK reconciliation with 0 findings -> clean success
+        runInvoiceReconciliation.mockResolvedValueOnce({
+            auditPeriod: '2025-01',
+            telemetryStatus: 'OK',
+            telemetryComplete: true,
+            usageReconciliationExecuted: true,
+            contractTotalsEvaluated: false,
+            findingCount: 0,
+            findings: []
+        });
         element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
         await flushPromises();
-        expect(toasts[1].message).toContain('No variance items flagged');
+        expect(toasts[1].variant).toBe('success');
+        expect(toasts[1].message).toContain('no variance items flagged');
 
+        // MW-20: 3) PARTIAL_TRUNCATED with 0 findings MUST show warning (NEVER success / Complete!)
+        runInvoiceReconciliation.mockResolvedValueOnce({
+            auditPeriod: '2025-01',
+            telemetryStatus: 'PARTIAL_TRUNCATED',
+            telemetryDetail: 'Keyset pagination reached maxPages with additional rows remaining.',
+            telemetryComplete: false,
+            usageReconciliationExecuted: false,
+            contractTotalsEvaluated: false,
+            findingCount: 0,
+            findings: []
+        });
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+        expect(toasts[2].variant).toBe('warning');
+        expect(toasts[2].title).toBe('Reconciliation Incomplete — Partial or Stale Telemetry');
+        expect(toasts[2].title).not.toContain('Complete');
+        const warnBanner = element.shadowRoot.querySelector('[data-testid="reconciliation-status-banner"]');
+        expect(warnBanner.dataset.telemetryStatus).toBe('PARTIAL_TRUNCATED');
+
+        // MW-20: 4) Page-2 ERROR with separate contract totals finding -> error toast + separate totals note
+        runInvoiceReconciliation.mockResolvedValueOnce({
+            auditPeriod: '2025-01',
+            telemetryStatus: 'ERROR',
+            telemetryDetail: 'Transient page-2 SQL timeout',
+            telemetryComplete: false,
+            usageReconciliationExecuted: false,
+            contractTotalsEvaluated: true,
+            findingCount: 1,
+            findings: [MOCK_DISCREPANCIES[1]]
+        });
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+        expect(toasts[3].variant).toBe('error');
+        expect(toasts[3].title).toBe('Reconciliation Incomplete — Telemetry Error');
+        expect(toasts[3].message).toContain('Independent Order Form totals check ran separately');
+
+        // MW-20: 5) NO_DATA -> info toast distinguishing empty DLO from audited data
+        runInvoiceReconciliation.mockResolvedValueOnce({
+            auditPeriod: '2025-01',
+            telemetryStatus: 'NO_DATA',
+            telemetryComplete: true,
+            usageReconciliationExecuted: true,
+            contractTotalsEvaluated: false,
+            findingCount: 0,
+            findings: []
+        });
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+        expect(toasts[4].variant).toBe('info');
+        expect(toasts[4].title).toBe('Period Reconciliation — No DLO Usage Data');
+
+        // MW-20: 6) NO_DATA with separate contract totals check
+        runInvoiceReconciliation.mockResolvedValueOnce({
+            auditPeriod: '2025-01',
+            telemetryStatus: 'NO_DATA',
+            telemetryComplete: true,
+            usageReconciliationExecuted: true,
+            contractTotalsEvaluated: true,
+            findingCount: 1,
+            findings: [MOCK_DISCREPANCIES[1]]
+        });
+        element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
+        await flushPromises();
+        expect(toasts[5].variant).toBe('info');
+        expect(toasts[5].message).toContain('Separate Order Form totals check flagged 1 variance item(s)');
+
+        // Apex exception branch
         runInvoiceReconciliation.mockRejectedValueOnce({ body: { message: 'Admin permission required' } });
         element.shadowRoot.querySelector('[data-testid="run-reconciliation-btn"]').click();
         await flushPromises();
@@ -282,11 +372,13 @@ describe('c-invoice-dispute-auditor', () => {
         expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain('Discrepancy object inaccessible');
     });
 
-    it('covers LOW severity filter, missing fields, hidden-selection guard, invalid number input, and same-period no-op', async () => {
+    it('covers LOW severity filter, missing fields, hidden-selection guard, invalid number input, unexpected null reconciliation, and same-period no-op', async () => {
         runInvoiceReconciliation.mockResolvedValueOnce(null);
+        const toasts = [];
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
+        element.addEventListener(SHOW_TOAST_EVENT, (evt) => toasts.push(evt.detail));
         document.body.appendChild(element);
 
         const edgeItems = [
@@ -326,6 +418,8 @@ describe('c-invoice-dispute-auditor', () => {
         expect(runInvoiceReconciliation).toHaveBeenCalledWith(
             expect.objectContaining({ contractedCredits: null, billedCredits: null })
         );
+        expect(toasts[0].variant).toBe('warning');
+        expect(toasts[0].title).toBe('Reconciliation Incomplete — Partial or Stale Telemetry');
 
         element.shadowRoot
             .querySelector('[data-testid="severity-filter"]')

@@ -397,15 +397,18 @@ private class CfoChargebackAndAuditTest {
         String csvOut = FinOpsCommandController.exportChargebackCsv('2026-03');
         Assert.isTrue(csvOut.contains('BillingPeriodEnd'), 'Exported CSV must include FOCUS 1.0 BillingPeriodEnd column.');
 
-        List<FinOpsInvoiceDiscrepancyDto> reconciled = FinOpsCommandController.runInvoiceReconciliation(
+        FinOpsReconciliationResultDto reconciled = FinOpsCommandController.runInvoiceReconciliation(
             '2026-03',
             'OF-2026-01',
             100000,
             150000,
             0.005
         );
-        Assert.areEqual(1, reconciled.size(), 'Production runInvoiceReconciliation must detect and persist invoice-level variance.');
-        Assert.areEqual(250.00, reconciled[0].disputedAmountUsd, '50,000 variance credits at 0.005 USD must equal 250.00 USD.');
+        Assert.areEqual(1, reconciled.findingCount, 'Production runInvoiceReconciliation must detect and persist invoice-level variance.');
+        Assert.areEqual('NO_DATA', reconciled.telemetryStatus, 'Empty mock DLO must propagate explicit NO_DATA status.');
+        Assert.isTrue(reconciled.telemetryComplete, 'Complete empty DLO scan must set telemetryComplete=true.');
+        Assert.isTrue(reconciled.contractTotalsEvaluated, 'Supplied contract totals must mark contractTotalsEvaluated=true.');
+        Assert.areEqual(250.00, reconciled.findings[0].disputedAmountUsd, '50,000 variance credits at 0.005 USD must equal 250.00 USD.');
 
         List<FinOpsInvoiceDiscrepancyDto> discDtos = FinOpsCommandController.getInvoiceDiscrepancies('2026-03');
         Assert.isTrue(discDtos.size() >= 2, 'Period-filtered discrepancy query must include seeded and reconciled records.');
@@ -557,9 +560,49 @@ private class CfoChargebackAndAuditTest {
                 'Independent auditContractTotalsOnly must remain executable without DLO rows.'
             );
 
+            // 3. MW-20 REV-0003: FinOpsCommandController.runInvoiceReconciliation MUST propagate
+            //    telemetryStatus & telemetryComplete to LWC for BOTH page-2 ERROR and PARTIAL_TRUNCATED!
+            FinOpsTestDataFactory.MockSqlQueryGateway ctrlErrSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            ctrlErrSql.pagedMockRows = errPage2Sql.pagedMockRows;
+            ctrlErrSql.throwOnPageIndex = 1;
+            ctrlErrSql.sqlErrorMessage = 'Page-2 timeout on DLO';
+            InvoiceDisputeAuditService.testMaxPagesOverride = 2;
+            FinOpsCommandController.testTelemetryServiceOverride = new DigitalWalletTelemetryService(ctrlErrSql);
+
+            FinOpsReconciliationResultDto errDto = FinOpsCommandController.runInvoiceReconciliation(
+                '2026-05',
+                'OF-MW20-ERR',
+                100000,
+                150000,
+                0.005
+            );
+            Assert.areEqual('ERROR', errDto.telemetryStatus, 'Controller DTO must propagate ERROR on page-2 failure.');
+            Assert.isFalse(errDto.telemetryComplete, 'Controller DTO must set telemetryComplete=false on page-2 failure.');
+            Assert.isFalse(errDto.usageReconciliationExecuted, 'Usage reconciliation must be marked false on error.');
+            Assert.isTrue(errDto.contractTotalsEvaluated, 'Separate contract totals check must remain evaluated.');
+            Assert.areEqual(1, errDto.findingCount, 'Only the separate contract-totals finding may return on page-2 error.');
+
+            FinOpsTestDataFactory.MockSqlQueryGateway ctrlTruncSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            ctrlTruncSql.pagedMockRows = truncSql.pagedMockRows;
+            InvoiceDisputeAuditService.testMaxPagesOverride = 1;
+            FinOpsCommandController.testTelemetryServiceOverride = new DigitalWalletTelemetryService(ctrlTruncSql);
+
+            FinOpsReconciliationResultDto truncDto = FinOpsCommandController.runInvoiceReconciliation(
+                '2026-05',
+                'OF-MW20-PARTIAL',
+                null,
+                null,
+                0.005
+            );
+            Assert.areEqual('PARTIAL_TRUNCATED', truncDto.telemetryStatus, 'Controller DTO must propagate PARTIAL_TRUNCATED.');
+            Assert.isFalse(truncDto.telemetryComplete, 'Controller DTO must set telemetryComplete=false on truncation.');
+            Assert.isFalse(truncDto.usageReconciliationExecuted, 'Usage reconciliation must not claim execution on truncation.');
+            Assert.areEqual(0, truncDto.findingCount, 'Truncated scan without contract totals must return 0 findings with incomplete flag.');
+
             InvoiceDisputeAuditService.testPageSizeOverride = null;
             InvoiceDisputeAuditService.testMaxPagesOverride = null;
             InvoiceDisputeAuditService.testMaxContinuationBatchesOverride = null;
+            FinOpsCommandController.testTelemetryServiceOverride = null;
         }
     }
 }

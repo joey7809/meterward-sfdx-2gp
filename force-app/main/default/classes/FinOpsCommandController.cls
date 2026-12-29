@@ -180,16 +180,17 @@ public with sharing class FinOpsCommandController {
 
     /**
      * @description Production invoice reconciliation endpoint (MW-20) reconciling a billing period's
-     *              DLO telemetry and optional invoice-level totals against Order Form parameters.
+     *              DLO telemetry and optional invoice-level totals against Order Form parameters,
+     *              propagating explicit telemetry status and completeness to LWC.
      * @param invoicePeriod     Target YYYY-MM billing period.
      * @param orderFormRef      Customer Order Form reference identifier.
      * @param contractedCredits Optional Order Form contracted credit baseline for the period.
      * @param billedCredits     Optional vendor invoice billed credit total for the period.
      * @param unitPriceUsd      Optional contracted USD unit price per Flex Credit.
-     * @return List of persisted FinOpsInvoiceDiscrepancyDto items flagged for human review.
+     * @return FinOpsReconciliationResultDto carrying telemetryStatus, telemetryComplete, and findings.
      */
     @AuraEnabled
-    public static List<FinOpsInvoiceDiscrepancyDto> runInvoiceReconciliation(
+    public static FinOpsReconciliationResultDto runInvoiceReconciliation(
         String invoicePeriod,
         String orderFormRef,
         Decimal contractedCredits,

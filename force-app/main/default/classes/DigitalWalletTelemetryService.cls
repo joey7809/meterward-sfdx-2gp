@@ -64,6 +64,10 @@ public with sharing class DigitalWalletTelemetryService {
         public Integer offset = 0;
         /** @description Optional ISO-8601 cursor timestamp for cursor-based pagination. */
         public String cursorToken;
+        /** @description Optional ISO-8601 snapshot upper-bound timestamp to stabilize multi-page reads (MW-07). */
+        public String snapshotCutoffUtc;
+        /** @description When true, runs a post-scan reconciliation pass for late-arriving earlier rows (MW-07). */
+        public Boolean reconcileLateArrivals = false;
         /** @description Maximum number of pages fetched in one call (defaults to 5). */
         public Integer maxPages = DEFAULT_MAX_PAGES;
         /** @description Optional staleness threshold in hours (0 disables STALE_DATA classification). */
@@ -92,6 +96,14 @@ public with sharing class DigitalWalletTelemetryService {
         public Integer nextOffset;
         /** @description Timestamp cursor of the last fetched row for cursor pagination. */
         public String nextCursor;
+        /** @description Pagination strategy used ('KEYSET_CURSOR_COMPOSITE'). */
+        public String paginationMode;
+        /** @description Snapshot upper-bound UTC timestamp applied to stabilize multi-page reads (MW-07). */
+        public String snapshotCutoffUtc;
+        /** @description Count of boundary-overlap duplicate rows filtered cleanly across pages (MW-07). */
+        public Integer duplicatesFilteredCount;
+        /** @description Count of late-arriving earlier rows recovered during reconciliation sweep (MW-07). */
+        public Integer lateArrivalsRecoveredCount;
         /** @description Latest event timestamp observed in the returned rows. */
         public Datetime latestEventAt;
         /** @description UTC timestamp when this telemetry query completed. */
@@ -107,6 +119,9 @@ public with sharing class DigitalWalletTelemetryService {
             this.isComplete = false;
             this.pagesFetched = 0;
             this.nextOffset = 0;
+            this.paginationMode = 'KEYSET_CURSOR_COMPOSITE';
+            this.duplicatesFilteredCount = 0;
+            this.lateArrivalsRecoveredCount = 0;
             this.queriedAt = Datetime.now();
         }
     }
@@ -279,7 +294,9 @@ public with sharing class DigitalWalletTelemetryService {
     public TelemetryResult queryUsageTelemetry(TelemetryQueryOptions options) {
         TelemetryQueryOptions safeOpts = DigitalWalletSqlBuilder.normalizeOptions(options);
         TelemetryResult result = new TelemetryResult();
-        fetchPages(safeOpts, result);
+        result.snapshotCutoffUtc = safeOpts.snapshotCutoffUtc;
+        DigitalWalletTelemetryHelper.PaginationState state = initPaginationState(safeOpts);
+        fetchPages(safeOpts, state, result);
         if (result.status != 'ERROR' && result.status != 'INSUFFICIENT_PERMISSION') {
             DigitalWalletTelemetryHelper.finalizeStatus(result, safeOpts);
         }
@@ -288,44 +305,44 @@ public with sharing class DigitalWalletTelemetryService {
     }
 
     /**
-     * @description Iterates verifiable continuation batches across deterministic composite-ordered pages
-     *              until the entire requested window completes or the governor-safe continuation cap is hit (MW-07).
+     * @description Iterates verifiable keyset-cursor continuation batches across deterministic
+     *              composite-ordered pages with snapshot upper-bound stabilization and optional
+     *              late-arrival reconciliation until the window completes or the cap is hit (MW-07).
      * @param options                Base TelemetryQueryOptions specifying dates, filters, and pageSize.
      * @param maxContinuationBatches Maximum continuation rounds (1..10; defaults to 4).
-     * @return Combined TelemetryResult with truthful isComplete, hasMore, and status flags.
+     * @return Combined TelemetryResult with truthful isComplete, hasMore, dedupe, and late-arrival counts.
      */
     public TelemetryResult queryCompleteUsageTelemetry(
         TelemetryQueryOptions options,
         Integer maxContinuationBatches
     ) {
         TelemetryQueryOptions safeOpts = DigitalWalletSqlBuilder.normalizeOptions(options);
+        if (String.isBlank(safeOpts.snapshotCutoffUtc)) {
+            safeOpts.snapshotCutoffUtc = Datetime.now().formatGmt('yyyy-MM-dd\'T\'HH:mm:ss\'Z\'');
+        }
         Integer safeBatches = (maxContinuationBatches == null || maxContinuationBatches <= 0)
             ? 4
             : Math.min(10, maxContinuationBatches);
         TelemetryResult combined = new TelemetryResult();
-        Integer currentOffset = Math.max(0, safeOpts.offset == null ? 0 : safeOpts.offset);
+        combined.snapshotCutoffUtc = safeOpts.snapshotCutoffUtc;
+        DigitalWalletTelemetryHelper.PaginationState state = initPaginationState(safeOpts);
 
         for (Integer batchIdx = 0; batchIdx < safeBatches; batchIdx++) {
-            safeOpts.offset = currentOffset;
-            TelemetryResult chunk = queryUsageTelemetry(safeOpts);
-            combined.pagesFetched += chunk.pagesFetched;
-            if (chunk.status == 'ERROR' || chunk.status == 'INSUFFICIENT_PERMISSION') {
-                combined.status = chunk.status;
-                combined.statusDetail = chunk.statusDetail;
+            safeOpts.cursorToken = state.currentCursorTs;
+            safeOpts.offset = state.intraTsOffset;
+            fetchPages(safeOpts, state, combined);
+            if (combined.status == 'ERROR' || combined.status == 'INSUFFICIENT_PERMISSION') {
                 combined.isComplete = false;
                 combined.hasMore = false;
                 this.lastTelemetryResult = combined;
                 return combined;
             }
-            combined.rows.addAll(chunk.rows);
-            combined.hasMore = chunk.hasMore;
-            combined.isComplete = chunk.isComplete;
-            combined.nextOffset = chunk.nextOffset;
-            combined.nextCursor = chunk.nextCursor;
-            if (chunk.hasMore != true) {
+            if (combined.hasMore != true) {
                 break;
             }
-            currentOffset = chunk.nextOffset;
+        }
+        if (combined.isComplete == true && combined.pagesFetched > 1 && safeOpts.reconcileLateArrivals == true) {
+            runLateArrivalReconciliationPass(safeOpts, state, combined);
         }
         DigitalWalletTelemetryHelper.finalizeStatus(combined, safeOpts);
         this.lastTelemetryResult = combined;
@@ -398,14 +415,25 @@ public with sharing class DigitalWalletTelemetryService {
         return this.sqlGateway.isTelemetryDloAccessible();
     }
 
-    private void fetchPages(TelemetryQueryOptions opts, TelemetryResult result) {
+    private static DigitalWalletTelemetryHelper.PaginationState initPaginationState(TelemetryQueryOptions opts) {
+        DigitalWalletTelemetryHelper.PaginationState state = new DigitalWalletTelemetryHelper.PaginationState();
+        state.currentCursorTs = opts.cursorToken;
+        state.intraTsOffset = Math.max(0, opts.offset == null ? 0 : opts.offset);
+        return state;
+    }
+
+    private void fetchPages(
+        TelemetryQueryOptions opts,
+        DigitalWalletTelemetryHelper.PaginationState state,
+        TelemetryResult result
+    ) {
         Integer pageSize = DigitalWalletSqlBuilder.clampPageSize(opts.pageSize);
         Integer maxPages = Math.min(20, (opts.maxPages == null || opts.maxPages <= 0) ? DEFAULT_MAX_PAGES : opts.maxPages);
-        Integer currentOffset = Math.max(0, opts.offset == null ? 0 : opts.offset);
 
         for (Integer page = 0; page < maxPages; page++) {
+            opts.cursorToken = state.currentCursorTs;
             List<Map<String, Object>> pageRows = executePageQuery(
-                DigitalWalletSqlBuilder.buildTelemetrySql(opts, currentOffset),
+                DigitalWalletSqlBuilder.buildTelemetrySql(opts, state.intraTsOffset),
                 opts,
                 result
             );
@@ -416,24 +444,56 @@ public with sharing class DigitalWalletTelemetryService {
                 return;
             }
             List<TelemetryUsageRow> mapped = DigitalWalletTelemetryHelper.mapUsageRows(pageRows);
-            result.rows.addAll(mapped);
-            currentOffset += pageRows.size();
+            DigitalWalletTelemetryHelper.mergePageWithKeysetCursor(mapped, state, result, pageSize);
+            result.nextCursor = state.currentCursorTs;
+            result.nextOffset = state.intraTsOffset;
+
             if (pageRows.size() < pageSize) {
                 result.hasMore = false;
                 result.isComplete = true;
-                result.nextOffset = currentOffset;
                 return;
             }
             result.hasMore = (page == maxPages - 1);
             result.isComplete = false;
-            result.nextOffset = currentOffset;
-            result.nextCursor = mapped.isEmpty() ? null : mapped[mapped.size() - 1].eventTime;
             if (result.hasMore == true) {
                 result.status = 'PARTIAL_TRUNCATED';
-                result.statusDetail = 'Pagination reached maxPages=' + maxPages
-                    + ' with additional rows remaining; continue from nextOffset=' + currentOffset + '.';
+                result.statusDetail = 'Keyset pagination reached maxPages=' + maxPages
+                    + ' with additional rows remaining; continue from nextCursor=' + String.valueOf(result.nextCursor)
+                    + ', nextOffset=' + result.nextOffset + '.';
             }
         }
+    }
+
+    private void runLateArrivalReconciliationPass(
+        TelemetryQueryOptions baseOpts,
+        DigitalWalletTelemetryHelper.PaginationState state,
+        TelemetryResult result
+    ) {
+        if (String.isBlank(state.firstPageLastTs)) {
+            return;
+        }
+        TelemetryQueryOptions sweepOpts = new TelemetryQueryOptions();
+        sweepOpts.startDate = baseOpts.startDate;
+        sweepOpts.endDate = baseOpts.endDate;
+        sweepOpts.botApiNameFilter = baseOpts.botApiNameFilter;
+        sweepOpts.orgIdFilter = baseOpts.orgIdFilter;
+        sweepOpts.dataSpace = baseOpts.dataSpace;
+        sweepOpts.pageSize = baseOpts.pageSize;
+        sweepOpts.maxPages = baseOpts.maxPages;
+        sweepOpts.schemaMapping = baseOpts.schemaMapping;
+        sweepOpts.cursorToken = null;
+        sweepOpts.snapshotCutoffUtc = state.firstPageLastTs;
+
+        TelemetryResult sweepResult = new TelemetryResult();
+        DigitalWalletTelemetryHelper.PaginationState sweepState = initPaginationState(sweepOpts);
+        fetchPages(sweepOpts, sweepState, sweepResult);
+        if (sweepResult.status == 'ERROR' || sweepResult.status == 'INSUFFICIENT_PERMISSION') {
+            result.status = sweepResult.status;
+            result.statusDetail = 'Late-arrival reconciliation pass failed: ' + sweepResult.statusDetail;
+            result.isComplete = false;
+            return;
+        }
+        DigitalWalletTelemetryHelper.reconcileLateArrivalRows(sweepResult.rows, state, result);
     }
 
     private List<Map<String, Object>> executePageQuery(

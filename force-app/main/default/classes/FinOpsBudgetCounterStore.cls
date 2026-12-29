@@ -15,6 +15,31 @@ public with sharing class FinOpsBudgetCounterStore {
     @TestVisible
     private static Boolean testForceDurableUnavailable = false;
 
+    @TestVisible
+    private static Boolean testForceInsertFailure = false;
+
+    @TestVisible
+    private static Boolean testForceUpdateFailure = false;
+
+    /**
+     * @description Atomic commit result for durable budget counter and operation-dedupe writes (MW-05).
+     */
+    public class DurableCommitResult {
+        public Boolean success = true;
+        public Integer failedCount = 0;
+        public String errorMessage;
+    }
+
+    /**
+     * @description Canonical operationId normalization shared identically by preload, evaluation,
+     *              and durable persistence (trimmed, max 120 characters) (MW-05).
+     * @param rawOperationId Caller-supplied idempotency token.
+     * @return Normalized operationId, or null when blank.
+     */
+    public static String normalizeOperationId(String rawOperationId) {
+        return String.isBlank(rawOperationId) ? null : rawOperationId.trim().left(MAX_KEY_LENGTH);
+    }
+
     /**
      * @description Builds a deterministic org-, environment-, and bot-scoped Counter_Key__c.
      * @param orgId      Salesforce Organization Id.
@@ -136,6 +161,53 @@ public with sharing class FinOpsBudgetCounterStore {
     }
 
     /**
+     * @description Persists durable budget counters and operation-dedupe records ATOMICALLY under a
+     *              Database.Savepoint with allOrNone=true and USER_MODE (MW-05). Rolls back all
+     *              changes on any insert/update failure so an OPDEDUP row can never commit when
+     *              a counter increment fails (or vice versa).
+     * @param toInsert List of new FinOps_Budget_Counter__c rows (counters and OPDEDUP markers).
+     * @param toUpdate List of existing FinOps_Budget_Counter__c rows to update.
+     * @return DurableCommitResult describing atomic success or rolled-back error detail.
+     */
+    public static DurableCommitResult persistDurableCountersAtomic(
+        List<FinOps_Budget_Counter__c> toInsert,
+        List<FinOps_Budget_Counter__c> toUpdate
+    ) {
+        DurableCommitResult outcome = new DurableCommitResult();
+        Boolean hasInserts = (toInsert != null && !toInsert.isEmpty());
+        Boolean hasUpdates = (toUpdate != null && !toUpdate.isEmpty());
+        if (!hasInserts && !hasUpdates) {
+            return outcome;
+        }
+        if ((hasInserts && !Schema.sObjectType.FinOps_Budget_Counter__c.isCreateable())
+            || (hasUpdates && !Schema.sObjectType.FinOps_Budget_Counter__c.isUpdateable())) {
+            outcome.success = false;
+            outcome.failedCount = (hasInserts ? toInsert.size() : 0) + (hasUpdates ? toUpdate.size() : 0);
+            outcome.errorMessage = 'Insufficient FinOps_Budget_Counter__c CRUD permissions for atomic commit.';
+            return outcome;
+        }
+
+        Savepoint sp = Database.setSavepoint();
+        try {
+            if (hasInserts) {
+                executeAtomicDml(toInsert, AccessType.CREATABLE);
+            }
+            if (hasUpdates) {
+                executeAtomicDml(toUpdate, AccessType.UPDATABLE);
+            }
+            invalidateInspectCache();
+            return outcome;
+        } catch (Exception ex) {
+            Database.rollback(sp);
+            invalidateInspectCache();
+            outcome.success = false;
+            outcome.failedCount = (hasInserts ? toInsert.size() : 0) + (hasUpdates ? toUpdate.size() : 0);
+            outcome.errorMessage = String.valueOf(ex.getMessage()).left(240);
+            return outcome;
+        }
+    }
+
+    /**
      * @description Persists new and updated FinOps_Budget_Counter__c rows in bulk under USER_MODE.
      * @param toInsert List of new FinOps_Budget_Counter__c rows to insert.
      * @param toUpdate List of existing FinOps_Budget_Counter__c rows to update.
@@ -148,6 +220,22 @@ public with sharing class FinOpsBudgetCounterStore {
         Integer failures = executeDml(toInsert, AccessType.CREATABLE) + executeDml(toUpdate, AccessType.UPDATABLE);
         invalidateInspectCache();
         return failures;
+    }
+
+    private static void executeAtomicDml(List<FinOps_Budget_Counter__c> rows, System.AccessType accessType) {
+        Boolean isCreate = (accessType == AccessType.CREATABLE);
+        if (Test.isRunningTest() && ((isCreate && testForceInsertFailure == true)
+            || (!isCreate && testForceUpdateFailure == true))) {
+            throw new DmlException(isCreate
+                ? 'Simulated atomic durable insert failure.'
+                : 'Simulated atomic durable update failure.');
+        }
+        List<SObject> sanitized = Security.stripInaccessible(accessType, rows).getRecords();
+        if (isCreate) {
+            Database.insert(sanitized, true, AccessLevel.USER_MODE);
+        } else {
+            Database.update(sanitized, true, AccessLevel.USER_MODE);
+        }
     }
 
     private static Integer executeDml(List<FinOps_Budget_Counter__c> rows, System.AccessType accessType) {

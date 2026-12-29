@@ -8,6 +8,7 @@
 public with sharing class FinOpsGuardrailCacheHelper {
 
     public static final String SOURCE_DURABLE_LOCKED = 'DURABLE_COUNTER_LOCKED';
+    public static final String SOURCE_DURABLE_WRITE_FAILED = 'DURABLE_WRITE_FAILED';
     public static final String SOURCE_CACHE_HINT = 'PLATFORM_CACHE_HINT';
     public static final String SOURCE_CUSTOM_SETTING = 'CUSTOM_SETTING_FALLBACK';
     public static final String SOURCE_CACHE_UNAVAILABLE = 'CACHE_UNAVAILABLE';

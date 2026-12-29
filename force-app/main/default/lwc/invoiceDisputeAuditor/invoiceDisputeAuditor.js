@@ -81,6 +81,104 @@ function extractError(error) {
     return 'Unable to complete invoice review action. Verify FinOps_Guard_Auditor or Admin permission set.';
 }
 
+/**
+ * MW-20: Classifies FinOpsReconciliationResultDto strictly by telemetryStatus & telemetryComplete
+ * so page-2 errors, PARTIAL_TRUNCATED/STALE_DATA reads, or NO_DATA are NEVER masked as
+ * a clean "Period Reconciliation Complete" success!
+ */
+function buildReconciliationOutcome(result, period) {
+    const isEnvelope = Boolean(result && typeof result === 'object' && !Array.isArray(result));
+    const findings = isEnvelope && Array.isArray(result.findings) ? result.findings : [];
+    const findingCount = isEnvelope && Number.isFinite(Number(result.findingCount))
+        ? Number(result.findingCount)
+        : findings.length;
+    const telemetryStatus = isEnvelope && typeof result.telemetryStatus === 'string' && result.telemetryStatus.trim()
+        ? result.telemetryStatus.trim().toUpperCase()
+        : 'INCOMPLETE_UNKNOWN';
+    const telemetryComplete = isEnvelope ? result.telemetryComplete === true : false;
+    const usageReconciliationExecuted = isEnvelope ? result.usageReconciliationExecuted === true : false;
+    const contractTotalsEvaluated = isEnvelope ? result.contractTotalsEvaluated === true : false;
+    const telemetryDetail = isEnvelope && typeof result.telemetryDetail === 'string' ? result.telemetryDetail : '';
+    const totalsNote = contractTotalsEvaluated
+        ? ` Independent Order Form totals check ran separately (${findingCount} variance item(s) persisted).`
+        : '';
+
+    if (telemetryStatus === 'ERROR' || telemetryStatus === 'INSUFFICIENT_PERMISSION') {
+        const summary =
+            `DLO usage reconciliation aborted (${telemetryStatus}) for ${period}; ` +
+            `partial usage findings were NOT persisted.${totalsNote}` +
+            (telemetryDetail ? ` Detail: ${telemetryDetail}` : '');
+        return {
+            telemetryStatus,
+            telemetryDetail,
+            telemetryComplete: false,
+            usageReconciliationExecuted: false,
+            contractTotalsEvaluated,
+            findingCount,
+            title: 'Reconciliation Incomplete — Telemetry Error',
+            summary,
+            variant: 'error',
+            bannerClass: 'fgd-recon-banner fgd-recon-error'
+        };
+    }
+
+    if (!telemetryComplete || telemetryStatus === 'PARTIAL_TRUNCATED' || telemetryStatus === 'STALE_DATA' || telemetryStatus === 'INCOMPLETE_UNKNOWN') {
+        const summary =
+            `DLO telemetry for ${period} is incomplete (${telemetryStatus}); ` +
+            `usage-based variance findings were NOT persisted to avoid false conclusions.${totalsNote}` +
+            (telemetryDetail ? ` Detail: ${telemetryDetail}` : '');
+        return {
+            telemetryStatus,
+            telemetryDetail,
+            telemetryComplete: false,
+            usageReconciliationExecuted: false,
+            contractTotalsEvaluated,
+            findingCount,
+            title: 'Reconciliation Incomplete — Partial or Stale Telemetry',
+            summary,
+            variant: 'warning',
+            bannerClass: 'fgd-recon-banner fgd-recon-warning'
+        };
+    }
+
+    if (telemetryStatus === 'NO_DATA') {
+        const summary =
+            `DLO telemetry returned 0 rows (NO_DATA) for ${period}; no usage-based variance could be computed.` +
+            (contractTotalsEvaluated
+                ? ` Separate Order Form totals check flagged ${findingCount} variance item(s) for review.`
+                : ' Supply Order Form contracted vs billed totals to evaluate contract-level variances.');
+        return {
+            telemetryStatus,
+            telemetryDetail,
+            telemetryComplete: true,
+            usageReconciliationExecuted,
+            contractTotalsEvaluated,
+            findingCount,
+            title: 'Period Reconciliation — No DLO Usage Data',
+            summary,
+            variant: 'info',
+            bannerClass: 'fgd-recon-banner fgd-recon-info'
+        };
+    }
+
+    const summary =
+        findingCount > 0
+            ? `Complete DLO telemetry reconciled for ${period}: flagged ${findingCount} possible variance item(s) for human review.${totalsNote}`
+            : `Complete DLO telemetry reconciled cleanly for ${period}: no variance items flagged.${totalsNote}`;
+    return {
+        telemetryStatus,
+        telemetryDetail,
+        telemetryComplete: true,
+        usageReconciliationExecuted,
+        contractTotalsEvaluated,
+        findingCount,
+        title: 'Period Reconciliation Complete',
+        summary,
+        variant: 'success',
+        bannerClass: 'fgd-recon-banner fgd-recon-success'
+    };
+}
+
 export default class InvoiceDisputeAuditor extends LightningElement {
     @api defaultInvoicePeriod = '';
 
@@ -93,6 +191,7 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     discrepancies = [];
     selectedIds = new Set();
     generatedPacket;
+    reconciliationOutcome = null;
     errorMessage = '';
     isLoading = true;
     isGenerating = false;
@@ -251,6 +350,7 @@ export default class InvoiceDisputeAuditor extends LightningElement {
         this.selectedInvoicePeriod = nextPeriod;
         this.orderFormRef = '';
         this.generatedPacket = undefined;
+        this.reconciliationOutcome = null;
         this.isLoading = true;
     }
 
@@ -302,9 +402,10 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     async handleRunReconciliation() {
         this.isReconciling = true;
         this.errorMessage = '';
+        this.reconciliationOutcome = null;
         try {
             const effectiveRef = (this.orderFormRef || '').trim() || `OF-${this.selectedInvoicePeriod}`;
-            const findings = await runInvoiceReconciliation({
+            const reconResult = await runInvoiceReconciliation({
                 invoicePeriod: this.selectedInvoicePeriod,
                 orderFormRef: effectiveRef,
                 contractedCredits: parseOptionalNumber(this.contractedCreditsInput),
@@ -314,20 +415,25 @@ export default class InvoiceDisputeAuditor extends LightningElement {
             if (this.wiredDiscrepanciesResult) {
                 await refreshApex(this.wiredDiscrepanciesResult);
             }
-            const count = Array.isArray(findings) ? findings.length : 0;
+            const outcome = buildReconciliationOutcome(reconResult, this.selectedInvoicePeriod);
+            this.reconciliationOutcome = outcome;
             this.dispatchEvent(
                 new CustomEvent('reconciliationcomplete', {
-                    detail: { invoicePeriod: this.selectedInvoicePeriod, findingCount: count }
+                    detail: {
+                        invoicePeriod: this.selectedInvoicePeriod,
+                        findingCount: outcome.findingCount,
+                        telemetryStatus: outcome.telemetryStatus,
+                        telemetryComplete: outcome.telemetryComplete,
+                        usageReconciliationExecuted: outcome.usageReconciliationExecuted,
+                        contractTotalsEvaluated: outcome.contractTotalsEvaluated
+                    }
                 })
             );
             this.dispatchEvent(
                 new ShowToastEvent({
-                    title: 'Period Reconciliation Complete',
-                    message:
-                        count > 0
-                            ? `Flagged ${count} possible variance item(s) for human review in ${this.selectedInvoicePeriod}.`
-                            : `No variance items flagged for ${this.selectedInvoicePeriod}.`,
-                    variant: 'success'
+                    title: outcome.title,
+                    message: outcome.summary,
+                    variant: outcome.variant
                 })
             );
         } catch (err) {

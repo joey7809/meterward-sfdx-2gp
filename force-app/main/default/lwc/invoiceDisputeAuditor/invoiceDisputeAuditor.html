@@ -72,6 +72,21 @@
             </div>
         </template>
 
+        <!-- Explicit Period Reconciliation Telemetry Status Banner (MW-20) -->
+        <template lwc:if={reconciliationOutcome}>
+            <div
+                class={reconciliationOutcome.bannerClass}
+                role="status"
+                aria-live="polite"
+                data-testid="reconciliation-status-banner"
+                data-telemetry-status={reconciliationOutcome.telemetryStatus}
+            >
+                <strong>{reconciliationOutcome.title}</strong>
+                <span class="slds-m-left_x-small">[{reconciliationOutcome.telemetryStatus}]</span>
+                <p class="slds-text-body_small slds-m-top_xx-small">{reconciliationOutcome.summary}</p>
+            </div>
+        </template>
+
         <!-- Production Period Reconciliation Trigger Panel (MW-20) -->
         <section
             class="fgd-section slds-p-around_medium slds-m-bottom_medium"

@@ -101,19 +101,23 @@ public with sharing class FinOpsWatchdogStateHelper {
     }
 
     /**
-     * @description Builds an alert payload for Watchdog observe-only or allowlist anomalies.
+     * @description Builds an alert payload for Watchdog observe-only, historical, partial-window, or allowlist anomalies.
      * @param ctx Normalized AnomalyContext.
      * @return Populated FinOpsAlertDispatcher.AlertPayload.
      */
     public static FinOpsAlertDispatcher.AlertPayload buildAlertPayload(FinOpsWatchdogHelper.AnomalyContext ctx) {
-        String modeTag = ctx.isAllowlisted ? 'ALLOWLIST_OBSERVE' : 'MONITOR_ONLY';
+        String modeTag = String.isBlank(ctx.routingMode)
+            ? (ctx.isAllowlisted ? 'ALLOWLIST_OBSERVE' : 'MONITOR_ONLY')
+            : ctx.routingMode;
         FinOpsAlertDispatcher.AlertPayload payload = new FinOpsAlertDispatcher.AlertPayload();
         payload.botApiName = ctx.botName;
         payload.severity = ctx.isCritical ? 'CRITICAL' : 'WARNING';
         payload.title = ('MeterWard Watchdog [' + modeTag + ']: ' + ctx.botName).left(250);
         payload.body = (
             'Watchdog detected ' + ctx.anomaly.anomalyCode + ' for ' + ctx.botName
-            + ' (' + modeTag + ', agent NOT stopped). ' + ctx.anomaly.description
+            + ' on ' + String.valueOf(ctx.anomaly.eventDate)
+            + ' (' + modeTag + ', current durable counter untouched and agent NOT stopped). '
+            + ctx.anomaly.description
         ).left(500);
         payload.correlationId = FinOpsGuardrailPolicyHelper.generateCorrelationId(ctx.botName);
         payload.sendEmail = ctx.isCritical;
@@ -121,21 +125,32 @@ public with sharing class FinOpsWatchdogStateHelper {
     }
 
     /**
-     * @description Builds a [BILLED_EXECUTION] audit log for Watchdog observe-only or allowlist anomalies.
+     * @description Builds a [BILLED_EXECUTION] audit log for Watchdog observe-only, historical, partial, or allowlist anomalies.
      * @param ctx Normalized AnomalyContext.
      * @return Populated FinOps_Audit_Log__c record.
      */
     public static FinOps_Audit_Log__c buildAnomalyAuditLog(FinOpsWatchdogHelper.AnomalyContext ctx) {
         Decimal cap = (ctx.policy != null) ? ctx.policy.Daily_Credit_Cap__c : ctx.anomaly.baselineCredits;
         String costCenter = (ctx.policy != null) ? ctx.policy.Department_Cost_Center__c : 'UNASSIGNED';
+        String modeTag = String.isBlank(ctx.routingMode)
+            ? (ctx.isAllowlisted ? 'ALLOWLIST_OBSERVE' : 'MONITOR_ONLY')
+            : ctx.routingMode;
+        String actionText;
+        if ('HISTORICAL_OBSERVE_ONLY'.equals(modeTag)) {
+            actionText = '[HISTORICAL_ANOMALY_ALERT] Prior UTC day anomaly alerted in observe-only mode; current counter untouched and deactivation suppressed.';
+        } else if ('PARTIAL_WINDOW_OBSERVE_ONLY'.equals(modeTag)) {
+            actionText = '[PARTIAL_WINDOW_ALERT] Incomplete telemetry window alerted in observe-only mode; counter untouched and deactivation suppressed.';
+        } else if (ctx.isAllowlisted) {
+            actionText = '[BILLED_EXECUTION] Watchdog allowlist bypass: anomaly alerted without stopping critical agent.';
+        } else {
+            actionText = '[BILLED_EXECUTION] Watchdog observe-only alert dispatched; agent execution preserved.';
+        }
         return new FinOps_Audit_Log__c(
             Bot_Api_Name__c = ctx.botName.left(80),
             Event_Type__c = ctx.isAllowlisted ? 'GUARDRAIL_ALLOWLIST_BYPASS' : 'TELEMETRY_SYNC',
             Severity__c = ctx.isCritical ? 'CRITICAL' : 'WARNING',
-            Action_Taken__c = ctx.isAllowlisted
-                ? '[BILLED_EXECUTION] Watchdog allowlist bypass: anomaly alerted without stopping critical agent.'
-                : '[BILLED_EXECUTION] Watchdog observe-only alert dispatched; agent execution preserved.',
-            Reason_Detail__c = ('[BILLED_EXECUTION][' + ctx.anomaly.anomalyCode + '] '
+            Action_Taken__c = actionText.left(255),
+            Reason_Detail__c = ('[BILLED_EXECUTION][' + modeTag + '][' + ctx.anomaly.anomalyCode + '] '
                 + ctx.anomaly.description).left(32000),
             Credits_Observed__c = ctx.anomaly.observedCredits,
             Credit_Cap__c = cap,

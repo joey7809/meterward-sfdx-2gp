@@ -325,6 +325,57 @@ try {
         assert.equal(dummyData.inventory.parseableSfFiles, 1);
         assert.equal(dummyData.status, 'COMPLETED');
 
+        // MW-01 REV-0003 regression: reject illegal XML 1.0 numeric char refs (&#0;, &#x1;) and raw controls,
+        // while accepting legal XML 1.0 numeric char refs (&#x26;, &#65;)!
+        for (const [tag, replacement] of [
+            ['null-dec', '&#0;'],
+            ['ctrl-hex', '&#x1;'],
+            ['raw-ctrl', '\x01']
+        ]) {
+            const badRefDir = path.join(tmpBase, `xml-bad-ref-${tag}`);
+            fs.mkdirSync(path.join(badRefDir, 'flows'), { recursive: true });
+            fs.writeFileSync(
+                path.join(badRefDir, 'flows', `Bad_${tag}.flow-meta.xml`),
+                origSample.replace('Case Summarizer', replacement),
+                'utf8'
+            );
+            const badJson = path.join(tmpBase, `bad-ref-${tag}.json`);
+            const badHtml = path.join(tmpBase, `bad-ref-${tag}.html`);
+            const badOut = execFileSync(
+                process.execPath,
+                [SCANNER, '--project-dir', badRefDir, '--no-delay', '--out', badHtml, '--json', badJson],
+                { encoding: 'utf8' }
+            );
+            const badData = JSON.parse(fs.readFileSync(badJson, 'utf8'));
+            assert.equal(badData.status, 'UNREADABLE_METADATA', `${tag} must fail XML 1.0 char validation`);
+            assert.equal(badData.riskScore, null, `${tag} must return null riskScore`);
+            assert.equal(badData.estimatedMonthlyLeakUsd, null, `${tag} must return null USD`);
+            assert.equal(badOut.includes('NO DATA / INSUFFICIENT EVIDENCE'), true, `${tag} console must show NO DATA`);
+            assert.equal(
+                fs.readFileSync(badHtml, 'utf8').includes('NO DATA / INSUFFICIENT EVIDENCE'),
+                true,
+                `${tag} HTML must show NO DATA`
+            );
+        }
+
+        const validRefDir = path.join(tmpBase, 'xml-valid-charref');
+        fs.mkdirSync(path.join(validRefDir, 'flows'), { recursive: true });
+        fs.writeFileSync(
+            path.join(validRefDir, 'flows', 'ValidCharRef.flow-meta.xml'),
+            origSample.replace('Case Summarizer', 'Case &#x26; &#65; Summarizer'),
+            'utf8'
+        );
+        const validRefJson = path.join(tmpBase, 'valid-charref.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', validRefDir, '--no-delay', '--out', path.join(tmpBase, 'valid-charref.html'), '--json', validRefJson],
+            { encoding: 'utf8' }
+        );
+        const validRefData = JSON.parse(fs.readFileSync(validRefJson, 'utf8'));
+        assert.equal(validRefData.status, 'COMPLETED', 'Valid XML 1.0 char refs (&#x26;, &#65;) must parse cleanly');
+        assert.equal(validRefData.riskScore, 13);
+        assert.equal(validRefData.estimatedMonthlyLeakUsd, 725);
+
         // Verify LICENSE-MIT-CLI.txt covers ONLY the 3 CLI utilities and excludes force-app/
         assert.equal(fs.existsSync(LICENSE_MIT_CLI), true, 'LICENSE-MIT-CLI.txt must exist');
         const licText = fs.readFileSync(LICENSE_MIT_CLI, 'utf8');
@@ -551,23 +602,57 @@ try {
         assert.equal(ren.netMonthlyDeltaCredits, 0, 'Git pure rename must have 0 net delta');
     });
 
-    runTest('MW-17: Honest RULE-01 messaging, strict --rate-card validation (rejects {} as verified) & contract pricing on both CLIs', () => {
+    runTest('MW-17: Strict --rate-card validation (calendar, vigencia, price coherence) & Consumption Valuation vs Marginal Cash on both CLIs', () => {
         const emptyRcPath = path.join(tmpBase, 'empty-rate-card.json');
         fs.writeFileSync(emptyRcPath, JSON.stringify({}), 'utf8');
 
+        const activeEffDate = new Date(Date.now() - 30 * 86400 * 1000).toISOString().slice(0, 10);
+        const activeExpDate = new Date(Date.now() + 365 * 86400 * 1000).toISOString().slice(0, 10);
+        const baseValidCard = {
+            usdPerCredit: 0.002,
+            packSizeCredits: 100000,
+            packPriceUsd: 200,
+            effectiveDate: activeEffDate,
+            expiresAt: activeExpDate,
+            standardActionCredits: 20,
+            voiceActionCredits: 30,
+            sandboxActionCredits: 16,
+            registeredExternalSimpleActionCredits: 2,
+            data360TierModel: 'TIERED_CONTRACT_BAND_A',
+            commitmentBasis: 'MARGINAL_OVERAGE'
+        };
+
         const rcPath = path.join(tmpBase, 'custom-rate-card.json');
+        fs.writeFileSync(rcPath, JSON.stringify(baseValidCard), 'utf8');
+
+        const invalidDateRcPath = path.join(tmpBase, 'invalid-date-rc.json');
+        fs.writeFileSync(invalidDateRcPath, JSON.stringify({ ...baseValidCard, effectiveDate: '2026-02-30' }), 'utf8');
+
+        const expiredRcPath = path.join(tmpBase, 'expired-rc.json');
         fs.writeFileSync(
-            rcPath,
-            JSON.stringify({
-                usdPerCredit: 0.002,
-                effectiveDate: '2026-12-01',
-                standardActionCredits: 20,
-                voiceActionCredits: 30,
-                sandboxActionCredits: 16,
-                registeredExternalSimpleActionCredits: 2,
-                data360TierModel: 'TIERED_CONTRACT_BAND_A',
-                commitmentBasis: 'MARGINAL_OVERAGE'
-            }),
+            expiredRcPath,
+            JSON.stringify({ ...baseValidCard, effectiveDate: '2024-01-01', expiresAt: '2024-12-31' }),
+            'utf8'
+        );
+
+        const futureRcPath = path.join(tmpBase, 'future-rc.json');
+        fs.writeFileSync(
+            futureRcPath,
+            JSON.stringify({ ...baseValidCard, effectiveDate: '2099-01-01', expiresAt: '2099-12-31' }),
+            'utf8'
+        );
+
+        const mismatchRcPath = path.join(tmpBase, 'price-mismatch-rc.json');
+        fs.writeFileSync(
+            mismatchRcPath,
+            JSON.stringify({ ...baseValidCard, usdPerCredit: 0.005, packPriceUsd: 100, packSizeCredits: 100000 }),
+            'utf8'
+        );
+
+        const prepaidRcPath = path.join(tmpBase, 'prepaid-unused-rc.json');
+        fs.writeFileSync(
+            prepaidRcPath,
+            JSON.stringify({ ...baseValidCard, usdPerCredit: 0.005, packPriceUsd: 500, commitmentBasis: 'PREPAID_UNUSED' }),
             'utf8'
         );
 
@@ -579,47 +664,69 @@ try {
             'utf8'
         );
 
-        // MW-17 REV-0002 regression: empty {} --rate-card MUST NEVER claim CONTRACT_RATE_CARD_VERIFIED!
-        const emptyDiffJson = path.join(tmpBase, 'mw17-diff-empty-rc.json');
-        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--rate-card', emptyRcPath, '--json', emptyDiffJson], {
-            encoding: 'utf8'
-        });
-        const emptyDiffRep = JSON.parse(fs.readFileSync(emptyDiffJson, 'utf8'));
-        assert.equal(emptyDiffRep.summary.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK');
-        assert.equal(emptyDiffRep.summary.rateCardMissingFields.length >= 6, true);
+        // MW-17 REV-0002/0003: empty {}, impossible date 2026-02-30, expired, future, and contradictory prices MUST NEVER verify!
+        for (const [label, cardFile, expectedStatus] of [
+            ['empty', emptyRcPath, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK'],
+            ['bad-date', invalidDateRcPath, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK'],
+            ['price-mismatch', mismatchRcPath, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK'],
+            ['expired', expiredRcPath, 'EXPIRED_RATE_CARD_ILLUSTRATIVE_FALLBACK'],
+            ['future', futureRcPath, 'FUTURE_RATE_CARD_NOT_YET_EFFECTIVE']
+        ]) {
+            const dJson = path.join(tmpBase, `mw17-diff-${label}.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--rate-card', cardFile, '--json', dJson], {
+                encoding: 'utf8'
+            });
+            const dRep = JSON.parse(fs.readFileSync(dJson, 'utf8'));
+            assert.equal(dRep.summary.rateCardStatus, expectedStatus, `cicd-credit-diff (${label}) status mismatch`);
+            assert.equal(dRep.summary.rateCardMissingFields.length >= 1, true, `cicd-credit-diff (${label}) must list reason`);
 
-        const emptyScanJson = path.join(tmpBase, 'mw17-scan-empty-rc.json');
-        execFileSync(
-            process.execPath,
-            [SCANNER, '--project-dir', fixtureDir, '--rate-card', emptyRcPath, '--out', path.join(tmpBase, 'mw17-e.html'), '--json', emptyScanJson],
-            { encoding: 'utf8' }
-        );
-        const emptyScanRep = JSON.parse(fs.readFileSync(emptyScanJson, 'utf8'));
-        assert.equal(emptyScanRep.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK');
-        assert.equal(emptyScanRep.rateCard.missingFields.length >= 6, true);
+            const sJson = path.join(tmpBase, `mw17-scan-${label}.json`);
+            execFileSync(
+                process.execPath,
+                [SCANNER, '--project-dir', fixtureDir, '--rate-card', cardFile, '--out', path.join(tmpBase, `mw17-${label}.html`), '--json', sJson],
+                { encoding: 'utf8' }
+            );
+            const sRep = JSON.parse(fs.readFileSync(sJson, 'utf8'));
+            assert.equal(sRep.rateCardStatus, expectedStatus, `scanner (${label}) status mismatch`);
+            assert.equal(sRep.rateCard.missingFields.length >= 1, true, `scanner (${label}) must list reason`);
+        }
 
-        // cicd-credit-diff default vs custom rate card
+        // cicd-credit-diff default vs custom valid MARGINAL_OVERAGE vs PREPAID_UNUSED
         const defDiffJson = path.join(tmpBase, 'mw17-diff-default.json');
         const custDiffJson = path.join(tmpBase, 'mw17-diff-custom.json');
+        const prepaidDiffJson = path.join(tmpBase, 'mw17-diff-prepaid.json');
         spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--json', defDiffJson], { encoding: 'utf8' });
         spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--rate-card', rcPath, '--json', custDiffJson], {
+            encoding: 'utf8'
+        });
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--rate-card', prepaidRcPath, '--json', prepaidDiffJson], {
             encoding: 'utf8'
         });
 
         const defRep = JSON.parse(fs.readFileSync(defDiffJson, 'utf8'));
         const custRep = JSON.parse(fs.readFileSync(custDiffJson, 'utf8'));
+        const prepaidDiffRep = JSON.parse(fs.readFileSync(prepaidDiffJson, 'utf8'));
         assert.equal(defRep.summary.rateCardStatus, 'ILLUSTRATIVE_LIST_PRICING_UNVERIFIED');
         assert.equal(custRep.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
-        assert.equal(custRep.summary.rateCardEffectiveDate, '2026-12-01');
+        assert.equal(custRep.summary.rateCardEffectiveDate, activeEffDate);
         // 0.002 / 0.005 = 0.40x USD cost for exact same credit count
         assert.equal(Math.round(custRep.summary.netMonthlyDeltaUsd * 100), Math.round(defRep.summary.netMonthlyDeltaUsd * 0.4 * 100));
+        // PREPAID_UNUSED: Consumption Valuation stays positive while Marginal Cash Impact is strictly USD 0!
+        assert.equal(prepaidDiffRep.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        assert.equal(prepaidDiffRep.summary.commitmentBasis, 'PREPAID_UNUSED');
+        assert.equal(prepaidDiffRep.summary.marginalCashFactor, 0);
+        assert.equal(prepaidDiffRep.summary.netMonthlyConsumptionValueDeltaUsd > 0, true);
+        assert.equal(prepaidDiffRep.summary.netMonthlyMarginalCashDeltaUsd, 0);
+        assert.equal(prepaidDiffRep.summary.netMonthlyDeltaUsd, 0);
+
         const r1 = custRep.results[0].findings.find((f) => f.ruleId === 'RULE-01-UNFILTERED-DML-AI-FANOUT');
         assert.ok(r1, 'Must emit RULE-01-UNFILTERED-DML-AI-FANOUT');
         assert.equal(r1.title.includes('Unfiltered DML-to-AI Fan-Out Risk (Missing Entry Filter / ISCHANGED Guard)'), true);
 
-        // sf-credit-leak-scanner default vs custom rate card
+        // sf-credit-leak-scanner default vs custom valid MARGINAL_OVERAGE vs PREPAID_UNUSED
         const defScanJson = path.join(tmpBase, 'mw17-scan-default.json');
         const custScanJson = path.join(tmpBase, 'mw17-scan-custom.json');
+        const prepaidScanJson = path.join(tmpBase, 'mw17-scan-prepaid.json');
         execFileSync(
             process.execPath,
             [SCANNER, '--project-dir', fixtureDir, '--out', path.join(tmpBase, 'mw17-d.html'), '--json', defScanJson],
@@ -630,11 +737,23 @@ try {
             [SCANNER, '--project-dir', fixtureDir, '--rate-card', rcPath, '--out', path.join(tmpBase, 'mw17-c.html'), '--json', custScanJson],
             { encoding: 'utf8' }
         );
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', fixtureDir, '--rate-card', prepaidRcPath, '--out', path.join(tmpBase, 'mw17-p.html'), '--json', prepaidScanJson],
+            { encoding: 'utf8' }
+        );
         const defScan = JSON.parse(fs.readFileSync(defScanJson, 'utf8'));
         const custScan = JSON.parse(fs.readFileSync(custScanJson, 'utf8'));
+        const prepaidScan = JSON.parse(fs.readFileSync(prepaidScanJson, 'utf8'));
         assert.equal(defScan.rateCardStatus, 'ILLUSTRATIVE_LIST_PRICING_UNVERIFIED');
         assert.equal(custScan.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
         assert.equal(Math.round(custScan.estimatedMonthlyLeakUsd), Math.round(defScan.estimatedMonthlyLeakUsd * 0.4));
+        assert.equal(prepaidScan.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        assert.equal(prepaidScan.commitmentBasis, 'PREPAID_UNUSED');
+        assert.equal(prepaidScan.marginalCashFactor, 0);
+        assert.equal(prepaidScan.estimatedMonthlyConsumptionValueUsd, 725);
+        assert.equal(prepaidScan.estimatedMonthlyMarginalCashUsd, 0);
+        assert.equal(prepaidScan.estimatedMonthlyLeakUsd, 0);
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

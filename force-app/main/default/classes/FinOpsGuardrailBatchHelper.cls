@@ -43,10 +43,13 @@ public with sharing class FinOpsGuardrailBatchHelper {
      * @return Lowercased Counter_Key__c for (org, env, bot, utcDay, operationId), or null if blank.
      */
     public static String resolveOperationDedupeKey(FinOpsGuardrailEvaluator.SingleEvalContext evalCtx) {
-        if (evalCtx == null || String.isBlank(evalCtx.operationId) || String.isBlank(evalCtx.botName)) {
+        String normOpId = (evalCtx == null)
+            ? null
+            : FinOpsBudgetCounterHelper.normalizeOperationId(evalCtx.operationId);
+        if (String.isBlank(normOpId) || String.isBlank(evalCtx.botName)) {
             return null;
         }
-        String slug = evalCtx.botName.trim().toLowerCase() + '|' + evalCtx.ctx.dayBucket + '|' + evalCtx.operationId.trim();
+        String slug = evalCtx.botName.trim().toLowerCase() + '|' + evalCtx.ctx.dayBucket + '|' + normOpId;
         return FinOpsBudgetCounterHelper.buildOperationDedupeKey(
             UserInfo.getOrganizationId(),
             evalCtx.ctx.runtimeEnv,
@@ -61,10 +64,13 @@ public with sharing class FinOpsGuardrailBatchHelper {
         Set<String> candidateKeys = new Set<String>();
         String orgId = UserInfo.getOrganizationId();
         for (FinOpsGuardrailService.GuardrailRequest req : requests) {
-            if (req == null || String.isBlank(req.botApiName) || String.isBlank(req.operationId)) {
+            String normOpId = (req == null)
+                ? null
+                : FinOpsBudgetCounterHelper.normalizeOperationId(req.operationId);
+            if (req == null || String.isBlank(req.botApiName) || String.isBlank(normOpId)) {
                 continue;
             }
-            String slug = req.botApiName.trim().toLowerCase() + '|' + ctx.dayBucket + '|' + req.operationId.trim();
+            String slug = req.botApiName.trim().toLowerCase() + '|' + ctx.dayBucket + '|' + normOpId;
             candidateKeys.add(FinOpsBudgetCounterHelper.buildOperationDedupeKey(orgId, ctx.runtimeEnv, slug));
         }
         if (candidateKeys.isEmpty()) {
@@ -111,8 +117,12 @@ public with sharing class FinOpsGuardrailBatchHelper {
         FinOpsGuardrailEvaluator.BulkContext ctx,
         Long batchStartedAt
     ) {
-        persistDurableState(ctx);
+        FinOpsBudgetCounterStore.DurableCommitResult commitRes = persistDurableState(ctx);
+        if (commitRes != null && commitRes.success != true) {
+            applyAtomicCommitRollback(ctx, commitRes);
+        }
         writeCacheHints(ctx);
+        buildUsagePulses(ctx);
         publishBatchEvents(ctx, batchStartedAt);
     }
 
@@ -133,9 +143,11 @@ public with sharing class FinOpsGuardrailBatchHelper {
         return enforcedBots;
     }
 
-    private static void persistDurableState(FinOpsGuardrailEvaluator.BulkContext ctx) {
+    private static FinOpsBudgetCounterStore.DurableCommitResult persistDurableState(
+        FinOpsGuardrailEvaluator.BulkContext ctx
+    ) {
         if (!ctx.durableAvailable || (ctx.dirtyDurableBots.isEmpty() && ctx.opDedupeRecordsToInsert.isEmpty())) {
-            return;
+            return new FinOpsBudgetCounterStore.DurableCommitResult();
         }
         List<FinOps_Budget_Counter__c> toInsert = new List<FinOps_Budget_Counter__c>();
         List<FinOps_Budget_Counter__c> toUpdate = new List<FinOps_Budget_Counter__c>();
@@ -160,7 +172,103 @@ public with sharing class FinOpsGuardrailBatchHelper {
         if (!ctx.opDedupeRecordsToInsert.isEmpty()) {
             toInsert.addAll(ctx.opDedupeRecordsToInsert);
         }
-        FinOpsBudgetCounterHelper.persistDurableCounters(toInsert, toUpdate);
+        return FinOpsBudgetCounterHelper.persistDurableCountersAtomic(toInsert, toUpdate);
+    }
+
+    private static void applyAtomicCommitRollback(
+        FinOpsGuardrailEvaluator.BulkContext ctx,
+        FinOpsBudgetCounterStore.DurableCommitResult commitRes
+    ) {
+        Set<String> rolledBackBotsLower = collectRolledBackBotsLower(ctx);
+        removeRolledBackDirtyBots(ctx, rolledBackBotsLower);
+        filterRolledBackTrips(ctx, rolledBackBotsLower);
+        for (FinOpsGuardrailEvaluator.SingleEvalContext evalCtx : ctx.evalContexts) {
+            if (rolledBackBotsLower.contains(evalCtx.botName.toLowerCase())) {
+                reflectRollbackInDecision(evalCtx, commitRes.errorMessage);
+            }
+        }
+        FinOpsGuardrailRuntimeHelper.logEventPublishFailure(
+            'LAYER_1_INLINE_CACHE',
+            Math.max(1, commitRes.failedCount),
+            'Atomic durable reservation rolled back: ' + String.valueOf(commitRes.errorMessage)
+        );
+    }
+
+    private static Set<String> collectRolledBackBotsLower(FinOpsGuardrailEvaluator.BulkContext ctx) {
+        Set<String> botsLower = new Set<String>();
+        for (String botName : ctx.dirtyDurableBots) {
+            botsLower.add(botName.toLowerCase());
+        }
+        for (FinOps_Budget_Counter__c dedupeRec : ctx.opDedupeRecordsToInsert) {
+            if (String.isNotBlank(dedupeRec.Bot_Api_Name__c)) {
+                botsLower.add(dedupeRec.Bot_Api_Name__c.trim().toLowerCase());
+            }
+        }
+        return botsLower;
+    }
+
+    private static void removeRolledBackDirtyBots(
+        FinOpsGuardrailEvaluator.BulkContext ctx,
+        Set<String> rolledBackBotsLower
+    ) {
+        Set<String> remaining = new Set<String>();
+        for (String dirtyBot : ctx.dirtyBots) {
+            if (!rolledBackBotsLower.contains(dirtyBot.toLowerCase())) {
+                remaining.add(dirtyBot);
+            }
+        }
+        ctx.dirtyBots = remaining;
+    }
+
+    private static void filterRolledBackTrips(
+        FinOpsGuardrailEvaluator.BulkContext ctx,
+        Set<String> rolledBackBotsLower
+    ) {
+        List<FinOps_Circuit_Trip__e> keptTrips = new List<FinOps_Circuit_Trip__e>();
+        for (FinOps_Circuit_Trip__e trip : ctx.tripsToPublish) {
+            if (String.isBlank(trip.Bot_Api_Name__c)
+                || !rolledBackBotsLower.contains(trip.Bot_Api_Name__c.trim().toLowerCase())) {
+                keptTrips.add(trip);
+            }
+        }
+        ctx.tripsToPublish = keptTrips;
+    }
+
+    private static void reflectRollbackInDecision(
+        FinOpsGuardrailEvaluator.SingleEvalContext evalCtx,
+        String errorMessage
+    ) {
+        FinOpsGuardrailService.GuardrailDecision dec = evalCtx.decision;
+        String safeDetail = String.isBlank(errorMessage) ? 'Durable commit failed.' : errorMessage;
+        dec.cacheSource = FinOpsGuardrailCacheHelper.SOURCE_DURABLE_WRITE_FAILED;
+        if (evalCtx.settings.isAllowlisted) {
+            dec.allowed = true;
+            dec.circuitTripped = false;
+            dec.decision = 'ALLOWLIST_BYPASS';
+            dec.reason = 'Durable reservation rolled back (' + safeDetail + '); allowlisted workflow preserved.';
+            return;
+        }
+        Boolean mustBlock = (evalCtx.request.enforceFailClosed == true || evalCtx.settings.isEnforced);
+        if (mustBlock) {
+            dec.allowed = false;
+            dec.circuitTripped = false;
+            dec.decision = 'BLOCKED';
+            dec.reason = 'Durable budget reservation rolled back (atomic commit failed): ' + safeDetail;
+            dec.fallbackMessage = 'Unable to confirm AI budget reservation safely. Please retry shortly.';
+            return;
+        }
+        dec.allowed = true;
+        dec.circuitTripped = false;
+        dec.decision = 'OBSERVE_ERROR_BYPASS';
+        dec.reason = 'Durable commit rolled back in Observe-Only mode: ' + safeDetail;
+    }
+
+    private static void buildUsagePulses(FinOpsGuardrailEvaluator.BulkContext ctx) {
+        for (FinOpsGuardrailEvaluator.SingleEvalContext evalCtx : ctx.evalContexts) {
+            ctx.pulsesToPublish.add(
+                FinOpsGuardrailPolicyHelper.buildUsagePulse(FinOpsGuardrailEvaluator.buildPulseInput(evalCtx))
+            );
+        }
     }
 
     private static void writeCacheHints(FinOpsGuardrailEvaluator.BulkContext ctx) {

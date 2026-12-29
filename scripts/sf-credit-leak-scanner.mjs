@@ -45,15 +45,86 @@ const DEFAULT_RATE_CARD = Object.freeze({
   voiceActionCredits: 30, // Applicable voice Agentforce action (prod list; voice may also meter per-minute)
   sandboxActionCredits: 16, // Sandbox Agentforce action (shared tenant entitlement)
   registeredExternalSimpleActionCredits: 2, // Registered external/third-party simple action metering where applicable
-  effectiveDate: '2026-11-30',
+  data360TierModel: 'UNSPECIFIED_ILLUSTRATIVE',
+  data360TierMultiplier: 1.0,
+  data360UsdPerCredit: 0.005,
+  commitmentBasis: 'UNSPECIFIED_ILLUSTRATIVE',
+  marginalCashFactor: 1.0,
+  effectiveDate: '2026-01-15',
+  expiresAt: null,
+  validityStatus: 'UNVERIFIED_DEFAULT',
   rateCardStatus: 'ILLUSTRATIVE_LIST_PRICING_UNVERIFIED',
   source: 'Default Public Salesforce List Reference (Not Contracted Net Pricing)'
 });
+
+const VALID_COMMITMENT_BASIS = new Set([
+  'MARGINAL_OVERAGE',
+  'PREPAID_UNUSED',
+  'PREPAID_POOL',
+  'AELA_FLAT',
+  'INCLUDED_ENTITLEMENT',
+  'HYBRID',
+  'PARTIAL_OVERAGE'
+]);
+
+function parseStrictIsoDate(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() + 1 !== month ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
+  const upper = String(commitmentBasis || '').trim().toUpperCase();
+  if (!upper) return 1.0;
+  if (!VALID_COMMITMENT_BASIS.has(upper)) {
+    missingFields.push(
+      `commitmentBasis (unsupported value "${upper}"; expected MARGINAL_OVERAGE, PREPAID_UNUSED, AELA_FLAT, or HYBRID)`
+    );
+    return 1.0;
+  }
+  if (upper === 'MARGINAL_OVERAGE') {
+    if (rawFactor !== undefined && Number(rawFactor) !== 1) {
+      missingFields.push('marginalCashFactor (must be 1 when commitmentBasis is MARGINAL_OVERAGE)');
+    }
+    return 1.0;
+  }
+  if (upper === 'PREPAID_UNUSED' || upper === 'PREPAID_POOL' || upper === 'AELA_FLAT' || upper === 'INCLUDED_ENTITLEMENT') {
+    if (rawFactor !== undefined && Number(rawFactor) !== 0) {
+      missingFields.push(`marginalCashFactor (must be 0 when commitmentBasis is ${upper})`);
+    }
+    return 0.0;
+  }
+  // HYBRID / PARTIAL_OVERAGE
+  if (rawFactor === undefined) {
+    return 0.5;
+  }
+  const f = Number(rawFactor);
+  if (!Number.isFinite(f) || f < 0 || f > 1) {
+    missingFields.push('marginalCashFactor (must be between 0 and 1 for HYBRID commitmentBasis)');
+    return 0.5;
+  }
+  return f;
+}
 
 // Core MeterWard 2GP framework files classified as EXEMPT_FRAMEWORK (not customer workloads)
 const CORE_FRAMEWORK_FILES = new Set([
   'agentkillswitchhelper.cls',
   'agentkillswitchqueueable.cls',
+  'agentkillswitchverificationloader.cls',
   'agentkillswitchverifier.cls',
   'botactivationresult.cls',
   'cfochargebackmodelhelper.cls',
@@ -61,15 +132,21 @@ const CORE_FRAMEWORK_FILES = new Set([
   'cfochargebackrolluphelper.cls',
   'connectapibotactivationgateway.cls',
   'defaultsqlquerygateway.cls',
+  'digitalwalletanomalyhelper.cls',
+  'digitalwalletcardparser.cls',
+  'digitalwalletsqlbuilder.cls',
   'digitalwallettelemetryhelper.cls',
   'digitalwallettelemetryservice.cls',
   'finopsagentcircuitcarddto.cls',
   'finopsalertdeliveryhelper.cls',
   'finopsalertdispatcher.cls',
   'finopsalertitemdto.cls',
+  'finopsalertsanitizer.cls',
   'finopsanomalywatchdogscheduler.cls',
   'finopsauditlogdto.cls',
   'finopsbudgetcounterhelper.cls',
+  'finopsbudgetcounterstore.cls',
+  'finopscachepartitionresolver.cls',
   'finopschargebackmatrixdto.cls',
   'finopschargebackrowdto.cls',
   'finopscircuitactiondto.cls',
@@ -82,6 +159,7 @@ const CORE_FRAMEWORK_FILES = new Set([
   'finopscommandsummarydto.cls',
   'finopscommandsummaryhelper.cls',
   'finopsdisputepacketdto.cls',
+  'finopsguardrailbatchhelper.cls',
   'finopsguardrailcachehelper.cls',
   'finopsguardrailcontrolhelper.cls',
   'finopsguardraildecisionhelper.cls',
@@ -93,6 +171,7 @@ const CORE_FRAMEWORK_FILES = new Set([
   'finopsinvoicediscrepancydto.cls',
   'finopspostinstallhandler.cls',
   'finopsreadinessitemdto.cls',
+  'finopsreconciliationresultdto.cls',
   'finopsstoragehealthdto.cls',
   'finopsstorageretentionbatch.cls',
   'finopsstorageretentionscheduler.cls',
@@ -100,6 +179,7 @@ const CORE_FRAMEWORK_FILES = new Set([
   'finopsusagepulsetriggerhandler.cls',
   'finopswalletcarddto.cls',
   'finopswatchdoghelper.cls',
+  'finopswatchdogstatehelper.cls',
   'ibotactivationgateway.cls',
   'invoicedisputeaudithelper.cls',
   'invoicedisputeauditservice.cls',
@@ -173,7 +253,8 @@ function loadRateCard(rateCardPath) {
     throw new Error(`Invalid --rate-card "${absPath}": root JSON value must be an object.`);
   }
 
-  // MW-17: Strict contract verification — empty {} or partial JSON NEVER certifies CONTRACT_RATE_CARD_VERIFIED!
+  // MW-17: Strict contract verification — calendar validity, vigencia/expiry, pricing coherence,
+  // and commitment basis (Consumption Valuation vs Marginal Cash).
   const missingFields = [];
   const hasUsdPerCredit =
     raw.usdPerCredit !== undefined && Number.isFinite(Number(raw.usdPerCredit)) && Number(raw.usdPerCredit) > 0;
@@ -187,10 +268,44 @@ function loadRateCard(rateCardPath) {
   if (!hasUsdPerCredit && !hasPackPricing) {
     missingFields.push('usdPerCredit (or packSizeCredits + packPriceUsd)');
   }
-  const effectiveDateStr = typeof raw.effectiveDate === 'string' ? raw.effectiveDate.trim() : '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDateStr)) {
-    missingFields.push('effectiveDate (YYYY-MM-DD)');
+  if (hasUsdPerCredit && hasPackPricing) {
+    const derived = Number(raw.packPriceUsd) / Number(raw.packSizeCredits);
+    const tol = Math.max(1e-7, derived * 1e-4);
+    if (Math.abs(Number(raw.usdPerCredit) - derived) > tol) {
+      missingFields.push(
+        `pricing coherence mismatch (usdPerCredit=${Number(raw.usdPerCredit)} != packPriceUsd/packSizeCredits=${derived.toFixed(6)})`
+      );
+    }
   }
+
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const rawEffDate = typeof raw.effectiveDate === 'string' ? raw.effectiveDate.trim() : '';
+  const validEffDate = parseStrictIsoDate(rawEffDate);
+  if (!validEffDate) {
+    missingFields.push(
+      rawEffDate
+        ? `effectiveDate (invalid calendar date "${rawEffDate}")`
+        : 'effectiveDate (YYYY-MM-DD)'
+    );
+  }
+
+  const rawExpires = raw.expiresAt ?? raw.validUntil ?? raw.expirationDate;
+  let validExpiresAt = null;
+  let validityStatus = 'ACTIVE';
+  if (rawExpires !== undefined && rawExpires !== null && String(rawExpires).trim() !== '') {
+    validExpiresAt = parseStrictIsoDate(String(rawExpires).trim());
+    if (!validExpiresAt) {
+      missingFields.push(`expiresAt (invalid calendar date "${String(rawExpires).trim()}")`);
+    } else if (validEffDate && validExpiresAt < validEffDate) {
+      missingFields.push(`expiresAt (${validExpiresAt} precedes effectiveDate ${validEffDate})`);
+    } else if (validExpiresAt < todayUtc) {
+      validityStatus = 'EXPIRED';
+    }
+  }
+  if (validEffDate && validEffDate > todayUtc && validityStatus !== 'EXPIRED') {
+    validityStatus = 'FUTURE_NOT_YET_EFFECTIVE';
+  }
+
   const numericChecks = [
     ['standardActionCredits', 1],
     ['voiceActionCredits', 1],
@@ -206,9 +321,14 @@ function loadRateCard(rateCardPath) {
   if (typeof raw.data360TierModel !== 'string' || !raw.data360TierModel.trim()) {
     missingFields.push('data360TierModel');
   }
-  if (typeof raw.commitmentBasis !== 'string' || !raw.commitmentBasis.trim()) {
+  const commitmentBasis =
+    typeof raw.commitmentBasis === 'string' && raw.commitmentBasis.trim()
+      ? raw.commitmentBasis.trim().toUpperCase()
+      : '';
+  if (!commitmentBasis) {
     missingFields.push('commitmentBasis');
   }
+  const marginalCashFactor = resolveMarginalCashFactor(commitmentBasis, raw.marginalCashFactor, missingFields);
 
   const packSizeCredits = hasPackPricing ? Number(raw.packSizeCredits) : DEFAULT_RATE_CARD.packSizeCredits;
   const packPriceUsd = hasPackPricing ? Number(raw.packPriceUsd) : DEFAULT_RATE_CARD.packPriceUsd;
@@ -222,7 +342,36 @@ function loadRateCard(rateCardPath) {
     throw new Error(`Invalid usdPerCredit in --rate-card "${absPath}". Must be a positive number.`);
   }
 
-  const isComplete = missingFields.length === 0;
+  let data360TierMultiplier = 1.0;
+  if (raw.data360TierMultiplier !== undefined) {
+    const m = Number(raw.data360TierMultiplier);
+    if (!Number.isFinite(m) || m <= 0) {
+      missingFields.push('data360TierMultiplier (must be positive)');
+    } else {
+      data360TierMultiplier = m;
+    }
+  }
+  let data360UsdPerCredit = usdPerCredit * data360TierMultiplier;
+  if (raw.data360UsdPerCredit !== undefined) {
+    const d360Rate = Number(raw.data360UsdPerCredit);
+    if (!Number.isFinite(d360Rate) || d360Rate <= 0) {
+      missingFields.push('data360UsdPerCredit (must be positive)');
+    } else {
+      data360UsdPerCredit = d360Rate;
+    }
+  }
+
+  let rateCardStatus = 'CONTRACT_RATE_CARD_VERIFIED';
+  if (missingFields.length > 0) {
+    rateCardStatus = 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK';
+  } else if (validityStatus === 'EXPIRED') {
+    rateCardStatus = 'EXPIRED_RATE_CARD_ILLUSTRATIVE_FALLBACK';
+    missingFields.push(`expiresAt (${validExpiresAt} expired before ${todayUtc})`);
+  } else if (validityStatus === 'FUTURE_NOT_YET_EFFECTIVE') {
+    rateCardStatus = 'FUTURE_RATE_CARD_NOT_YET_EFFECTIVE';
+    missingFields.push(`effectiveDate (${validEffDate} is after ${todayUtc})`);
+  }
+
   return {
     packSizeCredits: Number.isFinite(packSizeCredits) && packSizeCredits > 0 ? packSizeCredits : DEFAULT_RATE_CARD.packSizeCredits,
     packPriceUsd: Number.isFinite(packPriceUsd) && packPriceUsd > 0 ? packPriceUsd : usdPerCredit * 100_000,
@@ -243,14 +392,14 @@ function loadRateCard(rateCardPath) {
       typeof raw.data360TierModel === 'string' && raw.data360TierModel.trim()
         ? raw.data360TierModel.trim()
         : 'UNSPECIFIED_ILLUSTRATIVE',
-    commitmentBasis:
-      typeof raw.commitmentBasis === 'string' && raw.commitmentBasis.trim()
-        ? raw.commitmentBasis.trim()
-        : 'UNSPECIFIED_ILLUSTRATIVE',
-    effectiveDate: isComplete ? effectiveDateStr : effectiveDateStr || 'UNSPECIFIED',
-    rateCardStatus: isComplete
-      ? 'CONTRACT_RATE_CARD_VERIFIED'
-      : 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+    data360TierMultiplier,
+    data360UsdPerCredit,
+    commitmentBasis: commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE',
+    marginalCashFactor,
+    effectiveDate: validEffDate || rawEffDate || 'UNSPECIFIED',
+    expiresAt: validExpiresAt,
+    validityStatus,
+    rateCardStatus,
     missingFields,
     source: path.basename(absPath)
   };
@@ -363,18 +512,46 @@ const SKIP_DIRS = new Set([
   '.vscode'
 ]);
 
-// Strict XML 1.0 well-formedness validator (MW-01) — purely syntactic, decoupled from Salesforce schema!
-// Rejects unescaped '&' (e.g. "Case & Summarizer"), unquoted attributes, duplicate attributes,
-// mismatched/unclosed tags, and multiple roots; accepts valid self-closing tags such as <dummy attr="a"/>.
-const XML_ENTITY_RE = /^&(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);/;
+// Strict XML 1.0 Section 2.2 well-formedness validator (MW-01) — purely syntactic, decoupled from Salesforce schema!
+// Rejects disallowed XML 1.0 characters (including raw controls and numeric char refs &#0;, &#x1;, surrogates, 0xFFFE/FFFF),
+// unescaped '&' (e.g. "Case & Summarizer"), unquoted attributes, duplicate attributes, mismatched/unclosed tags,
+// and multiple roots; accepts valid self-closing tags such as <dummy attr="a"/> and valid char refs such as &#x26;.
+const XML_ENTITY_RE = /^&(?:amp|lt|gt|quot|apos|#([0-9]+)|#x([0-9a-fA-F]+));/;
 const XML_NAME_START_RE = /^[A-Za-z_]/;
 const XML_NAME_CHAR_RE = /^[A-Za-z0-9:._-]/;
+
+function isValidXml10CodePoint(cp) {
+  if (!Number.isInteger(cp) || cp < 0) return false;
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0d ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
+}
+
+function hasOnlyValidXml10RawChars(src) {
+  for (let i = 0; i < src.length; ) {
+    const cp = src.codePointAt(i);
+    if (!isValidXml10CodePoint(cp)) return false;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return true;
+}
 
 function hasOnlyValidXmlEntities(segment) {
   for (let i = 0; i < segment.length; i += 1) {
     if (segment[i] === '&') {
       const m = XML_ENTITY_RE.exec(segment.slice(i));
       if (!m) return false;
+      if (m[1] !== undefined || m[2] !== undefined) {
+        const digits = (m[1] !== undefined ? m[1] : m[2]).replace(/^0+/, '') || '0';
+        if (digits.length > 8) return false;
+        const cp = m[1] !== undefined ? Number.parseInt(digits, 10) : Number.parseInt(digits, 16);
+        if (!isValidXml10CodePoint(cp)) return false;
+      }
       i += m[0].length - 1;
     }
   }
@@ -383,6 +560,7 @@ function hasOnlyValidXmlEntities(segment) {
 
 function validateXmlStructure(content) {
   const src = String(content || '').replace(/^\uFEFF/, '');
+  if (!hasOnlyValidXml10RawChars(src)) return false;
   const len = src.length;
   let pos = 0;
   const stack = [];
@@ -1605,9 +1783,13 @@ function buildInsufficientEvidenceAnalysis(inv, rateCard, statusCode, reasonDeta
     estimateBasis: 'INSUFFICIENT_EVIDENCE',
     consumptionProven: false,
     estimatedMonthlyCredits: 0,
+    estimatedMonthlyConsumptionValueUsd: null,
+    estimatedMonthlyMarginalCashUsd: null,
     estimatedMonthlyLeakUsd: null,
     p95SpikeUsd: null,
     monthlyCredits: 0,
+    monthlyConsumptionValueUsd: null,
+    monthlyMarginalCashUsd: null,
     monthlyUsd: null,
     p95Usd: null,
     remediation:
@@ -1631,13 +1813,23 @@ function buildInsufficientEvidenceAnalysis(inv, rateCard, statusCode, reasonDeta
     riskScore: null,
     riskTier: 'INSUFFICIENT_EVIDENCE',
     riskColor: '#64748b',
+    commitmentBasis: rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE',
+    marginalCashFactor: rateCard.marginalCashFactor ?? 1.0,
     estimatedMonthlyCredits: null,
+    estimatedMonthlyConsumptionValueUsd: null,
+    estimatedMonthlyMarginalCashUsd: null,
     estimatedMonthlyLeakUsd: null,
+    estimatedAnnualizedConsumptionValueUsd: null,
+    estimatedAnnualizedMarginalCashUsd: null,
     estimatedAnnualizedWasteUsd: null,
     runawayIncidentP95Usd: null,
     benchmarkPercentile: null,
     totalMonthlyCredits: null,
+    totalMonthlyConsumptionValueUsd: null,
+    totalMonthlyMarginalCashUsd: null,
     totalMonthlyUsd: null,
+    totalAnnualConsumptionValueUsd: null,
+    totalAnnualMarginalCashUsd: null,
     totalAnnualUsd: null,
     totalP95Usd: null,
     scoreBreakdown: [
@@ -1705,6 +1897,13 @@ function analyzeInventory(inv, rateCard) {
   const isLocalOnly = inv.scanMode === 'LOCAL_REPO' && !inv.orgTelemetryAvailable;
   const hasCustomerWorkloads = (inv.customerWorkloadFiles || 0) > 0;
 
+  const marginalFactor = Number.isFinite(Number(rateCard.marginalCashFactor))
+    ? Number(rateCard.marginalCashFactor)
+    : 1.0;
+  const d360UnitRate = Number.isFinite(Number(rateCard.data360UsdPerCredit))
+    ? Number(rateCard.data360UsdPerCredit)
+    : rateCard.usdPerCredit;
+
   // 1. Per-Resource Active Agents Coverage (MW-15) — max 25 pts
   const unwrappedCount = inv.unwrappedBots.length;
   const partialBots = inv.partialBots || [];
@@ -1716,8 +1915,9 @@ function analyzeInventory(inv, rateCard) {
   if (unwrappedCount > 0 || partialCount > 0) {
     botPts = Math.min(25, (unwrappedCount > 0 ? 11 + unwrappedCount * 4 : 8) + partialCount * 4);
     const estMonthlyCredits = Math.round((unwrappedCount * 2_400 + partialCount * 1_200) * rateCard.standardActionCredits);
-    const estMonthlyUsd = estMonthlyCredits * rateCard.usdPerCredit;
-    const p95RunawayUsd = estMonthlyUsd * 3.8;
+    const estConsumptionUsd = estMonthlyCredits * rateCard.usdPerCredit;
+    const estMarginalCashUsd = estConsumptionUsd * marginalFactor;
+    const p95RunawayUsd = estMarginalCashUsd * 3.8;
     findings.push({
       id: 'FIN-001',
       severity: unwrappedCount > 0 ? 'P0 CRITICAL' : 'P1 HIGH',
@@ -1741,10 +1941,14 @@ function analyzeInventory(inv, rateCard) {
       estimateBasis: estimateLabel,
       consumptionProven: false,
       estimatedMonthlyCredits: estMonthlyCredits,
-      estimatedMonthlyLeakUsd: estMonthlyUsd,
+      estimatedMonthlyConsumptionValueUsd: estConsumptionUsd,
+      estimatedMonthlyMarginalCashUsd: estMarginalCashUsd,
+      estimatedMonthlyLeakUsd: estMarginalCashUsd,
       p95SpikeUsd: p95RunawayUsd,
       monthlyCredits: estMonthlyCredits,
-      monthlyUsd: estMonthlyUsd,
+      monthlyConsumptionValueUsd: estConsumptionUsd,
+      monthlyMarginalCashUsd: estMarginalCashUsd,
+      monthlyUsd: estMarginalCashUsd,
       p95Usd: p95RunawayUsd,
       remediation:
         'Instrument each unprotected Agentforce Action/Subflow individually with a pre-flight budget check in Observe-Only mode first, then validate hard-cap behavior in Sandbox.'
@@ -1820,8 +2024,9 @@ function analyzeInventory(inv, rateCard) {
   if (trapItems.length > 0) {
     trapPts = Math.min(25, 10 + trapItems.length * 3);
     const estMonthlyCredits = trapItems.length * 7_250 * rateCard.standardActionCredits; // 145,000 cr at 20 cr/action
-    const estMonthlyUsd = estMonthlyCredits * rateCard.usdPerCredit;
-    const p95RunawayUsd = estMonthlyUsd * 4.5;
+    const estConsumptionUsd = estMonthlyCredits * rateCard.usdPerCredit;
+    const estMarginalCashUsd = estConsumptionUsd * marginalFactor;
+    const p95RunawayUsd = estMarginalCashUsd * 4.5;
     findings.push({
       id: 'FIN-002',
       severity: 'P0 CRITICAL',
@@ -1836,10 +2041,14 @@ function analyzeInventory(inv, rateCard) {
       estimateBasis: estimateLabel,
       consumptionProven: false,
       estimatedMonthlyCredits: estMonthlyCredits,
-      estimatedMonthlyLeakUsd: estMonthlyUsd,
+      estimatedMonthlyConsumptionValueUsd: estConsumptionUsd,
+      estimatedMonthlyMarginalCashUsd: estMarginalCashUsd,
+      estimatedMonthlyLeakUsd: estMarginalCashUsd,
       p95SpikeUsd: p95RunawayUsd,
       monthlyCredits: estMonthlyCredits,
-      monthlyUsd: estMonthlyUsd,
+      monthlyConsumptionValueUsd: estConsumptionUsd,
+      monthlyMarginalCashUsd: estMarginalCashUsd,
+      monthlyUsd: estMarginalCashUsd,
       p95Usd: p95RunawayUsd,
       remediation:
         'Remove Action Calls from Flow <loops>, add strict Entry Criteria / ISCHANGED guards and static Apex recursion guards (Set<Id>), bulkify prompt payloads, and enforce pre-deploy CI/CD credit-diff checks.'
@@ -1986,8 +2195,9 @@ function analyzeInventory(inv, rateCard) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
     const estMonthlyCredits =
       inv.aggressiveDataStreams.length * 180_000 + inv.aggressiveCalculatedInsights.length * 240_000;
-    const estMonthlyUsd = estMonthlyCredits * rateCard.usdPerCredit;
-    const p95RunawayUsd = estMonthlyUsd * 3.5;
+    const estConsumptionUsd = estMonthlyCredits * d360UnitRate;
+    const estMarginalCashUsd = estConsumptionUsd * marginalFactor;
+    const p95RunawayUsd = estMarginalCashUsd * 3.5;
     findings.push({
       id: 'FIN-004',
       severity: 'P1 HIGH',
@@ -1999,16 +2209,22 @@ function analyzeInventory(inv, rateCard) {
         ...inv.aggressiveCalculatedInsights.map((x) => `${x.name} [CXI: ${x.schedule}]`)
       ],
       evidence:
-        'High-frequency FULL_REFRESH Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk. ' +
+        `High-frequency FULL_REFRESH Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk (tier model: ${rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE'}). ` +
         'Data 360 uses tiered consumption pricing; verify actual billed credits and downstream utilization before quantifying savings.',
       findingType: 'HIGH_FREQUENCY_SCHEDULE_RISK',
+      pricingModel: 'TIERED_DATA360_CONSUMPTION',
+      data360TierModel: rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE',
       estimateBasis: estimateLabel,
       consumptionProven: false,
       estimatedMonthlyCredits: estMonthlyCredits,
-      estimatedMonthlyLeakUsd: estMonthlyUsd,
+      estimatedMonthlyConsumptionValueUsd: estConsumptionUsd,
+      estimatedMonthlyMarginalCashUsd: estMarginalCashUsd,
+      estimatedMonthlyLeakUsd: estMarginalCashUsd,
       p95SpikeUsd: p95RunawayUsd,
       monthlyCredits: estMonthlyCredits,
-      monthlyUsd: estMonthlyUsd,
+      monthlyConsumptionValueUsd: estConsumptionUsd,
+      monthlyMarginalCashUsd: estMarginalCashUsd,
+      monthlyUsd: estMarginalCashUsd,
       p95Usd: p95RunawayUsd,
       remediation:
         'Switch eligible Data Streams from FULL_REFRESH to Incremental/Upsert, adjust non-real-time CXIs to daily/business-hours schedules, and retire unconsumed CXIs.'
@@ -2191,8 +2407,18 @@ function analyzeInventory(inv, rateCard) {
   }
 
   const totalMonthlyCredits = findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0);
-  const totalMonthlyUsd = findings.reduce((sum, f) => sum + (Number(f.monthlyUsd) || 0), 0);
-  const totalAnnualUsd = totalMonthlyUsd * 12;
+  const totalMonthlyConsumptionValueUsd = findings.reduce(
+    (sum, f) => sum + (Number(f.monthlyConsumptionValueUsd ?? f.monthlyUsd) || 0),
+    0
+  );
+  const totalMonthlyMarginalCashUsd = findings.reduce(
+    (sum, f) => sum + (Number(f.monthlyMarginalCashUsd ?? f.monthlyUsd) || 0),
+    0
+  );
+  const totalMonthlyUsd = totalMonthlyMarginalCashUsd;
+  const totalAnnualConsumptionValueUsd = totalMonthlyConsumptionValueUsd * 12;
+  const totalAnnualMarginalCashUsd = totalMonthlyMarginalCashUsd * 12;
+  const totalAnnualUsd = totalAnnualMarginalCashUsd;
   const totalP95Usd = findings.reduce((sum, f) => sum + (Number(f.p95Usd) || 0), 0);
 
   const severityOrder = { 'P0 CRITICAL': 0, 'P1 HIGH': 1, 'P2 MEDIUM': 2, INFO: 3, NOT_EVALUATED: 4, PASS: 5 };
@@ -2219,17 +2445,27 @@ function analyzeInventory(inv, rateCard) {
     status: overallStatus,
     evidenceBasis,
     rateCardStatus: rateCard.rateCardStatus,
+    commitmentBasis: rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE',
+    marginalCashFactor: marginalFactor,
     estimateDisclaimer: estimateLabel,
     riskScore,
     riskTier,
     riskColor,
     estimatedMonthlyCredits: totalMonthlyCredits,
-    estimatedMonthlyLeakUsd: totalMonthlyUsd,
-    estimatedAnnualizedWasteUsd: totalAnnualUsd,
+    estimatedMonthlyConsumptionValueUsd: totalMonthlyConsumptionValueUsd,
+    estimatedMonthlyMarginalCashUsd: totalMonthlyMarginalCashUsd,
+    estimatedMonthlyLeakUsd: totalMonthlyMarginalCashUsd,
+    estimatedAnnualizedConsumptionValueUsd: totalAnnualConsumptionValueUsd,
+    estimatedAnnualizedMarginalCashUsd: totalAnnualMarginalCashUsd,
+    estimatedAnnualizedWasteUsd: totalAnnualMarginalCashUsd,
     runawayIncidentP95Usd: totalP95Usd,
     benchmarkPercentile: null,
     totalMonthlyCredits,
+    totalMonthlyConsumptionValueUsd,
+    totalMonthlyMarginalCashUsd,
     totalMonthlyUsd,
+    totalAnnualConsumptionValueUsd,
+    totalAnnualMarginalCashUsd,
     totalAnnualUsd,
     totalP95Usd,
     scoreBreakdown,
@@ -2283,7 +2519,11 @@ function renderExposureBarsSvg(findings, isNoData) {
     </svg>`;
   }
 
-  const active = findings.filter((f) => typeof f.monthlyUsd === 'number' && f.monthlyUsd > 0);
+  const active = findings.filter(
+    (f) =>
+      (typeof f.monthlyConsumptionValueUsd === 'number' && f.monthlyConsumptionValueUsd > 0) ||
+      (typeof f.monthlyUsd === 'number' && f.monthlyUsd > 0)
+  );
   if (active.length === 0) {
     return `<svg viewBox="0 0 640 90" width="100%" height="90" role="img" aria-label="Zero modeled credit leaks in scanned scope">
       <rect x="0" y="12" width="640" height="64" rx="10" fill="#f0fdf4" stroke="#bbf7d0" />
@@ -2291,26 +2531,31 @@ function renderExposureBarsSvg(findings, isNoData) {
     </svg>`;
   }
 
-  const maxUsd = Math.max(...active.map((f) => f.monthlyUsd), 1);
+  const metricVal = (f) => Number(f.monthlyConsumptionValueUsd ?? f.monthlyUsd ?? 0);
+  const maxUsd = Math.max(...active.map(metricVal), 1);
   const rowH = 42;
   const height = active.length * rowH + 16;
   const barX = 215;
-  const barMaxW = 285;
+  const barMaxW = 265;
   const valueX = barX + barMaxW + 12;
 
   const rows = active
     .map((f, idx) => {
+      const val = metricVal(f);
+      const cashVal = Number(f.monthlyMarginalCashUsd ?? f.monthlyUsd ?? 0);
       const y = 12 + idx * rowH;
-      const w = Math.max(8, Math.round((f.monthlyUsd / maxUsd) * barMaxW));
+      const w = Math.max(8, Math.round((val / maxUsd) * barMaxW));
       const fill =
         f.severity === 'P0 CRITICAL' ? '#dc2626' : f.severity === 'P1 HIGH' ? '#ea580c' : '#d97706';
       const label = f.category.length > 30 ? f.category.slice(0, 29) + '...' : f.category;
+      const displayLabel =
+        cashVal !== val ? `${formatUsd(cashVal)} cash / ${formatUsd(val)} val` : `${formatUsd(val)}/mo`;
       return `
       <g>
         <text x="0" y="${y + 18}" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600" fill="#1e293b">${escapeHtml(label)}</text>
         <rect x="${barX}" y="${y + 4}" width="${barMaxW}" height="20" rx="6" fill="#f1f5f9" />
         <rect x="${barX}" y="${y + 4}" width="${w}" height="20" rx="6" fill="${fill}" />
-        <text x="${valueX}" y="${y + 18}" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a" style="font-variant-numeric:tabular-nums">${escapeHtml(formatUsd(f.monthlyUsd))}/mo</text>
+        <text x="${valueX}" y="${y + 18}" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="11" font-weight="700" fill="#0f172a" style="font-variant-numeric:tabular-nums">${escapeHtml(displayLabel)}</text>
       </g>`;
     })
     .join('');
@@ -2353,17 +2598,21 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
         .map((item) => `<li><code>${escapeHtml(item)}</code></li>`)
         .join('');
       const extraCount = f.components.length > 6 ? `<li class="muted">+ ${f.components.length - 6} additional component(s)</li>` : '';
+      const consVal = f.monthlyConsumptionValueUsd ?? f.monthlyUsd;
+      const cashVal = f.monthlyMarginalCashUsd ?? f.monthlyUsd;
       const usdCell =
-        f.monthlyUsd === null || f.monthlyUsd === undefined
+        cashVal === null || cashVal === undefined
           ? `<div class="usd-val muted">N/A</div>
              <div class="credits-val muted">${escapeHtml(f.status || 'NOT_EVALUATED')}</div>
              <div class="p95-val muted">Not modeled</div>`
-          : `<div class="usd-val">${escapeHtml(formatUsd(f.monthlyUsd))}<span class="per-mo">/mo</span></div>
-             <div class="credits-val">${escapeHtml(formatNumber(f.monthlyCredits))} Flex Cr/mo</div>
+          : `<div class="usd-val">${escapeHtml(formatUsd(cashVal))}<span class="per-mo">/mo cash</span></div>
+             <div class="credits-val">Consumption Value: ${escapeHtml(formatUsd(consVal))}/mo (${escapeHtml(formatNumber(f.monthlyCredits))} Flex Cr/mo)</div>
              ${
                f.p95Usd && f.p95Usd > 0
                  ? `<div class="p95-val">Stress P95: ${escapeHtml(formatUsd(f.p95Usd))}</div>`
-                 : '<div class="p95-val muted">Baseline healthy</div>'
+                 : cashVal === 0 && consVal > 0
+                   ? '<div class="p95-val muted">Prepaid pool absorbed (USD 0 marginal cash)</div>'
+                   : '<div class="p95-val muted">Baseline healthy</div>'
              }`;
 
       return `
@@ -2421,10 +2670,12 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
 
   const kpiScoreValue = isNoData ? 'N/A' : `${analysis.riskScore} / 100`;
   const kpiScoreClass = isNoData ? '' : analysis.riskScore >= 75 ? 'danger' : analysis.riskScore >= 50 ? 'warn' : analysis.riskScore === 0 ? 'healthy' : '';
-  const kpiMonthlyValue = isNoData ? 'N/A' : formatUsd(analysis.totalMonthlyUsd);
+  const monthlyConsumptionVal = analysis.totalMonthlyConsumptionValueUsd ?? analysis.totalMonthlyUsd;
+  const monthlyMarginalCash = analysis.totalMonthlyMarginalCashUsd ?? analysis.totalMonthlyUsd;
+  const kpiMonthlyValue = isNoData ? 'N/A' : formatUsd(monthlyMarginalCash);
   const kpiMonthlySub = isNoData
     ? 'No data — 0 parseable metadata files'
-    : `${formatNumber(analysis.totalMonthlyCredits)} Flex Credits/mo (${formatUsd(analysis.totalAnnualUsd)}/yr — modeled)`;
+    : `Marginal Cash (${rateCard.commitmentBasis || 'ILLUSTRATIVE'}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`;
   const kpiP95Value = isNoData ? 'N/A' : formatUsd(analysis.totalP95Usd);
   const kpiP95Sub = isNoData
     ? 'Not evaluated (insufficient evidence)'
@@ -2715,12 +2966,13 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
         <h2>Modeled Monthly USD Exposure by Vector</h2>
         ${renderExposureBarsSvg(analysis.findings, isNoData)}
         <div class="rate-box">
-          <strong>Rate Card Calibration (${escapeHtml(rateCard.rateCardStatus)} — Effective ${escapeHtml(rateCard.effectiveDate || 'N/A')}):</strong>
+          <strong>Rate Card Calibration (${escapeHtml(rateCard.rateCardStatus)} — Effective ${escapeHtml(rateCard.effectiveDate || 'N/A')}${rateCard.expiresAt ? `, Expires ${escapeHtml(rateCard.expiresAt)}` : ''}):</strong>
           USD ${escapeHtml(formatNumber(rateCard.packPriceUsd))} per ${escapeHtml(formatNumber(rateCard.packSizeCredits))} Flex Credits (<strong>USD ${escapeHtml(Number(rateCard.usdPerCredit).toFixed(4))} / credit</strong>) &bull;
+          Commitment Basis: <strong>${escapeHtml(rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE')}</strong> (Marginal Cash Factor: <strong>${escapeHtml(String(rateCard.marginalCashFactor ?? 1))}</strong>) &bull;
+          Data 360 Tier: <strong>${escapeHtml(rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE')}</strong> (USD ${escapeHtml(Number(rateCard.data360UsdPerCredit ?? rateCard.usdPerCredit).toFixed(4))}/cr) &bull;
           Standard Agentforce Action = <strong>${escapeHtml(String(rateCard.standardActionCredits))} credits</strong> (prod) / <strong>${escapeHtml(String(rateCard.sandboxActionCredits))} credits</strong> (sandbox) &bull;
           Applicable Voice Action = <strong>${escapeHtml(String(rateCard.voiceActionCredits))} credits</strong> (or per-minute depending on plan) &bull;
-          Registered External Simple Agent = <strong>${escapeHtml(String(rateCard.registeredExternalSimpleActionCredits))} credits</strong> where applicable &bull;
-          Data 360 = tiered consumption.
+          Registered External Simple Agent = <strong>${escapeHtml(String(rateCard.registeredExternalSimpleActionCredits))} credits</strong> where applicable.
           High invocation frequency is NOT proven wasted spend; reconcile all estimates against <code>TenantEnrichedUsageEvent__dll</code> and your contracted Order Form.
         </div>
         ${notesHtml}
@@ -2893,9 +3145,15 @@ async function main() {
       status: analysis.status,
       evidenceBasis: analysis.evidenceBasis,
       rateCardStatus: analysis.rateCardStatus,
+      commitmentBasis: analysis.commitmentBasis ?? rateCard.commitmentBasis ?? 'UNSPECIFIED_ILLUSTRATIVE',
+      marginalCashFactor: analysis.marginalCashFactor ?? rateCard.marginalCashFactor ?? 1.0,
       riskScore: analysis.riskScore,
       estimatedMonthlyCredits: analysis.estimatedMonthlyCredits,
+      estimatedMonthlyConsumptionValueUsd: analysis.estimatedMonthlyConsumptionValueUsd ?? analysis.estimatedMonthlyLeakUsd,
+      estimatedMonthlyMarginalCashUsd: analysis.estimatedMonthlyMarginalCashUsd ?? analysis.estimatedMonthlyLeakUsd,
       estimatedMonthlyLeakUsd: analysis.estimatedMonthlyLeakUsd,
+      estimatedAnnualizedConsumptionValueUsd: analysis.estimatedAnnualizedConsumptionValueUsd ?? analysis.estimatedAnnualizedWasteUsd,
+      estimatedAnnualizedMarginalCashUsd: analysis.estimatedAnnualizedMarginalCashUsd ?? analysis.estimatedAnnualizedWasteUsd,
       estimatedAnnualizedWasteUsd: analysis.estimatedAnnualizedWasteUsd,
       runawayIncidentP95Usd: analysis.runawayIncidentP95Usd,
       benchmarkPercentile: analysis.benchmarkPercentile,
@@ -2927,10 +3185,15 @@ async function main() {
       console.log(`${c.yellow}${c.bold}NOTICE: SYNTHETIC_DEMO_ILLUSTRATIVE — Not Live Customer Org Data${c.reset}`);
     }
     console.log(`FinOps Risk Score:       ${scoreTone}${c.bold}${analysis.riskScore} / 100 (${analysis.riskTier})${c.reset}`);
+    const consoleConsumptionUsd = analysis.totalMonthlyConsumptionValueUsd ?? analysis.totalMonthlyUsd;
+    const consoleMarginalUsd = analysis.totalMonthlyMarginalCashUsd ?? analysis.totalMonthlyUsd;
     console.log(
-      `Modeled Monthly Leak:    ${analysis.totalMonthlyUsd > 0 ? c.red : c.green}${c.bold}${formatUsd(analysis.totalMonthlyUsd)}/mo${c.reset} (${formatNumber(analysis.totalMonthlyCredits)} Flex Credits/mo — ${analysis.estimateDisclaimer})`
+      `Consumption Valuation:   ${formatUsd(consoleConsumptionUsd)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Credits/mo — ${analysis.estimateDisclaimer})`
     );
-    console.log(`Modeled Annualized Risk: ${formatUsd(analysis.totalAnnualUsd)}/yr`);
+    console.log(
+      `Marginal Cash Impact:    ${consoleMarginalUsd > 0 ? c.red : c.green}${c.bold}${formatUsd(consoleMarginalUsd)}/mo${c.reset} (commitmentBasis: ${rateCard.commitmentBasis || 'ILLUSTRATIVE'}, factor: ${rateCard.marginalCashFactor ?? 1})`
+    );
+    console.log(`Annualized Marginal USD: ${formatUsd(analysis.totalAnnualUsd)}/yr`);
     console.log(`Stress Incident P95:     ${c.yellow}${formatUsd(analysis.totalP95Usd)}${c.reset}`);
     console.log(
       `Findings:                ${analysis.counts.critical} P0 Critical | ${analysis.counts.high} P1 High | ${analysis.counts.medium} P2 Medium | ${analysis.counts.info} Info | ${analysis.counts.pass} Passed\n`

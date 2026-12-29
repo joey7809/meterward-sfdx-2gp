@@ -221,6 +221,91 @@ private class DigitalWalletTelemetryServiceTest {
             Assert.isTrue(full.isComplete, 'Complete continuation drain must set isComplete=true.');
             Assert.isFalse(full.hasMore, 'Complete continuation drain must set hasMore=false.');
             Assert.areEqual(5, full.rows.size(), 'Continuation must retrieve all 5 rows including final page row.');
+            Assert.areEqual('KEYSET_CURSOR_COMPOSITE', full.paginationMode, 'Result must report KEYSET_CURSOR_COMPOSITE.');
+
+            // 3. MW-07 REV-0003 regression: keyset cursor prevents boundary row duplication when an earlier
+            //    late-arriving row is inserted after Page 1, AND reconciliation recovers the late arrival!
+            DynamicMutatingSqlGateway dynSql = new DynamicMutatingSqlGateway(orgId, String.valueOf(Date.today()));
+            DigitalWalletTelemetryService dynSvc = new DigitalWalletTelemetryService(dynSql);
+            DigitalWalletTelemetryService.TelemetryQueryOptions dynOpts =
+                new DigitalWalletTelemetryService.TelemetryQueryOptions();
+            dynOpts.startDate = Date.today().addDays(-1);
+            dynOpts.endDate = Date.today();
+            dynOpts.pageSize = 2;
+            dynOpts.maxPages = 5;
+            dynOpts.reconcileLateArrivals = true;
+
+            DigitalWalletTelemetryService.TelemetryResult dynRes = dynSvc.queryCompleteUsageTelemetry(dynOpts, 3);
+            Assert.areEqual('OK', dynRes.status, 'Dynamic keyset scan with reconciliation must complete OK.');
+            Assert.isTrue(dynRes.isComplete, 'Dynamic scan must report isComplete=true.');
+            Assert.areEqual(6, dynRes.rows.size(), '5 initial rows + 1 late earlier arrival must yield exactly 6 distinct rows (0 duplicates).');
+            Assert.isTrue(dynRes.duplicatesFilteredCount >= 1, 'Overlap boundary row must be deduplicated cleanly.');
+            Assert.areEqual(1, dynRes.lateArrivalsRecoveredCount, 'Late-arriving earlier row must be recovered by reconciliation pass.');
+        }
+    }
+
+    private class DynamicMutatingSqlGateway implements ISqlQueryGateway {
+        private final List<Map<String, Object>> backingRows = new List<Map<String, Object>>();
+        private final String orgId;
+        private final String dayStr;
+        private Integer callCount = 0;
+
+        DynamicMutatingSqlGateway(String orgId, String dayStr) {
+            this.orgId = orgId;
+            this.dayStr = dayStr;
+            this.backingRows.add(buildRefRow(dayStr + 'T08:00:00Z', 'Bot_1|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T09:00:00Z', 'Bot_2|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T10:00:00Z', 'Bot_3|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T11:00:00Z', 'Bot_4|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T12:00:00Z', 'Bot_5|' + orgId, 100));
+        }
+
+        public List<Map<String, Object>> executeDataCloudSql(String sqlQuery, Map<String, Object> bindParams) {
+            DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(sqlQuery);
+            this.callCount += 1;
+            // After Page 1 completes, inject an earlier late-arriving event at 08:30:00Z!
+            if (this.callCount == 2) {
+                this.backingRows.add(1, buildRefRow(this.dayStr + 'T08:30:00Z', 'Bot_Late|' + this.orgId, 250));
+            }
+            String lowerBound = extractTimestampBound(sqlQuery, '>=');
+            String upperBound = extractTimestampBound(sqlQuery, '<=');
+            Integer lim = extractIntToken(sqlQuery, 'LIMIT ', 2000);
+            Integer off = extractIntToken(sqlQuery, 'OFFSET ', 0);
+
+            List<Map<String, Object>> matched = new List<Map<String, Object>>();
+            for (Map<String, Object> r : this.backingRows) {
+                String ts = String.valueOf(r.get('eventtime__c'));
+                if ((lowerBound == null || ts >= lowerBound) && (upperBound == null || ts <= upperBound)) {
+                    matched.add(r);
+                }
+            }
+            List<Map<String, Object>> page = new List<Map<String, Object>>();
+            for (Integer i = off; i < matched.size() && page.size() < lim; i++) {
+                page.add(matched[i]);
+            }
+            return page;
+        }
+
+        public Map<String, Object> invokeComputeConsumption(Map<String, Object> inputs) {
+            return new Map<String, Object>();
+        }
+
+        public Boolean isTelemetryDloAccessible() {
+            return true;
+        }
+
+        private String extractTimestampBound(String sql, String op) {
+            Matcher m = Pattern.compile('eventtime__c\\s*' + op + '\\s*\'([^\']+)\'').matcher(sql);
+            String lastVal = null;
+            while (m.find()) {
+                lastVal = m.group(1);
+            }
+            return lastVal;
+        }
+
+        private Integer extractIntToken(String sql, String prefix, Integer fallback) {
+            Matcher m = Pattern.compile(prefix + '(\\d+)').matcher(sql);
+            return m.find() ? Integer.valueOf(m.group(1)) : fallback;
         }
     }
 

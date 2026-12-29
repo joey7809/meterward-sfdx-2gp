@@ -124,7 +124,8 @@ public with sharing class DigitalWalletSqlBuilder {
         return 'WHERE ' + timeCol + ' >= \'' + startTs + '\' AND ' + timeCol + ' <= \'' + endTs + '\''
             + buildFilterClause(cols.orgIdColumn, options.orgIdFilter, 'orgid__c')
             + buildFilterClause(cols.resourceApiNameColumn, options.botApiNameFilter, 'resourceidorapiname__c')
-            + buildCursorClause(timeCol, options.cursorToken);
+            + buildCursorClause(timeCol, options.cursorToken)
+            + buildSnapshotCutoffClause(timeCol, options.snapshotCutoffUtc);
     }
 
     private static List<String> buildSelectColumnList(DigitalWalletTelemetryService.DloSchemaMapping cols) {
@@ -175,5 +176,16 @@ public with sharing class DigitalWalletSqlBuilder {
             throw new DefaultSqlQueryGateway.SqlSecurityException('Invalid ISO-8601 cursorToken format.');
         }
         return ' AND ' + timeCol + ' >= \'' + trimmed + '\'';
+    }
+
+    private static String buildSnapshotCutoffClause(String timeCol, String snapshotCutoffUtc) {
+        if (String.isBlank(snapshotCutoffUtc)) {
+            return '';
+        }
+        String trimmed = snapshotCutoffUtc.trim();
+        if (!ISO_TIMESTAMP_PATTERN.matcher(trimmed).matches()) {
+            throw new DefaultSqlQueryGateway.SqlSecurityException('Invalid ISO-8601 snapshotCutoffUtc format.');
+        }
+        return ' AND ' + timeCol + ' <= \'' + trimmed + '\'';
     }
 }

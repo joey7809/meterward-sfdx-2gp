@@ -17,11 +17,16 @@ public with sharing class FinOpsWatchdogHelper {
         public String envType;
         public Boolean isAllowlisted = false;
         public Boolean isCritical = false;
+        public Boolean isWindowComplete = true;
+        public Boolean isCurrentUtcDay = true;
+        public String routingMode = 'MONITOR_ONLY';
     }
 
     private class ScanBatch {
         public String currentOrgId;
         public String envType;
+        public String activeUtcDate;
+        public Boolean windowComplete = true;
         public Map<String, FinOps_Budget_Policy__mdt> activePolicies;
         public Set<String> existingDedupeKeys = new Set<String>();
         public List<FinOps_Budget_Counter__c> dedupeRowsToInsert = new List<FinOps_Budget_Counter__c>();
@@ -70,8 +75,8 @@ public with sharing class FinOpsWatchdogHelper {
             DigitalWalletAnomalyHelper.aggregateByOrgEnvBotDay(rows, currentOrgId);
         List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies =
             DigitalWalletAnomalyHelper.evaluateWatchdogBuckets(orgBuckets.values(), activePolicies, baselineCredits);
-        Integer processed = processDetectedAnomalies(anomalies);
-        if (windowCompletionStatus == 'COMPLETE') {
+        Integer processed = processDetectedAnomalies(anomalies, windowCompletionStatus);
+        if ('COMPLETE'.equalsIgnoreCase(windowCompletionStatus)) {
             FinOpsWatchdogStateHelper.persistScanWatermark(
                 currentOrgId,
                 FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
@@ -83,17 +88,32 @@ public with sharing class FinOpsWatchdogHelper {
 
     /**
      * @description Evaluates detected burn-rate anomalies in bulk against active budget policies,
-     *              enforcing current-org isolation and durable deduplication.
+     *              enforcing current-org isolation and durable deduplication assuming a complete window.
      * @param anomalies Detected BurnRateAnomaly items.
      * @return Number of newly evaluated anomalies processed in this scan.
      */
     public static Integer processDetectedAnomalies(
         List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies
     ) {
+        return processDetectedAnomalies(anomalies, 'COMPLETE');
+    }
+
+    /**
+     * @description Evaluates detected burn-rate anomalies with explicit window completeness gating (MW-10).
+     *              Historical (prior UTC day) rows and partial/truncated windows NEVER modify today's
+     *              durable counter or request Layer 2 bot deactivation.
+     * @param anomalies              Detected BurnRateAnomaly items.
+     * @param windowCompletionStatus 'COMPLETE' or 'PARTIAL'.
+     * @return Number of newly evaluated anomalies processed in this scan.
+     */
+    public static Integer processDetectedAnomalies(
+        List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies,
+        String windowCompletionStatus
+    ) {
         if (anomalies == null || anomalies.isEmpty()) {
             return 0;
         }
-        ScanBatch batch = initScanBatch(anomalies);
+        ScanBatch batch = initScanBatch(anomalies, windowCompletionStatus);
         for (DigitalWalletTelemetryService.BurnRateAnomaly anomaly : anomalies) {
             if (anomaly != null && DigitalWalletAnomalyHelper.matchesOrgFilter(anomaly.orgId, batch.currentOrgId)) {
                 routeAnomaly(anomaly, batch);
@@ -121,10 +141,15 @@ public with sharing class FinOpsWatchdogHelper {
         FinOpsWatchdogStateHelper.insertAuditLogs(batch.logsToInsert);
     }
 
-    private static ScanBatch initScanBatch(List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies) {
+    private static ScanBatch initScanBatch(
+        List<DigitalWalletTelemetryService.BurnRateAnomaly> anomalies,
+        String windowCompletionStatus
+    ) {
         ScanBatch batch = new ScanBatch();
         batch.currentOrgId = UserInfo.getOrganizationId();
         batch.envType = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION';
+        batch.activeUtcDate = Datetime.now().formatGmt('yyyy-MM-dd');
+        batch.windowComplete = 'COMPLETE'.equalsIgnoreCase(windowCompletionStatus);
         batch.activePolicies = indexActivePolicies();
 
         Set<String> candidateKeys = new Set<String>();
@@ -150,7 +175,13 @@ public with sharing class FinOpsWatchdogHelper {
         batch.evaluatedCount += 1;
 
         AnomalyContext ctx = buildAnomalyContext(anomaly, dedupeKey, batch);
-        batch.dedupeRowsToInsert.add(FinOpsWatchdogStateHelper.buildDedupeRecord(dedupeKey, anomaly, batch.currentOrgId));
+        // MW-10: Do NOT persist durable WDDEDUP markers during PARTIAL scans so a subsequent COMPLETE
+        // scan is never suppressed from evaluating the full window!
+        if (batch.windowComplete) {
+            batch.dedupeRowsToInsert.add(
+                FinOpsWatchdogStateHelper.buildDedupeRecord(dedupeKey, anomaly, batch.currentOrgId)
+            );
+        }
 
         if (shouldAutoTrip(ctx)) {
             if (batch.trippedBots.add(ctx.botName.toLowerCase())) {
@@ -177,7 +208,24 @@ public with sharing class FinOpsWatchdogHelper {
         ctx.envType = String.isBlank(anomaly.environmentType) ? batch.envType : anomaly.environmentType;
         ctx.isAllowlisted = (ctx.policy != null && ctx.policy.Is_Allowlisted__c == true);
         ctx.isCritical = 'CRITICAL'.equalsIgnoreCase(anomaly.severity);
+        ctx.isWindowComplete = batch.windowComplete;
+        ctx.isCurrentUtcDay = String.isNotBlank(anomaly.eventDate)
+            && batch.activeUtcDate.equals(anomaly.eventDate.trim());
+        ctx.routingMode = resolveRoutingMode(ctx);
         return ctx;
+    }
+
+    private static String resolveRoutingMode(AnomalyContext ctx) {
+        if (ctx.isWindowComplete != true) {
+            return 'PARTIAL_WINDOW_OBSERVE_ONLY';
+        }
+        if (ctx.isCurrentUtcDay != true) {
+            return 'HISTORICAL_OBSERVE_ONLY';
+        }
+        if (ctx.isAllowlisted) {
+            return 'ALLOWLIST_OBSERVE';
+        }
+        return 'MONITOR_ONLY';
     }
 
     private static Map<String, FinOps_Budget_Policy__mdt> indexActivePolicies() {
@@ -191,6 +239,11 @@ public with sharing class FinOpsWatchdogHelper {
     }
 
     private static Boolean shouldAutoTrip(AnomalyContext ctx) {
+        // MW-10: Strict safety gate — automated counter mutation and Layer 2 kill requests require
+        // BOTH a COMPLETE telemetry window AND a current active UTC day anomaly!
+        if (ctx.isWindowComplete != true || ctx.isCurrentUtcDay != true) {
+            return false;
+        }
         if (ctx.policy == null || ctx.isAllowlisted || !'HARD_STOP_AND_KILL'.equalsIgnoreCase(ctx.policy.Action_Mode__c)) {
             return false;
         }

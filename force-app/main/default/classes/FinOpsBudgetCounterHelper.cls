@@ -105,6 +105,28 @@ public with sharing class FinOpsBudgetCounterHelper {
     }
 
     /**
+     * @description Canonical operationId normalization (trimmed, max 120 chars) shared across MW-05.
+     * @param rawOperationId Caller-supplied operationId.
+     * @return Normalized operationId, or null when blank.
+     */
+    public static String normalizeOperationId(String rawOperationId) {
+        return FinOpsBudgetCounterStore.normalizeOperationId(rawOperationId);
+    }
+
+    /**
+     * @description Persists durable counters and operation-dedupe rows atomically under a Savepoint (MW-05).
+     * @param toInsert New rows to insert.
+     * @param toUpdate Existing rows to update.
+     * @return DurableCommitResult indicating atomic success or rolled-back failure detail.
+     */
+    public static FinOpsBudgetCounterStore.DurableCommitResult persistDurableCountersAtomic(
+        List<FinOps_Budget_Counter__c> toInsert,
+        List<FinOps_Budget_Counter__c> toUpdate
+    ) {
+        return FinOpsBudgetCounterStore.persistDurableCountersAtomic(toInsert, toUpdate);
+    }
+
+    /**
      * @description Persists new and updated FinOps_Budget_Counter__c rows in bulk under USER_MODE.
      * @param toInsert New rows to insert.
      * @param toUpdate Existing rows to update.

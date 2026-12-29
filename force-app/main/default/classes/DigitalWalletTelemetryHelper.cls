@@ -7,6 +7,161 @@ public with sharing class DigitalWalletTelemetryHelper {
     private static final Set<String> TRUTHY_STRINGS = new Set<String>{ 'true', '1', 'yes' };
 
     /**
+     * @description Mutable keyset cursor and multiplicity-safe deduplication state carried across
+     *              pages and continuation batches (MW-07).
+     */
+    public class PaginationState {
+        public String currentCursorTs;
+        public Integer intraTsOffset = 0;
+        public String prevBoundaryTs;
+        public String firstPageLastTs;
+        public Map<String, Integer> prevBoundaryEmittedByFp = new Map<String, Integer>();
+        public Map<String, Integer> totalEmittedByFp = new Map<String, Integer>();
+    }
+
+    /**
+     * @description Builds a deterministic composite row fingerprint matching DigitalWalletSqlBuilder's
+     *              tie-breaker sort columns (MW-07).
+     * @param row Normalized TelemetryUsageRow.
+     * @return Deterministic composite key string.
+     */
+    public static String buildRowFingerprint(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+        if (row == null) {
+            return '';
+        }
+        String credits = (row.creditsConsumed == null) ? '0' : String.valueOf(row.creditsConsumed.stripTrailingZeros());
+        return String.valueOf(row.eventTime) + '|'
+            + String.valueOf(row.orgId) + '|'
+            + String.valueOf(row.environmentType) + '|'
+            + String.valueOf(row.resourceApiName) + '|'
+            + String.valueOf(row.unitType) + '|'
+            + credits + '|'
+            + String.valueOf(row.correlationKey);
+    }
+
+    /**
+     * @description Appends mapped page rows while filtering boundary overlap duplicates without
+     *              dropping genuinely identical multi-occurrence events (MW-07).
+     * @param mapped   Mapped TelemetryUsageRow items returned by the current page query.
+     * @param state    Active PaginationState tracking boundary and total multiplicities.
+     * @param result   Target TelemetryResult accumulating deduplicated rows and counters.
+     * @param pageSize Requested page size.
+     */
+    public static void mergePageWithKeysetCursor(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> mapped,
+        PaginationState state,
+        DigitalWalletTelemetryService.TelemetryResult result,
+        Integer pageSize
+    ) {
+        Map<String, Integer> skipBudget = new Map<String, Integer>(state.prevBoundaryEmittedByFp);
+        for (DigitalWalletTelemetryService.TelemetryUsageRow row : mapped) {
+            String fp = buildRowFingerprint(row);
+            if (state.prevBoundaryTs != null && state.prevBoundaryTs.equals(row.eventTime)) {
+                Integer rem = skipBudget.get(fp);
+                if (rem != null && rem > 0) {
+                    skipBudget.put(fp, rem - 1);
+                    result.duplicatesFilteredCount += 1;
+                    continue;
+                }
+            }
+            result.rows.add(row);
+            Integer prior = state.totalEmittedByFp.get(fp);
+            state.totalEmittedByFp.put(fp, (prior == null ? 0 : prior) + 1);
+        }
+        advanceKeysetCursor(mapped, state, result, pageSize);
+    }
+
+    /**
+     * @description Reconciles late-arriving earlier rows against totalEmittedByFp without duplicating
+     *              any previously collected rows (MW-07).
+     * @param rescanRows Rows fetched during the late-arrival reconciliation sweep.
+     * @param state      PaginationState holding totalEmittedByFp from the primary scan.
+     * @param result     Target TelemetryResult to augment with recovered late arrivals.
+     */
+    public static void reconcileLateArrivalRows(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rescanRows,
+        PaginationState state,
+        DigitalWalletTelemetryService.TelemetryResult result
+    ) {
+        if (rescanRows == null || rescanRows.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> seenInSweep = new Map<String, Integer>();
+        for (DigitalWalletTelemetryService.TelemetryUsageRow row : rescanRows) {
+            String fp = buildRowFingerprint(row);
+            Integer sweepCount = (seenInSweep.get(fp) == null ? 0 : seenInSweep.get(fp)) + 1;
+            seenInSweep.put(fp, sweepCount);
+            Integer alreadyHave = state.totalEmittedByFp.get(fp);
+            if (alreadyHave != null && sweepCount <= alreadyHave) {
+                result.duplicatesFilteredCount += 1;
+                continue;
+            }
+            result.rows.add(row);
+            state.totalEmittedByFp.put(fp, (alreadyHave == null ? 0 : alreadyHave) + 1);
+            result.lateArrivalsRecoveredCount += 1;
+        }
+    }
+
+    private static void advanceKeysetCursor(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> mapped,
+        PaginationState state,
+        DigitalWalletTelemetryService.TelemetryResult result,
+        Integer pageSize
+    ) {
+        if (mapped.isEmpty()) {
+            return;
+        }
+        String lastTs = mapped[mapped.size() - 1].eventTime;
+        if (state.firstPageLastTs == null && String.isNotBlank(lastTs)) {
+            state.firstPageLastTs = lastTs;
+        }
+        if (String.isBlank(lastTs)) {
+            state.intraTsOffset += mapped.size();
+            state.prevBoundaryTs = null;
+            state.prevBoundaryEmittedByFp.clear();
+            return;
+        }
+        Map<String, Integer> countsAtLastTs = collectEmittedCountsAtTimestamp(result.rows, lastTs);
+        Integer totalAtLastTs = sumCounts(countsAtLastTs);
+        if (totalAtLastTs >= pageSize) {
+            state.currentCursorTs = lastTs;
+            state.intraTsOffset = totalAtLastTs;
+            state.prevBoundaryTs = null;
+            state.prevBoundaryEmittedByFp.clear();
+        } else {
+            state.currentCursorTs = lastTs;
+            state.intraTsOffset = 0;
+            state.prevBoundaryTs = lastTs;
+            state.prevBoundaryEmittedByFp = countsAtLastTs;
+        }
+    }
+
+    private static Map<String, Integer> collectEmittedCountsAtTimestamp(
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rows,
+        String targetTs
+    ) {
+        Map<String, Integer> counts = new Map<String, Integer>();
+        for (Integer i = rows.size() - 1; i >= 0; i--) {
+            DigitalWalletTelemetryService.TelemetryUsageRow r = rows[i];
+            if (!targetTs.equals(r.eventTime)) {
+                break;
+            }
+            String fp = buildRowFingerprint(r);
+            Integer c = counts.get(fp);
+            counts.put(fp, (c == null ? 0 : c) + 1);
+        }
+        return counts;
+    }
+
+    private static Integer sumCounts(Map<String, Integer> counts) {
+        Integer total = 0;
+        for (Integer c : counts.values()) {
+            total += c;
+        }
+        return total;
+    }
+
+    /**
      * @description Converts raw Data Cloud SQL output rows into strongly typed TelemetryUsageRow items.
      * @param rawRows Raw column-value maps returned by ISqlQueryGateway.executeDataCloudSql.
      * @return Normalized list of TelemetryUsageRow items.

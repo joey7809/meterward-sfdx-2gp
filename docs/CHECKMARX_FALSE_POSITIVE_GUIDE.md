@@ -22,7 +22,7 @@ MeterWard FinOps Guard Core `v2.5.1-rc1` executes its packaged Apex, Flow, and L
 | **Safe-by-Default Operational Posture** | **`MONITOR_ONLY` Default** | Shipped `FinOps_Budget_Policy__mdt` records deploy with `Action_Mode__c = MONITOR_ONLY` and `Auto_Kill_Enabled__c = false`, plus `Is_Allowlisted__c` exemptions. |
 | **CRUD / FLS Enforcement** | **Defense-in-Depth** | Explicit `Schema.sObjectType` / field checks, `WITH USER_MODE` / `AccessLevel.USER_MODE`, and `Security.stripInaccessible(...)`. Live negative-role verification across `Runtime`, `Auditor`, and `Admin` personas is **PENDING_LIVE_ORG**. |
 | **Least-Privilege RBAC** | **3 Permission Sets (0 ModifyAll/ViewAll)** | `FinOps_Guard_Admin`, read-only `FinOps_Guard_Auditor`, and least-privilege `FinOps_Guard_Runtime_User` (zero `ModifyAllRecords` or `ViewAllRecords`). |
-| **Static Scan & Test Coverage Honesty** | **Run #7 Baseline / Run #8 Pending** | Run #7 Code Analyzer v5 (`0.54.0`, `sfge 0.26.0`, `--severity-threshold 2`): `0` Sev-1, `0` Sev-2, `29` Sev-3, `13` Sev-4 (`42` total notices). **Note:** `0` SFGE rows does **not** prove 100% path exploration. LWC Jest coverage (`99.39%` statements) measures **JavaScript only**; **Apex test coverage is `PENDING_LIVE_ORG`**. |
+| **Static Scan & Test Coverage Honesty** | **Historical Run #7 Baseline (`main`) / Candidate CI Verified (`fix/mw-audit-remediation`) / Live Org Pending** | Historical `v2.5.0` Run #7 baseline (`main` `5facf300`, Code Analyzer v5 `0.54.0`, `sfge 0.26.0`, `--severity-threshold 2`): `0` Sev-1, `0` Sev-2, `29` Sev-3, `13` Sev-4 (`42` total notices). Candidate `v2.5.1-rc1` static scans (`cloudbuild.yaml`) re-verify `0` Sev-1/Sev-2, ESLint, SLDS 2, LWC Jest, and CLI suites on every remediation commit. **Note:** `0` SFGE rows does **not** prove 100% path exploration. LWC Jest coverage measures **JavaScript only**; **Apex test coverage is `PENDING_LIVE_ORG`**. |
 
 ---
 
@@ -140,7 +140,7 @@ In Google Cloud Build Run #7 (`code-analyzer 0.54.0`, `sfge 0.26.0`, `--severity
 - **2x `pmd:ExcessivePublicCount` (Sev-3):** Flat LWC DTO wrappers (`CommandCenterSummary`, 25 public attrs; `AgentCircuitCard`, 21 public attrs — reviewed under `MW-22`).
 - **13x `flow:MissingDescription` (Sev-4):** Parameter binding elements inside `MeterWard_Budget_Check_Subflow.flow-meta.xml` (`<inputParameters>` / `<outputParameters>` nodes, where Salesforce Flow Metadata API XSD does not permit `<description>` child tags).
 
-*(A full item-by-item 42-row traceability register is maintained in internal QA documentation and updated upon Cloud Build Run #8 and live-org verification.)*
+*(A full item-by-item 42-row traceability register for the historical `v2.5.0` Run #7 baseline — plus updated notice reconciliation for the latest `v2.5.1-rc1` Cloud Build candidate run — is maintained in private verification records while live-org Apex execution remains `PENDING_LIVE_ORG`.)*
 
 ---
 

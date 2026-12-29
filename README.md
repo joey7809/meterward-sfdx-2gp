@@ -69,7 +69,7 @@
   - `docs/TRUST_CENTER_ZERO_EGRESS.md` *(and `docs/TRUST_CENTER_ZERO_EGRESS_ONEPAGER.md`)* — InfoSec Data-Perimeter Architecture Brief & Pre-Answered SIG-Lite Technical Notes
   - `docs/LEGAL_TERMS_AND_ZERO_EGRESS_PRIVACY.md` — Legal Terms, Operational Data-Flow Policy & Liability Boundary (Clock & Comet Studio LLC, Puerto Rico / US LLC)
   - `docs/CHECKMARX_FALSE_POSITIVE_GUIDE.md` — Checkmarx SAST & Code Analyzer v5 Evidence & False-Positive Guide (`FP-01`–`FP-08`)
-  - `docs/CLOUD_BUILD_VERIFICATION_EVIDENCE_v2.5.md` *(historical Run #7 baseline; `v2.5.1-rc1` verification pending Run #8 and live-org execution)*
+  - `docs/CLOUD_BUILD_VERIFICATION_EVIDENCE_v2.5.md` *(historical `v2.5.0` Run #7 baseline on `main`; `v2.5.1-rc1` candidate CI evidence on `fix/mw-audit-remediation` is archived separately in Cloud Build / private verification records, and live-org Apex execution remains `PENDING_LIVE_ORG`)*
 - `cloudbuild.yaml` — Google Cloud Build CI pipeline (free tier up to 2,500 build-minutes/month) running static audit, ESLint, SLDS 2 linter, LWC Jest coverage, CLI tests, and Salesforce Code Analyzer v5.
 
 ---
