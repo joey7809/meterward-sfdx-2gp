@@ -1,0 +1,44 @@
+MIT License — MeterWard Read-Only CLI & Diagnostic Utilities (v2.5.1)
+
+Copyright (c) 2026 Clock & Comet Studio LLC
+
+===============================================================================
+SCOPE OF THIS MIT LICENSE (READ CAREFULLY)
+===============================================================================
+This MIT License applies EXCLUSIVELY to the following three standalone,
+local, read-only FinOps diagnostic utilities in this repository (v2.5.1):
+
+  1. scripts/sf-credit-leak-scanner.mjs
+  2. scripts/FinOpsLeakInspector.apex
+  3. scripts/cicd-credit-diff.mjs
+
+PROPRIETARY SOFTWARE EXCLUSION NOTICE:
+All other files in this repository — including without limitation the
+MeterWard FinOps Guard Salesforce 2GP managed package source tree under
+`force-app/` (Apex classes, Apex triggers, Lightning Web Components, Flows,
+Custom Objects, Custom Metadata Types, Permission Sets, Platform Events,
+Cache Partitions, and FlexiPages), documentation under `docs/`, test suites,
+and commercial support/distribution materials — are PROPRIETARY SOFTWARE
+owned by Clock & Comet Studio LLC and are NOT licensed under this MIT License.
+Use of the `force-app/` Salesforce 2GP package requires a separate written
+commercial subscription, pilot agreement, or authorized evaluation license
+from Clock & Comet Studio LLC.
+===============================================================================
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of the covered CLI and diagnostic script files listed above (the "Software"),
+to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice, scope notice, and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

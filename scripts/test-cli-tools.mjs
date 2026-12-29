@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * Automated End-to-End Test Suite for MeterWard CLI Tools:
- *  - scripts/sf-credit-leak-scanner.mjs
- *  - scripts/cicd-credit-diff.mjs
+ * Automated End-to-End Test Suite for MeterWard CLI Tools (v2.5.1):
+ *  - scripts/sf-credit-leak-scanner.mjs (MW-01, MW-15, MW-17)
+ *  - scripts/FinOpsLeakInspector.apex (MW-15, MW-17)
+ *  - scripts/cicd-credit-diff.mjs (MW-16, MW-17)
+ *  - scripts/static-security-audit.mjs (MW-21)
  * Zero external dependencies. Runs cleanly in os.tmpdir() and deletes all fixtures in finally.
  */
 
@@ -12,12 +14,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runStaticSecurityAudit } from './static-security-audit.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SCANNER = path.join(REPO_ROOT, 'scripts', 'sf-credit-leak-scanner.mjs');
 const CREDIT_DIFF = path.join(REPO_ROOT, 'scripts', 'cicd-credit-diff.mjs');
+const APEX_INSPECTOR = path.join(REPO_ROOT, 'scripts', 'FinOpsLeakInspector.apex');
+const LICENSE_MIT_CLI = path.join(REPO_ROOT, 'LICENSE-MIT-CLI.txt');
+const SHARED_DEMO_SNAPSHOT = path.join(REPO_ROOT, 'samples', 'shared-demo-snapshot.json');
 
 const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-cli-tests-'));
 let passed = 0;
@@ -34,7 +40,7 @@ function runTest(name, fn) {
 }
 
 try {
-    console.log('=== MeterWard CLI Automated Test Suite ===');
+    console.log('=== MeterWard CLI Automated Test Suite v2.5.1 ===');
 
     runTest('Zero-Egress Static Verification on both CLI tools (no http/https/net/tls/fetch)', () => {
         for (const toolPath of [SCANNER, CREDIT_DIFF]) {
@@ -42,12 +48,22 @@ try {
             const stripped = src
                 .replace(/\/\*[\s\S]*?\*\//g, '')
                 .replace(/\/\/[^\r\n]*/g, '');
-            assert.equal(/\bfrom\s+['"](node:)?(http|https|http2|net|tls|dns|dgram)['"]/.test(stripped), false, `${path.basename(toolPath)} must not import network modules`);
+            assert.equal(
+                /\bfrom\s+['"](node:)?(http|https|http2|net|tls|dns|dgram)['"]/.test(stripped),
+                false,
+                `${path.basename(toolPath)} must not import network modules`
+            );
             assert.equal(/\bfetch\s*\(/.test(stripped), false, `${path.basename(toolPath)} must not invoke fetch()`);
         }
     });
 
-    runTest('sf-credit-leak-scanner --demo generates valid self-contained HTML & JSON without C29 leaks', () => {
+    runTest('MW-01/MW-24: sf-credit-leak-scanner --demo loads canonical shared-demo-snapshot.json identically', () => {
+        assert.equal(fs.existsSync(SHARED_DEMO_SNAPSHOT), true, 'samples/shared-demo-snapshot.json must exist');
+        const canonical = JSON.parse(fs.readFileSync(SHARED_DEMO_SNAPSHOT, 'utf8'));
+        assert.equal(canonical.dataClassification, 'SYNTHETIC_DEMO_ILLUSTRATIVE');
+        assert.equal(canonical.analysis.riskScore, 92);
+        assert.equal(canonical.analysis.estimatedMonthlyLeakUsd, 8055);
+
         const outHtml = path.join(tmpBase, 'demo report with spaces.html');
         const outJson = path.join(tmpBase, 'demo report.json');
         execFileSync(process.execPath, [SCANNER, '--demo', '--no-delay', '--out', outHtml, '--json', outJson], {
@@ -58,12 +74,117 @@ try {
         const html = fs.readFileSync(outHtml, 'utf8');
         const json = JSON.parse(fs.readFileSync(outJson, 'utf8'));
         assert.equal(html.includes('<!DOCTYPE html>') || html.includes('<!doctype html>'), true);
+        assert.equal(html.includes('SYNTHETIC_DEMO_ILLUSTRATIVE'), true, 'Demo HTML must disclose SYNTHETIC_DEMO_ILLUSTRATIVE');
         assert.equal(/\bC29\b/.test(html), false, 'HTML report must not leak internal C29 codename');
-        assert.equal(Array.isArray(json.analysis?.findings) && json.analysis.findings.length > 0, true);
-        assert.equal(json.analysis.riskScore >= 50, true);
+        assert.equal(json.version, '2.5.1');
+        assert.equal(json.evidenceBasis, 'SYNTHETIC_DEMO_ILLUSTRATIVE');
+        assert.equal(json.riskScore, 92);
+        assert.equal(json.estimatedMonthlyLeakUsd, 8055);
+        assert.equal(json.estimatedMonthlyCredits, 1611000);
+        assert.equal(json.benchmarkPercentile, null);
+        assert.equal(json.analysis.riskScore, canonical.analysis.riskScore);
+        assert.equal(json.analysis.estimatedMonthlyLeakUsd, canonical.analysis.estimatedMonthlyLeakUsd);
+        assert.equal(json.analysis.findings.length, canonical.analysis.findings.length);
     });
 
-    runTest('sf-credit-leak-scanner --project-dir handles clean repo, leaky repo, and malformed XML gracefully', () => {
+    runTest('MW-01 BLOCKER: empty directory returns NO_DATA / INSUFFICIENT_EVIDENCE with null scores and zero fabricated USD', () => {
+        const emptyDir = path.join(tmpBase, 'empty-org');
+        fs.mkdirSync(emptyDir, { recursive: true });
+        const outHtml = path.join(tmpBase, 'empty-scan.html');
+        const outJson = path.join(tmpBase, 'empty-scan.json');
+        const stdout = execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', emptyDir, '--no-delay', '--out', outHtml, '--json', outJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(fs.existsSync(outHtml), true);
+        assert.equal(fs.existsSync(outJson), true);
+
+        const data = JSON.parse(fs.readFileSync(outJson, 'utf8'));
+        const html = fs.readFileSync(outHtml, 'utf8');
+
+        assert.equal(data.status, 'NO_DATA');
+        assert.equal(data.evidenceBasis, 'INSUFFICIENT_EVIDENCE');
+        assert.equal(data.riskScore, null);
+        assert.equal(data.estimatedMonthlyCredits, null);
+        assert.equal(data.estimatedMonthlyLeakUsd, null);
+        assert.equal(data.estimatedAnnualizedWasteUsd, null);
+        assert.equal(data.runawayIncidentP95Usd, null);
+        assert.equal(data.benchmarkPercentile, null);
+
+        const fin003 = data.analysis.findings.find((f) => f.id === 'FIN-003');
+        const fin005 = data.analysis.findings.find((f) => f.id === 'FIN-005');
+        assert.ok(fin003, 'FIN-003 must be present as NOT_EVALUATED');
+        assert.ok(fin005, 'FIN-005 must be present as NOT_EVALUATED');
+        for (const f of data.analysis.findings) {
+            assert.equal(f.status, 'NOT_EVALUATED', `${f.id} must be NOT_EVALUATED on empty dir`);
+            assert.equal(f.severity, 'NOT_EVALUATED', `${f.id} severity must be NOT_EVALUATED`);
+            assert.equal(f.estimatedMonthlyCredits, 0);
+            assert.equal(f.estimatedMonthlyLeakUsd, null);
+            assert.equal(f.p95SpikeUsd, null);
+        }
+
+        // Console, JSON, and HTML must clearly state NO DATA and never display fabricated numbers
+        for (const surface of [stdout, html]) {
+            assert.equal(
+                surface.includes('NO DATA / INSUFFICIENT EVIDENCE — 0 parseable Salesforce metadata files found'),
+                true,
+                'Output must display NO DATA / INSUFFICIENT EVIDENCE banner'
+            );
+            assert.equal(/30\s*\/\s*100/.test(surface), false, 'Must NEVER display 30/100 on empty dir');
+            assert.equal(surface.includes('1,175'), false, 'Must NEVER display USD 1,175 on empty dir');
+            assert.equal(surface.includes('14,100'), false, 'Must NEVER display USD 14,100 on empty dir');
+            assert.equal(surface.includes('5,800'), false, 'Must NEVER display USD 5,800 on empty dir');
+        }
+    });
+
+    runTest('MW-01: directory with ONLY malformed XML returns UNREADABLE_METADATA and null risk/USD', () => {
+        const brokenDir = path.join(tmpBase, 'all-malformed-org');
+        fs.mkdirSync(path.join(brokenDir, 'flows'), { recursive: true });
+        fs.writeFileSync(path.join(brokenDir, 'flows', 'Broken1.flow-meta.xml'), '<Flow><unclosed><actionName>oops', 'utf8');
+        fs.writeFileSync(path.join(brokenDir, 'flows', 'Broken2.dataStream-meta.xml'), '{ "not": "xml" }', 'utf8');
+        const outHtml = path.join(tmpBase, 'broken.html');
+        const outJson = path.join(tmpBase, 'broken.json');
+        execFileSync(process.execPath, [SCANNER, '--project-dir', brokenDir, '--out', outHtml, '--json', outJson], {
+            encoding: 'utf8'
+        });
+        const data = JSON.parse(fs.readFileSync(outJson, 'utf8'));
+        assert.equal(data.status, 'UNREADABLE_METADATA');
+        assert.equal(data.evidenceBasis, 'INSUFFICIENT_EVIDENCE');
+        assert.equal(data.riskScore, null);
+        assert.equal(data.estimatedMonthlyLeakUsd, null);
+        assert.equal(data.inventory.parseableSfFiles, 0);
+        assert.equal(data.inventory.malformedXmlFiles.length, 2);
+    });
+
+    runTest('MW-01: scanning package source tree (force-app/) does NOT invent USD 27,000/yr waste', () => {
+        const outHtml = path.join(tmpBase, 'force-app-scan.html');
+        const outJson = path.join(tmpBase, 'force-app-scan.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', path.join(REPO_ROOT, 'force-app'), '--out', outHtml, '--json', outJson],
+            { encoding: 'utf8' }
+        );
+        const data = JSON.parse(fs.readFileSync(outJson, 'utf8'));
+        assert.equal(data.status, 'NO_CUSTOMER_WORKLOADS_IN_SCOPE');
+        assert.equal(data.riskScore, 0);
+        assert.equal(data.estimatedMonthlyLeakUsd, 0);
+        assert.equal(data.estimatedAnnualizedWasteUsd, 0);
+        assert.equal(data.benchmarkPercentile, null);
+
+        const fin003 = data.analysis.findings.find((f) => f.id === 'FIN-003');
+        const fin005 = data.analysis.findings.find((f) => f.id === 'FIN-005');
+        assert.equal(fin003.status, 'CONTROL_ABSENT_IN_REPO_SCOPE');
+        assert.equal(fin003.severity, 'INFO');
+        assert.equal(fin003.estimatedMonthlyLeakUsd, null);
+        assert.equal(fin005.status, 'CONTROL_ABSENT_IN_REPO_SCOPE');
+        assert.equal(fin005.severity, 'INFO');
+        assert.equal(fin005.estimatedMonthlyLeakUsd, null);
+        assert.equal(data.inventory.resourceCoverage.exemptFramework > 0, true);
+        assert.equal(data.inventory.resourceCoverage.testClasses > 0, true);
+    });
+
+    runTest('sf-credit-leak-scanner --project-dir handles leaky repo + partial malformed XML with honest estimates', () => {
         const leakyDir = path.join(tmpBase, 'org with spaces');
         fs.mkdirSync(path.join(leakyDir, 'flows'), { recursive: true });
         fs.mkdirSync(path.join(leakyDir, 'classes'), { recursive: true });
@@ -72,11 +193,7 @@ try {
             `<Flow><processType>AutoLaunchedFlow</processType><loops><name>L1</name></loops><actionCalls><actionName>generatePromptResponse</actionName></actionCalls></Flow>`,
             'utf8'
         );
-        fs.writeFileSync(
-            path.join(leakyDir, 'flows', 'Malformed.flow-meta.xml'),
-            `<Flow><unclosedTag><actionName>broken`,
-            'utf8'
-        );
+        fs.writeFileSync(path.join(leakyDir, 'flows', 'Malformed.flow-meta.xml'), `<Flow><unclosedTag><actionName>broken`, 'utf8');
         const outHtml = path.join(tmpBase, 'leaky-scan.html');
         const outJson = path.join(tmpBase, 'leaky-scan.json');
         execFileSync(process.execPath, [SCANNER, '--project-dir', leakyDir, '--out', outHtml, '--json', outJson], {
@@ -85,20 +202,64 @@ try {
         assert.equal(fs.existsSync(outHtml), true);
         const data = JSON.parse(fs.readFileSync(outJson, 'utf8'));
         assert.equal(typeof data.analysis?.riskScore, 'number');
-        assert.equal(data.analysis.findings.length > 0, true);
+        assert.equal(data.analysis.riskScore > 0, true);
+        assert.equal(data.inventory.malformedXmlFiles.length, 1);
+        assert.equal(data.analysis.estimateDisclaimer.includes('ILLUSTRATIVE_LIST_PRICE_ESTIMATE'), true);
+        const fin002 = data.analysis.findings.find((f) => f.id === 'FIN-002');
+        assert.equal(fin002.severity, 'P0 CRITICAL');
+        assert.equal(fin002.consumptionProven, false);
     });
 
-    runTest('sf-credit-leak-scanner handles empty directory without crashing', () => {
-        const emptyDir = path.join(tmpBase, 'empty-org');
-        fs.mkdirSync(emptyDir, { recursive: true });
-        const outHtml = path.join(tmpBase, 'empty-scan.html');
-        execFileSync(process.execPath, [SCANNER, '--project-dir', emptyDir, '--out', outHtml], {
+    runTest('MW-15: Per-resource coverage reports 1 protected / 1 unprotected (no global class-name exemption) + MIT license', () => {
+        const splitDir = path.join(tmpBase, 'per-agent-split');
+        fs.mkdirSync(path.join(splitDir, 'classes'), { recursive: true });
+        fs.mkdirSync(path.join(splitDir, 'bots'), { recursive: true });
+        // Guardrail service exists in repo — must NOT automatically mark UnprotectedBot as protected!
+        fs.writeFileSync(
+            path.join(splitDir, 'classes', 'FinOpsGuardrailService.cls'),
+            `public with sharing class FinOpsGuardrailService { public static void checkBudget() {} }`,
+            'utf8'
+        );
+        fs.writeFileSync(
+            path.join(splitDir, 'bots', 'ProtectedBot.botVersion-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?><BotVersion><status>Active</status><masterLabel>Protected_Bot</masterLabel><actionName>FinOpsGuardrailService</actionName></BotVersion>`,
+            'utf8'
+        );
+        fs.writeFileSync(
+            path.join(splitDir, 'bots', 'UnprotectedBot.botVersion-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?><BotVersion><status>Active</status><masterLabel>Unprotected_Bot</masterLabel><actionName>DoUncheckedWork</actionName></BotVersion>`,
+            'utf8'
+        );
+        const outHtml = path.join(tmpBase, 'split.html');
+        const outJson = path.join(tmpBase, 'split.json');
+        execFileSync(process.execPath, [SCANNER, '--project-dir', splitDir, '--out', outHtml, '--json', outJson], {
             encoding: 'utf8'
         });
-        assert.equal(fs.existsSync(outHtml), true);
+        const data = JSON.parse(fs.readFileSync(outJson, 'utf8'));
+        assert.equal(data.inventory.protectedBots.length, 1, 'Exactly 1 bot must be PROTECTED');
+        assert.equal(data.inventory.unwrappedBots.length, 1, 'Exactly 1 bot must be UNPROTECTED');
+        assert.equal(data.inventory.protectedBots[0].coverageStatus, 'PROTECTED');
+        assert.equal(data.inventory.unwrappedBots[0].coverageStatus, 'UNPROTECTED');
+        const fin001 = data.analysis.findings.find((f) => f.id === 'FIN-001');
+        assert.equal(fin001.title.includes('1 protected / 1 unprotected'), true);
+
+        // Verify LICENSE-MIT-CLI.txt covers ONLY the 3 CLI utilities and excludes force-app/
+        assert.equal(fs.existsSync(LICENSE_MIT_CLI), true, 'LICENSE-MIT-CLI.txt must exist');
+        const licText = fs.readFileSync(LICENSE_MIT_CLI, 'utf8');
+        assert.equal(licText.includes('scripts/sf-credit-leak-scanner.mjs'), true);
+        assert.equal(licText.includes('scripts/FinOpsLeakInspector.apex'), true);
+        assert.equal(licText.includes('scripts/cicd-credit-diff.mjs'), true);
+        assert.equal(licText.includes('force-app/'), true);
+        assert.equal(/PROPRIETARY/i.test(licText), true);
+
+        // Verify FinOpsLeakInspector.apex v2.5.1 uses per-resource inspection (no global guards == 0 bypass)
+        const apexSrc = fs.readFileSync(APEX_INSPECTOR, 'utf8');
+        assert.equal(apexSrc.includes('v2.5.1'), true);
+        assert.equal(apexSrc.includes('LICENSE-MIT-CLI.txt'), true);
+        assert.equal(apexSrc.includes('guards == 0'), false, 'FinOpsLeakInspector must not use global guards == 0 bypass');
     });
 
-    runTest('cicd-credit-diff PASSES cleanly on MeterWard force-app directory', () => {
+    runTest('MW-16: cicd-credit-diff PASSES on force-app and honestly distinguishes TEST_CLASS vs EXEMPT_FRAMEWORK', () => {
         const outMd = path.join(tmpBase, 'core-diff.md');
         const outJson = path.join(tmpBase, 'core-diff.json');
         const res = spawnSync(
@@ -108,54 +269,265 @@ try {
         );
         assert.equal(res.status, 0, `Expected PASS (exit 0), got ${res.status}: ${res.stderr}`);
         const report = JSON.parse(fs.readFileSync(outJson, 'utf8'));
+        assert.equal(report.version, '2.5.1');
         assert.equal(report.summary.verdict, 'PASS');
         assert.equal(report.summary.exitCode, 0);
+        assert.equal(report.summary.volumeBasis, 'ILLUSTRATIVE_DEFAULT_25000');
+        assert.equal(report.summary.rateCardStatus, 'ILLUSTRATIVE_LIST_PRICING_UNVERIFIED');
+
+        const testClasses = report.results.filter((r) => r.status === 'TEST_CLASS');
+        const frameworkClasses = report.results.filter((r) => r.guardrailStatus === 'EXEMPT_FRAMEWORK');
+        assert.equal(testClasses.length > 0, true, 'Must classify @IsTest classes as TEST_CLASS');
+        for (const tc of testClasses) {
+            assert.equal(tc.guardrailStatus, 'NOT_APPLICABLE', '@IsTest class must NEVER be labeled PROTECTED');
+            assert.equal(tc.guardrailProtected, false);
+        }
+        assert.equal(frameworkClasses.length > 0, true, 'Must classify MeterWard framework files as EXEMPT_FRAMEWORK');
     });
 
-    runTest('cicd-credit-diff BLOCKS leaky unguarded Prompt loop & 10x Trigger Cascade fixture', () => {
-        const badDir = path.join(tmpBase, 'leaky-pr');
-        fs.mkdirSync(badDir, { recursive: true });
-        fs.writeFileSync(
-            path.join(badDir, 'RunawayAgent.flow-meta.xml'),
-            `<Flow>
-                <processType>AutoLaunchedFlow</processType>
-                <start><object>Case</object><recordTriggerType>CreateAndUpdate</recordTriggerType></start>
-                <loops><name>Loop_All_Cases</name></loops>
-                <actionCalls><actionName>generatePromptResponse</actionName><actionType>generatePromptResponse</actionType></actionCalls>
-            </Flow>`,
-            'utf8'
-        );
-        fs.writeFileSync(
-            path.join(badDir, 'RunawayQueueable.cls'),
-            `public with sharing class RunawayQueueable implements Queueable {
-                public void execute(QueueableContext ctx) {
-                    ConnectApi.EinsteinLLM.generateMessagesForPromptTemplate('Sales_Prompt', null);
-                    System.enqueueJob(new RunawayQueueable());
-                }
-            }`,
-            'utf8'
-        );
-        const outMd = path.join(tmpBase, 'bad-diff.md');
-        const outJson = path.join(tmpBase, 'bad-diff.json');
+    runTest('MW-16: cicd-credit-diff BLOCKS samples by default (exit 1) and exits 0 under --mode advisory', () => {
+        const outMd = path.join(tmpBase, 'samples-enforce.md');
+        const outJson = path.join(tmpBase, 'samples-enforce.json');
         const res = spawnSync(
             process.execPath,
-            [CREDIT_DIFF, '--dir', badDir, '--output', outMd, '--json', outJson],
+            [CREDIT_DIFF, '--dir', path.join(REPO_ROOT, 'samples'), '--output', outMd, '--json', outJson],
             { encoding: 'utf8' }
         );
-        assert.notEqual(res.status, 0, 'Expected non-zero BLOCK exit code on leaky PR');
+        assert.equal(res.status, 1, 'Default mode on risky samples/ MUST exit 1');
         const report = JSON.parse(fs.readFileSync(outJson, 'utf8'));
         assert.equal(report.summary.verdict, 'BLOCK');
-        assert.notEqual(report.summary.exitCode, 0);
-        const md = fs.readFileSync(outMd, 'utf8');
-        assert.equal(md.includes('meterward-finops-credit-diff'), true);
+
+        const advJson = path.join(tmpBase, 'samples-advisory.json');
+        const advRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--dir', path.join(REPO_ROOT, 'samples'), '--mode', 'advisory', '--json', advJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(advRes.status, 0, '--mode advisory MUST exit 0 even when findings are BLOCK');
+        const advReport = JSON.parse(fs.readFileSync(advJson, 'utf8'));
+        assert.equal(advReport.summary.verdict, 'BLOCK');
+        assert.equal(advReport.summary.advisoryMode, true);
+        assert.equal(advReport.summary.exitCode, 0);
+    });
+
+    runTest('MW-16: True Before-vs-After Diff (--before-dir/--after-dir) covers zero, positive, negative, delete, rename & unknown volume', () => {
+        const riskyFlow = `<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+  <processType>AutoLaunchedFlow</processType>
+  <start><object>Case</object><triggerType>RecordAfterSave</triggerType></start>
+  <loops><name>L1</name><nextValueConnector><targetReference>P1</targetReference></nextValueConnector></loops>
+  <actionCalls><name>P1</name><actionName>CaseSummary</actionName><actionType>generatePromptResponse</actionType></actionCalls>
+</Flow>`;
+        const fixedFlow = `<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+  <processType>AutoLaunchedFlow</processType>
+  <actionCalls><name>Guard1</name><actionName>FinOpsGuardrailService</actionName><actionType>apex</actionType></actionCalls>
+</Flow>`;
+
+        // (a) Zero delta (unchanged risky file)
+        const zBefore = path.join(tmpBase, 'diff-zero-before');
+        const zAfter = path.join(tmpBase, 'diff-zero-after');
+        fs.mkdirSync(zBefore, { recursive: true });
+        fs.mkdirSync(zAfter, { recursive: true });
+        fs.writeFileSync(path.join(zBefore, 'Existing.flow-meta.xml'), riskyFlow, 'utf8');
+        fs.writeFileSync(path.join(zAfter, 'Existing.flow-meta.xml'), riskyFlow, 'utf8');
+        const zJson = path.join(tmpBase, 'diff-zero.json');
+        const zRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', zBefore, '--after-dir', zAfter, '--json', zJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(zRes.status, 0, 'Unchanged diff must exit 0');
+        const zRep = JSON.parse(fs.readFileSync(zJson, 'utf8'));
+        assert.equal(zRep.summary.netMonthlyDeltaCredits, 0);
+        assert.equal(zRep.summary.netMonthlyDeltaUsd, 0);
+        assert.equal(zRep.summary.verdict, 'PASS');
+
+        // (b) Positive delta (new leak added)
+        const pBefore = path.join(tmpBase, 'diff-pos-before');
+        const pAfter = path.join(tmpBase, 'diff-pos-after');
+        fs.mkdirSync(pBefore, { recursive: true });
+        fs.mkdirSync(pAfter, { recursive: true });
+        fs.writeFileSync(path.join(pAfter, 'NewLeak.flow-meta.xml'), riskyFlow, 'utf8');
+        const pJson = path.join(tmpBase, 'diff-pos.json');
+        const pRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', pBefore, '--after-dir', pAfter, '--json', pJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(pRes.status, 1, 'Adding new leak must BLOCK (exit 1)');
+        const pRep = JSON.parse(fs.readFileSync(pJson, 'utf8'));
+        assert.equal(pRep.summary.netMonthlyDeltaCredits > 0, true);
+        assert.equal(pRep.summary.netMonthlyDeltaUsd > 0, true);
+
+        // (c) Negative delta (fixed leak)
+        const nBefore = path.join(tmpBase, 'diff-neg-fix-before');
+        const nAfter = path.join(tmpBase, 'diff-neg-fix-after');
+        fs.mkdirSync(nBefore, { recursive: true });
+        fs.mkdirSync(nAfter, { recursive: true });
+        fs.writeFileSync(path.join(nBefore, 'FixMe.flow-meta.xml'), riskyFlow, 'utf8');
+        fs.writeFileSync(path.join(nAfter, 'FixMe.flow-meta.xml'), fixedFlow, 'utf8');
+        const nJson = path.join(tmpBase, 'diff-neg-fix.json');
+        const nRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', nBefore, '--after-dir', nAfter, '--json', nJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(nRes.status, 0, 'Fixing a leak must PASS (exit 0)');
+        const nRep = JSON.parse(fs.readFileSync(nJson, 'utf8'));
+        assert.equal(nRep.summary.netMonthlyDeltaCredits < 0, true, 'Fixed leak must produce NEGATIVE credit delta');
+        assert.equal(nRep.summary.netMonthlyDeltaUsd < 0, true, 'Fixed leak must produce NEGATIVE USD delta');
+        assert.equal(nRep.summary.resolvedFindingsCount > 0, true);
+
+        // (d) Negative delta via DELETION + Zero delta via RENAME
+        const drBefore = path.join(tmpBase, 'diff-dr-before');
+        const drAfter = path.join(tmpBase, 'diff-dr-after');
+        fs.mkdirSync(drBefore, { recursive: true });
+        fs.mkdirSync(drAfter, { recursive: true });
+        fs.writeFileSync(path.join(drBefore, 'DeletedLeak.flow-meta.xml'), riskyFlow, 'utf8');
+        fs.writeFileSync(path.join(drBefore, 'OldName.flow-meta.xml'), riskyFlow, 'utf8');
+        fs.writeFileSync(path.join(drAfter, 'NewName.flow-meta.xml'), riskyFlow, 'utf8');
+        const drJson = path.join(tmpBase, 'diff-dr.json');
+        const drRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', drBefore, '--after-dir', drAfter, '--json', drJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(drRes.status, 0, 'Deleting risky flow + pure rename must PASS (exit 0)');
+        const drRep = JSON.parse(fs.readFileSync(drJson, 'utf8'));
+        const deletedEntry = drRep.results.find((r) => r.changeType === 'DELETED');
+        const renamedEntry = drRep.results.find((r) => r.changeType === 'RENAMED');
+        assert.ok(deletedEntry, 'Must detect DELETED flow');
+        assert.ok(renamedEntry, 'Must detect RENAMED flow');
+        assert.equal(deletedEntry.netMonthlyDeltaCredits < 0, true, 'Deleted risky flow must have NEGATIVE net delta');
+        assert.equal(renamedEntry.netMonthlyDeltaCredits, 0, 'Pure rename must have 0 net delta');
+        assert.equal(drRep.summary.netMonthlyDeltaCredits < 0, true);
+
+        // (e) --monthly-volume unknown outputs monthlyDeltaUsd: null + per-1k-invocation risk
+        const uJson = path.join(tmpBase, 'diff-unknown-vol.json');
+        const uRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--dir', pAfter, '--monthly-volume', 'unknown', '--json', uJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(uRes.status, 1, 'BLOCK rule must still fire with unknown volume');
+        const uRep = JSON.parse(fs.readFileSync(uJson, 'utf8'));
+        assert.equal(uRep.summary.volumeBasis, 'UNKNOWN_VOLUME');
+        assert.equal(uRep.summary.monthlyVolume, null);
+        assert.equal(uRep.summary.netMonthlyDeltaUsd, null);
+        assert.equal(uRep.results[0].monthlyDeltaUsd, null);
+        assert.equal(uRep.results[0].per1kInvocationsNetDeltaCredits > 0, true);
+        assert.equal(uRep.results[0].per1kInvocationsNetDeltaUsd > 0, true);
+    });
+
+    runTest('MW-16: Real --git-diff <baseRef> compares git show <baseRef>:<path> vs working tree incl. D and R', () => {
+        const gitRepo = path.join(tmpBase, 'ephemeral-git-repo');
+        fs.mkdirSync(gitRepo, { recursive: true });
+        execFileSync('git', ['init'], { cwd: gitRepo, stdio: 'ignore' });
+        execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitRepo, stdio: 'ignore' });
+        execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitRepo, stdio: 'ignore' });
+
+        const riskyCls = `public with sharing class RiskyA {
+            @InvocableMethod
+            public static void run(List<String> ids) {
+                insert new Account(Name = 'Boom');
+            }
+        }`;
+        const renameCls = `public with sharing class RenameMe {
+            @InvocableMethod
+            public static void run(List<String> ids) {
+                insert new Account(Name = 'Renamed');
+            }
+        }`;
+        fs.writeFileSync(path.join(gitRepo, 'RiskyA.cls'), riskyCls, 'utf8');
+        fs.writeFileSync(path.join(gitRepo, 'RenameMe.cls'), renameCls, 'utf8');
+        execFileSync('git', ['add', '.'], { cwd: gitRepo, stdio: 'ignore' });
+        execFileSync('git', ['commit', '-m', 'base'], { cwd: gitRepo, stdio: 'ignore' });
+
+        // Delete RiskyA.cls and rename RenameMe.cls -> RenamedKeep.cls (identical content)
+        fs.unlinkSync(path.join(gitRepo, 'RiskyA.cls'));
+        fs.renameSync(path.join(gitRepo, 'RenameMe.cls'), path.join(gitRepo, 'RenamedKeep.cls'));
+        execFileSync('git', ['add', '-A'], { cwd: gitRepo, stdio: 'ignore' });
+
+        const gitJson = path.join(tmpBase, 'git-diff-out.json');
+        const res = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--git-diff', 'HEAD', '--json', gitJson],
+            { cwd: gitRepo, encoding: 'utf8' }
+        );
+        assert.equal(res.status, 0, `Deleting risky class + pure rename via --git-diff must exit 0, got ${res.status}: ${res.stderr}`);
+        const rep = JSON.parse(fs.readFileSync(gitJson, 'utf8'));
+        assert.equal(rep.summary.diffMode, 'GIT_DIFF');
+        assert.equal(rep.summary.netMonthlyDeltaCredits < 0, true, 'Git deletion must produce negative credit delta');
+        const del = rep.results.find((r) => r.changeType === 'DELETED');
+        const ren = rep.results.find((r) => r.changeType === 'RENAMED');
+        assert.ok(del, 'git diff must capture DELETED file');
+        assert.ok(ren, 'git diff -M must capture RENAMED file');
+        assert.equal(ren.netMonthlyDeltaCredits, 0, 'Git pure rename must have 0 net delta');
+    });
+
+    runTest('MW-17: Honest RULE-01 messaging & custom --rate-card <json> contract pricing on both CLI tools', () => {
+        const rcPath = path.join(tmpBase, 'custom-rate-card.json');
+        fs.writeFileSync(
+            rcPath,
+            JSON.stringify({
+                usdPerCredit: 0.002,
+                effectiveDate: '2026-12-01',
+                standardActionCredits: 20,
+                sandboxActionCredits: 16
+            }),
+            'utf8'
+        );
+
+        const fixtureDir = path.join(tmpBase, 'mw17-fixture');
+        fs.mkdirSync(fixtureDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(fixtureDir, 'FanoutFlow.flow-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?><Flow><processType>AutoLaunchedFlow</processType><start><object>Case</object><triggerType>RecordAfterSave</triggerType></start><actionCalls><name>A1</name><actionName>PromptX</actionName><actionType>generatePromptResponse</actionType></actionCalls></Flow>`,
+            'utf8'
+        );
+
+        // cicd-credit-diff default vs custom rate card
+        const defDiffJson = path.join(tmpBase, 'mw17-diff-default.json');
+        const custDiffJson = path.join(tmpBase, 'mw17-diff-custom.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--json', defDiffJson], { encoding: 'utf8' });
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fixtureDir, '--rate-card', rcPath, '--json', custDiffJson], {
+            encoding: 'utf8'
+        });
+
+        const defRep = JSON.parse(fs.readFileSync(defDiffJson, 'utf8'));
+        const custRep = JSON.parse(fs.readFileSync(custDiffJson, 'utf8'));
+        assert.equal(defRep.summary.rateCardStatus, 'ILLUSTRATIVE_LIST_PRICING_UNVERIFIED');
+        assert.equal(custRep.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        assert.equal(custRep.summary.rateCardEffectiveDate, '2026-12-01');
+        // 0.002 / 0.005 = 0.40x USD cost for exact same credit count
+        assert.equal(Math.round(custRep.summary.netMonthlyDeltaUsd * 100), Math.round(defRep.summary.netMonthlyDeltaUsd * 0.4 * 100));
+        const r1 = custRep.results[0].findings.find((f) => f.ruleId === 'RULE-01-UNFILTERED-DML-AI-FANOUT');
+        assert.ok(r1, 'Must emit RULE-01-UNFILTERED-DML-AI-FANOUT');
+        assert.equal(r1.title.includes('Unfiltered DML-to-AI Fan-Out Risk (Missing Entry Filter / ISCHANGED Guard)'), true);
+
+        // sf-credit-leak-scanner default vs custom rate card
+        const defScanJson = path.join(tmpBase, 'mw17-scan-default.json');
+        const custScanJson = path.join(tmpBase, 'mw17-scan-custom.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', fixtureDir, '--out', path.join(tmpBase, 'mw17-d.html'), '--json', defScanJson],
+            { encoding: 'utf8' }
+        );
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', fixtureDir, '--rate-card', rcPath, '--out', path.join(tmpBase, 'mw17-c.html'), '--json', custScanJson],
+            { encoding: 'utf8' }
+        );
+        const defScan = JSON.parse(fs.readFileSync(defScanJson, 'utf8'));
+        const custScan = JSON.parse(fs.readFileSync(custScanJson, 'utf8'));
+        assert.equal(defScan.rateCardStatus, 'ILLUSTRATIVE_LIST_PRICING_UNVERIFIED');
+        assert.equal(custScan.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        assert.equal(Math.round(custScan.estimatedMonthlyLeakUsd), Math.round(defScan.estimatedMonthlyLeakUsd * 0.4));
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {
-        const badOrgRes = spawnSync(
-            process.execPath,
-            [SCANNER, '--target-org', '-injected-flag'],
-            { encoding: 'utf8' }
-        );
+        const badOrgRes = spawnSync(process.execPath, [SCANNER, '--target-org', '-injected-flag'], { encoding: 'utf8' });
         assert.notEqual(badOrgRes.status, 0, 'Scanner must reject leading-hyphen --target-org');
 
         const spoofDir = path.join(tmpBase, 'spoof-guardrail-org');
@@ -173,11 +545,9 @@ try {
         );
         const nestedOut = path.join(tmpBase, 'nested', 'dir', 'spoof.html');
         const nestedJson = path.join(tmpBase, 'nested', 'dir', 'spoof.json');
-        execFileSync(
-            process.execPath,
-            [SCANNER, '--project-dir', spoofDir, '--out', nestedOut, '--json', nestedJson],
-            { encoding: 'utf8' }
-        );
+        execFileSync(process.execPath, [SCANNER, '--project-dir', spoofDir, '--out', nestedOut, '--json', nestedJson], {
+            encoding: 'utf8'
+        });
         assert.equal(fs.existsSync(nestedOut), true);
         const parsed = JSON.parse(fs.readFileSync(nestedJson, 'utf8'));
         assert.equal(parsed.inventory.hasGuardrailWrapper, false, 'Comment must NOT spoof guardrail presence');
@@ -185,11 +555,9 @@ try {
     });
 
     runTest('Red-Team regressions: cicd-credit-diff blocks comment exempt bypass, rejects bad git ref, and accepts checkBudgetBulk', () => {
-        const badRefRes = spawnSync(
-            process.execPath,
-            [CREDIT_DIFF, '--git-diff', '--output=/tmp/evil'],
-            { encoding: 'utf8' }
-        );
+        const badRefRes = spawnSync(process.execPath, [CREDIT_DIFF, '--git-diff', '--output=/tmp/evil'], {
+            encoding: 'utf8'
+        });
         assert.notEqual(badRefRes.status, 0, 'cicd-credit-diff must reject leading-dash --git-diff ref');
 
         const bypassDir = path.join(tmpBase, 'exempt-bypass-pr');
@@ -222,22 +590,20 @@ try {
             'utf8'
         );
         const safeJson = path.join(tmpBase, 'safe-bulk.json');
-        const safeRes = spawnSync(
-            process.execPath,
-            [CREDIT_DIFF, '--dir', safeBulkDir, '--json', safeJson],
-            { encoding: 'utf8' }
-        );
+        const safeRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', safeBulkDir, '--json', safeJson], {
+            encoding: 'utf8'
+        });
         assert.equal(safeRes.status, 0, `checkBudgetBulk guarded class should PASS, got ${safeRes.status}: ${safeRes.stderr}`);
         const parsedSafe = JSON.parse(fs.readFileSync(safeJson, 'utf8'));
         assert.equal(parsedSafe.summary.verdict, 'PASS');
         assert.equal(parsedSafe.summary.totalSandboxCredits, 0, 'PASS file must not inflate Sandbox risk credits');
+        assert.equal(parsedSafe.results[0].guardrailStatus, 'PROTECTED');
     });
 
     runTest('HTML Executive Report XSS escaping, SLDS 2 / Apple typography, print CSS, and zero external assets', () => {
         const xssDir = path.join(tmpBase, "xss'&org");
         fs.mkdirSync(path.join(xssDir, 'bots'), { recursive: true });
         fs.mkdirSync(path.join(xssDir, 'dataStreams'), { recursive: true });
-        // Metadata with quotes/ampersands/angle-bracket-like text and malicious payload in XML tag values
         fs.writeFileSync(
             path.join(xssDir, 'bots', 'EvilBot.botVersion-meta.xml'),
             `<BotVersion><status>Active</status><masterLabel>Bot "onload=alert(1)" &amp; 'xss'</masterLabel></BotVersion>`,
@@ -252,14 +618,12 @@ try {
         execFileSync(process.execPath, [SCANNER, '--project-dir', xssDir, '--out', outHtml], { encoding: 'utf8' });
         const html = fs.readFileSync(outHtml, 'utf8');
 
-        // Zero script injection or unescaped event handler attributes
         assert.equal(/<script\b/i.test(html), false, 'HTML report must contain zero <script> tags');
         assert.equal(html.includes('onclick="alert(1)"'), false, 'Malicious attribute payload must be HTML-escaped');
         assert.equal(html.includes('onload=alert(1)'), true, 'Escaped text content should still be visible');
         assert.equal(html.includes('&quot;onload=alert(1)&quot;'), true, 'Quotes inside metadata must be escaped to &quot;');
         assert.equal(html.includes('&#39;xss&#39;'), true, 'Single quotes must be escaped to &#39;');
         assert.equal(/https?:\/\//i.test(html), false, 'Self-contained HTML report must have zero external http/https URLs');
-        // Typography, tabular-nums, print CSS & responsive SVG checks
         assert.equal(html.includes('SF Pro Text'), true, 'Report should include Apple-grade SF Pro / system font stack');
         assert.equal(html.includes('font-variant-numeric: tabular-nums'), true, 'Report should use tabular-nums for financial metrics');
         assert.equal(html.includes('@page'), true, 'Report should define print @page margins');
@@ -270,7 +634,6 @@ try {
     runTest('cicd-credit-diff DataStream, GenAiFunction, PromptTemplate, XML comments, and --strict mode checks', () => {
         const edgeDir = path.join(tmpBase, 'cicd-edge-pr');
         fs.mkdirSync(edgeDir, { recursive: true });
-        // Commented-out loop & DataStream FULL_REFRESH should NOT cause false positives
         fs.writeFileSync(
             path.join(edgeDir, 'CleanCommented.flow-meta.xml'),
             `<Flow>
@@ -292,7 +655,6 @@ try {
         const cleanRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', edgeDir], { encoding: 'utf8' });
         assert.equal(cleanRes.status, 0, `Commented XML should PASS cleanly, got ${cleanRes.status}: ${cleanRes.stderr}`);
 
-        // Aggressive DataStream FULL_REFRESH must BLOCK
         const badStreamDir = path.join(tmpBase, 'bad-stream-pr');
         fs.mkdirSync(badStreamDir, { recursive: true });
         fs.writeFileSync(
@@ -301,16 +663,13 @@ try {
             'utf8'
         );
         const badStreamJson = path.join(tmpBase, 'bad-stream.json');
-        const badStreamRes = spawnSync(
-            process.execPath,
-            [CREDIT_DIFF, '--dir', badStreamDir, '--json', badStreamJson],
-            { encoding: 'utf8' }
-        );
+        const badStreamRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', badStreamDir, '--json', badStreamJson], {
+            encoding: 'utf8'
+        });
         assert.notEqual(badStreamRes.status, 0, 'Aggressive FULL_REFRESH DataStream must BLOCK');
         const streamReport = JSON.parse(fs.readFileSync(badStreamJson, 'utf8'));
         assert.equal(streamReport.results[0].findings[0].ruleId, 'RULE-03-AGGRESSIVE-DATASTREAM');
 
-        // --strict turns WARN into non-zero exit code (guarded GenAiFunction produces WARN)
         const warnDir = path.join(tmpBase, 'warn-strict-pr');
         fs.mkdirSync(warnDir, { recursive: true });
         fs.writeFileSync(
@@ -322,18 +681,52 @@ try {
             </GenAiFunction>`,
             'utf8'
         );
-        const nonStrictRes = spawnSync(
-            process.execPath,
-            [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999'],
-            { encoding: 'utf8' }
-        );
+        const nonStrictRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999'], {
+            encoding: 'utf8'
+        });
         assert.equal(nonStrictRes.status, 0, 'WARN should exit 0 without --strict');
-        const strictRes = spawnSync(
-            process.execPath,
-            [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999', '--strict'],
-            { encoding: 'utf8' }
-        );
+        const strictRes = spawnSync(process.execPath, [CREDIT_DIFF, '--dir', warnDir, '--block-usd', '999999', '--strict'], {
+            encoding: 'utf8'
+        });
         assert.notEqual(strictRes.status, 0, 'WARN should exit non-zero under --strict');
+    });
+
+    runTest('MW-21: static-security-audit check #8 catches Runtime User allowCreate=true on FinOps_Circuit_Trip__e and passes when removed', () => {
+        const badRepo = path.join(tmpBase, 'sod-fail-repo');
+        const badPermDir = path.join(badRepo, 'force-app', 'main', 'default', 'permissionsets');
+        fs.mkdirSync(badPermDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(badPermDir, 'FinOps_Guard_Runtime_User.permissionset-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?>
+<PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
+  <objectPermissions>
+    <allowCreate>true</allowCreate>
+    <object>FinOps_Circuit_Trip__e</object>
+  </objectPermissions>
+</PermissionSet>`,
+            'utf8'
+        );
+        const failRes = runStaticSecurityAudit(badRepo);
+        assert.equal(failRes.failures.some((f) => f.includes('[SEPARATION-OF-DUTIES]')), true, 'Check #8 must catch allowCreate=true on FinOps_Circuit_Trip__e');
+
+        const goodRepo = path.join(tmpBase, 'sod-pass-repo');
+        const goodPermDir = path.join(goodRepo, 'force-app', 'main', 'default', 'permissionsets');
+        fs.mkdirSync(goodPermDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(goodPermDir, 'FinOps_Guard_Runtime_User.permissionset-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?>
+<PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
+  <objectPermissions>
+    <allowCreate>true</allowCreate>
+    <object>FinOps_Usage_Pulse__e</object>
+  </objectPermissions>
+</PermissionSet>`,
+            'utf8'
+        );
+        const passRes = runStaticSecurityAudit(goodRepo);
+        assert.equal(passRes.failures.length, 0, `Expected 0 failures on compliant PermSet, got: ${passRes.failures.join('; ')}`);
+        assert.equal(passRes.checks.length, 8);
+        assert.equal(passRes.checks[7].includes('PASS'), true);
     });
 
     console.log(`\nCLI Suite Result: ${passed} passed, ${process.exitCode ? 'FAILURES DETECTED' : '0 failed'}`);

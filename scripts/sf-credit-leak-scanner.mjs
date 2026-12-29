@@ -2,19 +2,23 @@
 /**
  * sf-credit-leak-scanner.mjs
  * ============================================================================
- * 60-Second Salesforce Agentforce & Data 360 Credit Leak Scanner
- * License: MIT | Dependencies: ZERO (Node.js >= 18 built-ins only)
+ * Salesforce Agentforce & Data 360 Credit Leak Scanner (v2.5.1)
+ * License: MIT — see LICENSE-MIT-CLI.txt (covers standalone CLI diagnostic
+ *          utilities ONLY; force-app/ 2GP managed package is proprietary under
+ *          separate license).
+ * Dependencies: ZERO (Node.js >= 20 built-ins only)
  * Security Architecture: 100% Local Zero-Egress, Strictly Read-Only
  *
  * ZERO-EGRESS GUARANTEE:
  *   This file does NOT import http, https, net, tls, dns, dgram, or use the Fetch API.
  *   All analysis runs locally on your workstation or via read-only local `sf` CLI
  *   queries against your own authenticated Salesforce org. Zero bytes ever leave
- *   your environment.
+ *   your environment to MeterWard/Clock & Comet servers.
  *
  * Usage:
  *   node sf-credit-leak-scanner.mjs --demo
  *   node sf-credit-leak-scanner.mjs --project-dir ./force-app
+ *   node sf-credit-leak-scanner.mjs --project-dir ./my-org --rate-card ./rates.json
  *   node sf-credit-leak-scanner.mjs --target-org my-sandbox
  *   node sf-credit-leak-scanner.mjs --target-org prod-ro --project-dir ./force-app --out audit.html
  * ============================================================================
@@ -25,20 +29,93 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const VERSION = '1.2.0';
+const VERSION = '2.5.1';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SHARED_DEMO_SNAPSHOT_PATH = path.resolve(__dirname, '..', 'samples', 'shared-demo-snapshot.json');
 
-// Official Salesforce 2026 Flex Credit & Data 360 Rate Card Benchmarks
-const RATE_CARD = Object.freeze({
+// Default Illustrative Salesforce List-Price Benchmarks (unverified until customer supplies --rate-card)
+const DEFAULT_RATE_CARD = Object.freeze({
   packSizeCredits: 100_000,
   packPriceUsd: 500,
-  usdPerCredit: 0.005, // USD 500 / 100,000 Flex Credits
-  standardActionCredits: 20, // USD 0.10 per standard Agentforce action
-  voiceActionCredits: 30, // USD 0.15 per voice Agentforce action
-  sandboxActionCredits: 16, // USD 0.08 per sandbox Agentforce action (unmonitored by Digital Wallet)
-  simpleActionCredits: 2, // USD 0.01 baseline before 10x Trigger/Flow escalation
-  escalationMultiplier: 10 // USD 0.01 -> USD 0.10 (2 -> 20 Flex Credits)
+  usdPerCredit: 0.005, // USD 500 / 100,000 Flex Credits (list reference)
+  standardActionCredits: 20, // Standard Agentforce action (prod list)
+  voiceActionCredits: 30, // Applicable voice Agentforce action (prod list; voice may also meter per-minute)
+  sandboxActionCredits: 16, // Sandbox Agentforce action (shared tenant entitlement)
+  registeredExternalSimpleActionCredits: 2, // Registered external/third-party simple action metering where applicable
+  effectiveDate: '2026-11-30',
+  rateCardStatus: 'ILLUSTRATIVE_LIST_PRICING_UNVERIFIED',
+  source: 'Default Public Salesforce List Reference (Not Contracted Net Pricing)'
 });
+
+// Core MeterWard 2GP framework files classified as EXEMPT_FRAMEWORK (not customer workloads)
+const CORE_FRAMEWORK_FILES = new Set([
+  'agentkillswitchhelper.cls',
+  'agentkillswitchqueueable.cls',
+  'agentkillswitchverifier.cls',
+  'botactivationresult.cls',
+  'cfochargebackmodelhelper.cls',
+  'cfochargebackqueueable.cls',
+  'cfochargebackrolluphelper.cls',
+  'connectapibotactivationgateway.cls',
+  'defaultsqlquerygateway.cls',
+  'digitalwallettelemetryhelper.cls',
+  'digitalwallettelemetryservice.cls',
+  'finopsagentcircuitcarddto.cls',
+  'finopsalertdeliveryhelper.cls',
+  'finopsalertdispatcher.cls',
+  'finopsalertitemdto.cls',
+  'finopsanomalywatchdogscheduler.cls',
+  'finopsauditlogdto.cls',
+  'finopsbudgetcounterhelper.cls',
+  'finopschargebackmatrixdto.cls',
+  'finopschargebackrowdto.cls',
+  'finopscircuitactiondto.cls',
+  'finopscircuittriptrigger.trigger',
+  'finopscircuittriptriggerhandler.cls',
+  'finopscommandaudithelper.cls',
+  'finopscommandcircuithelper.cls',
+  'finopscommandcontroller.cls',
+  'finopscommandfinancehelper.cls',
+  'finopscommandsummarydto.cls',
+  'finopscommandsummaryhelper.cls',
+  'finopsdisputepacketdto.cls',
+  'finopsguardrailcachehelper.cls',
+  'finopsguardrailcontrolhelper.cls',
+  'finopsguardraildecisionhelper.cls',
+  'finopsguardrailevaluator.cls',
+  'finopsguardrailfacade.cls',
+  'finopsguardrailpolicyhelper.cls',
+  'finopsguardrailruntimehelper.cls',
+  'finopsguardrailservice.cls',
+  'finopsinvoicediscrepancydto.cls',
+  'finopspostinstallhandler.cls',
+  'finopsreadinessitemdto.cls',
+  'finopsstoragehealthdto.cls',
+  'finopsstorageretentionbatch.cls',
+  'finopsstorageretentionscheduler.cls',
+  'finopsusagepulsetrigger.trigger',
+  'finopsusagepulsetriggerhandler.cls',
+  'finopswalletcarddto.cls',
+  'finopswatchdoghelper.cls',
+  'ibotactivationgateway.cls',
+  'invoicedisputeaudithelper.cls',
+  'invoicedisputeauditservice.cls',
+  'invoicedisputeevidencehelper.cls',
+  'isqlquerygateway.cls',
+  'meterward_budget_check_subflow.flow-meta.xml'
+]);
+
+const SF_METADATA_FILE_REGEX =
+  /(\.flow-meta\.xml|\.cls|\.trigger|\.botversion-meta\.xml|\.bot-meta\.xml|\.genaifunction-meta\.xml|\.genaiplugin-meta\.xml|\.genaiplannerbundle-meta\.xml|\.prompttemplate-meta\.xml|\.datastream-meta\.xml|-meta\.xml|datastream[^/\\]*\.xml|calcinsight[^/\\]*\.xml|calculatedinsight[^/\\]*\.xml|dataspace[^/\\]*\.xml|tenantconsumptionalert[^/\\]*\.xml)$/i;
+
+const GUARDRAIL_INVOCATION_REGEX =
+  /\b(FinOpsGuardrailService\s*\.\s*(?:checkBudget|checkBudgetBulk|evaluateGuardrail)|FinOpsGuardrailFacade\s*\.\s*(?:checkBudget|evaluateGuardrail)|MeterWard_Budget_Check_Subflow|FinOps_Guardrail_Check|evaluateGuardrail|enforceCreditCap)\b/i;
+
+const FLOW_GUARDRAIL_XML_REGEX =
+  /<actionName>[^<]*(FinOpsGuardrail|FinOpsGuardrailFacade|evaluateGuardrail|FinOps_Guardrail)[^<]*<\/actionName>|<flowName>[^<]*(FinOps_Guardrail|MeterWard_Budget_Check)[^<]*<\/flowName>/i;
 
 // ANSI terminal colors (auto-disabled if NO_COLOR is set or non-TTY)
 const USE_COLOR = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
@@ -59,11 +136,13 @@ function sleep(ms) {
 }
 
 function formatNumber(n) {
-  return new Intl.NumberFormat('en-US').format(Math.round(Number(n) || 0));
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return 'N/A';
+  return new Intl.NumberFormat('en-US').format(Math.round(Number(n)));
 }
 
 function formatUsd(amount) {
-  const val = Math.round(Number(amount) || 0);
+  if (amount === null || amount === undefined || Number.isNaN(Number(amount))) return 'N/A';
+  const val = Math.round(Number(amount));
   return `USD ${new Intl.NumberFormat('en-US').format(val)}`;
 }
 
@@ -76,11 +155,54 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function loadRateCard(rateCardPath) {
+  if (!rateCardPath) {
+    return { ...DEFAULT_RATE_CARD };
+  }
+  const absPath = path.resolve(rateCardPath);
+  if (!fs.existsSync(absPath)) {
+    throw new Error(`Rate card JSON file not found: ${absPath}`);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+  } catch (err) {
+    throw new Error(`Invalid JSON in --rate-card "${absPath}": ${err.message}`);
+  }
+  const packSizeCredits = Number(raw.packSizeCredits ?? DEFAULT_RATE_CARD.packSizeCredits);
+  const packPriceUsd = Number(raw.packPriceUsd ?? DEFAULT_RATE_CARD.packPriceUsd);
+  const usdPerCredit =
+    raw.usdPerCredit !== undefined
+      ? Number(raw.usdPerCredit)
+      : packSizeCredits > 0
+        ? packPriceUsd / packSizeCredits
+        : DEFAULT_RATE_CARD.usdPerCredit;
+
+  if (!Number.isFinite(usdPerCredit) || usdPerCredit <= 0) {
+    throw new Error(`Invalid usdPerCredit in --rate-card "${absPath}". Must be a positive number.`);
+  }
+
+  return {
+    packSizeCredits: Number.isFinite(packSizeCredits) && packSizeCredits > 0 ? packSizeCredits : DEFAULT_RATE_CARD.packSizeCredits,
+    packPriceUsd: Number.isFinite(packPriceUsd) && packPriceUsd > 0 ? packPriceUsd : usdPerCredit * 100_000,
+    usdPerCredit,
+    standardActionCredits: Number(raw.standardActionCredits ?? DEFAULT_RATE_CARD.standardActionCredits),
+    voiceActionCredits: Number(raw.voiceActionCredits ?? DEFAULT_RATE_CARD.voiceActionCredits),
+    sandboxActionCredits: Number(raw.sandboxActionCredits ?? DEFAULT_RATE_CARD.sandboxActionCredits),
+    registeredExternalSimpleActionCredits: Number(
+      raw.registeredExternalSimpleActionCredits ?? DEFAULT_RATE_CARD.registeredExternalSimpleActionCredits
+    ),
+    effectiveDate: String(raw.effectiveDate || 'UNSPECIFIED'),
+    rateCardStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+    source: path.basename(absPath)
+  };
+}
+
 function printHelp() {
   console.log(`
-${c.bold}${c.cyan}60-Second Salesforce Credit Leak Scanner v${VERSION}${c.reset}
+${c.bold}${c.cyan}Salesforce Credit Leak Scanner v${VERSION}${c.reset}
 100% Local Zero-Egress FinOps Audit for Salesforce Agentforce & Data 360
-License: MIT | Zero npm dependencies | Strictly Read-Only
+License: MIT (CLI utilities only — see LICENSE-MIT-CLI.txt) | Zero npm dependencies | Strictly Read-Only
 
 ${c.bold}USAGE:${c.reset}
   node sf-credit-leak-scanner.mjs --demo [options]
@@ -89,8 +211,8 @@ ${c.bold}USAGE:${c.reset}
   node sf-credit-leak-scanner.mjs --target-org <alias> --project-dir <path> [options]
 
 ${c.bold}MODES:${c.reset}
-  --demo                 Run a realistic 2-second simulated mid-market org diagnostic
-                         (no Salesforce org connection required).
+  --demo                 Load deterministic synthetic sample (samples/shared-demo-snapshot.json,
+                         clearly labeled SYNTHETIC_DEMO_ILLUSTRATIVE; no org connection required).
   --project-dir <path>   Statically scan a local SFDX repository (Flows, Apex Triggers,
                          Apex Classes, BotVersions, GenAiPlannerBundles, Data Streams,
                          Calculated Insights, and Data Space mappings).
@@ -98,6 +220,8 @@ ${c.bold}MODES:${c.reset}
                          against an authenticated Salesforce org alias or username.
 
 ${c.bold}OPTIONS:${c.reset}
+  --rate-card <json>     Optional contracted rate-card JSON (usdPerCredit, effectiveDate, action credits).
+                         When omitted, estimates are marked ILLUSTRATIVE_LIST_PRICING_UNVERIFIED.
   --out <file>           Output path for the self-contained HTML report
                          (default: ./credit-leak-audit-report.html).
   --json <file>          Optional path to write structured JSON findings.
@@ -108,6 +232,7 @@ ${c.bold}OPTIONS:${c.reset}
 ${c.bold}EXAMPLES:${c.reset}
   node sf-credit-leak-scanner.mjs --demo --out SAMPLE_CREDIT_LEAK_REPORT.html
   node sf-credit-leak-scanner.mjs --project-dir ./force-app --out sfdx-audit.html
+  node sf-credit-leak-scanner.mjs --project-dir ./my-org --rate-card ./contract-rates.json --json audit.json
   node sf-credit-leak-scanner.mjs --target-org prod-readonly --json audit.json
 `);
 }
@@ -117,6 +242,7 @@ function parseArgs(argv) {
     demo: false,
     projectDir: null,
     targetOrg: null,
+    rateCardPath: null,
     outFile: 'credit-leak-audit-report.html',
     jsonFile: null,
     noDelay: false,
@@ -148,6 +274,9 @@ function parseArgs(argv) {
     } else if (arg === '--target-org' || arg === '-o') {
       opts.targetOrg = requireOptionValue(argv, i, arg);
       i += 1;
+    } else if (arg === '--rate-card') {
+      opts.rateCardPath = requireOptionValue(argv, i, '--rate-card');
+      i += 1;
     } else if (arg === '--out') {
       opts.outFile = requireOptionValue(argv, i, '--out');
       i += 1;
@@ -162,7 +291,7 @@ function parseArgs(argv) {
 }
 
 // ============================================================================
-// SAFE LOCAL FILE SYSTEM SCANNER (--project-dir)
+// XML STRUCTURAL WELL-FORMEDNESS VALIDATOR & SAFE LOCAL FILE SCANNER
 // ============================================================================
 
 const SKIP_DIRS = new Set([
@@ -176,13 +305,67 @@ const SKIP_DIRS = new Set([
   '.vscode'
 ]);
 
-function walkFiles(dirPath, collected = []) {
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+function validateXmlStructure(content) {
+  const trimmed = String(content || '').trim();
+  if (!trimmed || !trimmed.startsWith('<')) return false;
+  const cleaned = trimmed
+    .replace(/<\?[\s\S]*?\?>/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+    .trim();
+  if (!cleaned.startsWith('<')) return false;
+
+  const tagRegex = /<\/?([a-zA-Z_][\w:.-]*)(?:\s+[^<>]*)?(\/?)>/g;
+  const stack = [];
+  let lastIndex = 0;
+  let rootClosed = false;
+  let tagCount = 0;
+  let match;
+  while ((match = tagRegex.exec(cleaned)) !== null) {
+    const between = cleaned.slice(lastIndex, match.index);
+    if (between.includes('<')) return false;
+    if (rootClosed) return false;
+    const full = match[0];
+    const tagName = match[1];
+    const isClosing = full.startsWith('</');
+    const isSelfClosing = match[2] === '/';
+    tagCount += 1;
+
+    if (isClosing) {
+      if (stack.length === 0 || stack[stack.length - 1] !== tagName) return false;
+      stack.pop();
+      if (stack.length === 0) rootClosed = true;
+    } else if (!isSelfClosing) {
+      stack.push(tagName);
+    } else if (stack.length === 0) {
+      rootClosed = true;
+    }
+    lastIndex = tagRegex.lastIndex;
+  }
+
+  const trailing = cleaned.slice(lastIndex);
+  if (trailing.includes('<') || trailing.trim().length > 0) return false;
+  return tagCount > 0 && stack.length === 0 && rootClosed;
+}
+
+function walkFilesSafe(dirPath, collected = [], walkState = { accessDenied: false, errors: [] }) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+      walkState.accessDenied = true;
+    }
+    walkState.errors.push(`${dirPath}: ${err.message}`);
+    return collected;
+  }
+
   for (const entry of entries) {
     if (SKIP_DIRS.has(entry.name)) continue;
     const fullPath = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
-      walkFiles(fullPath, collected);
+      walkFilesSafe(fullPath, collected, walkState);
     } else if (entry.isFile()) {
       collected.push(fullPath);
     }
@@ -190,13 +373,16 @@ function walkFiles(dirPath, collected = []) {
   return collected;
 }
 
-function readSafeUtf8(filePath) {
+function readSafeUtf8Detailed(filePath) {
   try {
     const stat = fs.statSync(filePath);
-    if (stat.size > 5 * 1024 * 1024) return ''; // skip files > 5MB
-    return fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return '';
+    if (stat.size > 5 * 1024 * 1024) {
+      return { ok: false, accessDenied: false, error: 'File exceeds 5MB scan safety limit' };
+    }
+    return { ok: true, accessDenied: false, content: fs.readFileSync(filePath, 'utf8') };
+  } catch (err) {
+    const denied = Boolean(err && (err.code === 'EACCES' || err.code === 'EPERM'));
+    return { ok: false, accessDenied: denied, error: err ? err.message : 'Read failed' };
   }
 }
 
@@ -212,25 +398,75 @@ function stripCommentsForGuardrailCheck(content, filePath) {
     .replace(/<description>[\s\S]*?<\/description>/gi, ' ');
 }
 
+function isCoreFrameworkFile(filePath) {
+  return CORE_FRAMEWORK_FILES.has(path.basename(filePath).toLowerCase());
+}
+
+function isTestApexClass(content, filePath) {
+  const base = path.basename(filePath).toLowerCase();
+  return base.endsWith('.cls') && (/@isTest\b/i.test(content) || base.endsWith('test.cls'));
+}
+
+function hasExecutableGuardrailCall(executable, filePath) {
+  const lower = String(filePath || '').toLowerCase();
+  if (lower.endsWith('.flow-meta.xml')) {
+    return FLOW_GUARDRAIL_XML_REGEX.test(executable);
+  }
+  if (lower.endsWith('.cls') || lower.endsWith('.trigger')) {
+    return GUARDRAIL_INVOCATION_REGEX.test(executable);
+  }
+  return GUARDRAIL_INVOCATION_REGEX.test(executable) || FLOW_GUARDRAIL_XML_REGEX.test(executable);
+}
+
 function scanLocalProject(projectDir) {
   const resolved = path.resolve(projectDir);
-  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
-    throw new Error(`Project directory does not exist or is not a folder: ${resolved}`);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Project directory does not exist: ${resolved}`);
+  }
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+      return buildAccessDeniedInventory(resolved, err.message);
+    }
+    throw err;
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Project path is not a folder: ${resolved}`);
   }
 
-  const allFiles = walkFiles(resolved);
+  const walkState = { accessDenied: false, errors: [] };
+  const allFiles = walkFilesSafe(resolved, [], walkState);
   const rel = (f) => path.relative(resolved, f).replace(/\\/g, '/');
 
   const inventory = {
     sourceType: 'SFDX Local Metadata Scan',
+    scanMode: 'LOCAL_REPO',
     targetLabel: resolved,
     isSandbox: false,
     filesScanned: allFiles.length,
+    sfMetadataFilesDiscovered: 0,
+    parseableSfFiles: 0,
+    customerWorkloadFiles: 0,
+    malformedXmlFiles: [],
+    unreadableFiles: [],
+    accessDenied: walkState.accessDenied,
     activeBots: [],
+    protectedBots: [],
     unwrappedBots: [],
+    unverifiedBots: [],
     genAiFunctions: [],
     hasGuardrailWrapper: false,
     guardrailArtifacts: [],
+    resources: [],
+    resourceCoverage: {
+      protected: 0,
+      unprotected: 0,
+      unverified: 0,
+      exemptFramework: 0,
+      testClasses: 0
+    },
     trap10xFlows: [],
     trap10xTriggers: [],
     trap10xApex: [],
@@ -240,138 +476,360 @@ function scanLocalProject(projectDir) {
     aggressiveCalculatedInsights: [],
     dataSpaces: [],
     usageEventMapped: false,
+    orgTelemetryAvailable: false,
     notes: []
   };
 
-  const guardrailRegex = /\b(FinOpsGuardrailService|checkBudget|checkBudgetBulk|FinOps_Circuit_State__c|FinOps_Budget_Policy__mdt|CircuitBreaker|enforceCreditCap|HardCreditCap)\b/i;
+  if (walkState.errors.length > 0) {
+    for (const errMsg of walkState.errors) {
+      inventory.notes.push(`Directory read warning: ${errMsg}`);
+    }
+  }
 
-  // Pass 1: Detect whether any FinOps Guardrail / Circuit-Breaker wrapper exists in executable code (comments stripped)
+  // Filter Salesforce metadata & Apex files and validate readability / XML structure
+  const parsedFiles = [];
+  const protectedTargetsByName = new Set();
+
   for (const file of allFiles) {
-    if (/\.(cls|trigger|flow-meta\.xml)$/i.test(file)) {
-      const executable = stripCommentsForGuardrailCheck(readSafeUtf8(file), file);
-      if (guardrailRegex.test(executable)) {
+    const lower = file.toLowerCase();
+    if (!SF_METADATA_FILE_REGEX.test(lower)) continue;
+    inventory.sfMetadataFilesDiscovered += 1;
+    const relPath = rel(file);
+    const readRes = readSafeUtf8Detailed(file);
+    if (!readRes.ok) {
+      if (readRes.accessDenied) inventory.accessDenied = true;
+      inventory.unreadableFiles.push(relPath);
+      inventory.notes.push(`Unreadable file skipped (${relPath}): ${readRes.error}`);
+      continue;
+    }
+
+    const content = readRes.content;
+    if (lower.endsWith('.xml')) {
+      if (!validateXmlStructure(content)) {
+        inventory.malformedXmlFiles.push(relPath);
+        inventory.notes.push(`Malformed XML skipped (not counted as valid metadata): ${relPath}`);
+        continue;
+      }
+    }
+
+    inventory.parseableSfFiles += 1;
+    const executable = stripCommentsForGuardrailCheck(content, file);
+    parsedFiles.push({ file, lower, relPath, content, executable });
+
+    // Record concrete guardrail definitions/invocations (without assuming global org protection!)
+    if (/\.(cls|trigger|flow-meta\.xml)$/i.test(file) && hasExecutableGuardrailCall(executable, file)) {
+      inventory.hasGuardrailWrapper = true;
+      inventory.guardrailArtifacts.push(relPath);
+      const baseNoExt = path
+        .basename(file)
+        .replace(/\.(cls|trigger|flow-meta\.xml)$/i, '')
+        .toLowerCase();
+      protectedTargetsByName.add(baseNoExt);
+    }
+    if (isCoreFrameworkFile(file) && /\.(cls|flow-meta\.xml)$/i.test(file)) {
+      const baseLower = path.basename(file).toLowerCase();
+      if (baseLower === 'finopsguardrailservice.cls' || baseLower === 'finopsguardrailfacade.cls' || baseLower === 'meterward_budget_check_subflow.flow-meta.xml') {
         inventory.hasGuardrailWrapper = true;
-        inventory.guardrailArtifacts.push(rel(file));
+        if (!inventory.guardrailArtifacts.includes(relPath)) {
+          inventory.guardrailArtifacts.push(relPath);
+        }
+        protectedTargetsByName.add(baseLower.replace(/\.(cls|flow-meta\.xml)$/i, ''));
       }
     }
   }
 
-  // Pass 2: Inspect all 5 FinOps credit leak vectors
-  for (const file of allFiles) {
-    const lower = file.toLowerCase();
-    const relPath = rel(file);
-    const content = readSafeUtf8(file);
-    const executable = stripCommentsForGuardrailCheck(content, file);
+  // Pass 2: Per-resource inspection (ZERO global class-name inference!)
+  for (const entry of parsedFiles) {
+    const { file, lower, relPath, content, executable } = entry;
+
+    // Classify MeterWard Core Framework & Apex Tests distinctly first
+    if (isCoreFrameworkFile(file)) {
+      inventory.resourceCoverage.exemptFramework += 1;
+      inventory.resources.push({
+        name: path.basename(file),
+        kind: lower.endsWith('.flow-meta.xml') ? 'Flow (Framework)' : lower.endsWith('.trigger') ? 'ApexTrigger (Framework)' : 'ApexClass (Framework)',
+        file: relPath,
+        coverageStatus: 'EXEMPT_FRAMEWORK',
+        highFrequencyPattern: false,
+        evidence: 'Core MeterWard FinOps framework artifact (not customer workload).'
+      });
+      continue;
+    }
+
+    if (isTestApexClass(content, file)) {
+      inventory.resourceCoverage.testClasses += 1;
+      inventory.resources.push({
+        name: path.basename(file, '.cls'),
+        kind: 'ApexClass (Test)',
+        file: relPath,
+        coverageStatus: 'TEST_CLASS',
+        highFrequencyPattern: false,
+        evidence: '@IsTest class (not production runtime entrypoint; NOT labeled PROTECTED).'
+      });
+      continue;
+    }
 
     // (a) Active BotVersion / GenAiPlannerBundle / GenAiFunction
     if (
       lower.endsWith('.botversion-meta.xml') ||
       lower.endsWith('.bot-meta.xml') ||
-      lower.includes('genaiplanner') ||
+      (lower.includes('genaiplanner') && lower.endsWith('.xml')) ||
       lower.endsWith('.genaifunction-meta.xml') ||
       lower.endsWith('.genaiplugin-meta.xml')
     ) {
+      inventory.customerWorkloadFiles += 1;
       const isInactive = /<status>\s*(Inactive|InActive|Obsolete)\s*<\/status>/i.test(content);
-      const nameMatch = content.match(/<(?:masterLabel|developerName|fullName)>([^<]+)<\/(?:masterLabel|developerName|fullName)>/i);
+      const nameMatch = content.match(
+        /<(?:masterLabel|developerName|fullName)>([^<]+)<\/(?:masterLabel|developerName|fullName)>/i
+      );
       const label = nameMatch ? nameMatch[1].trim() : path.basename(file);
-      const hasGuard = guardrailRegex.test(executable);
 
-      if (lower.endsWith('.genaifunction-meta.xml')) {
-        inventory.genAiFunctions.push({ name: label, file: relPath, guarded: hasGuard });
-      } else if (!isInactive) {
-        const botRec = { name: label, file: relPath, guarded: hasGuard };
-        inventory.activeBots.push(botRec);
-        if (!hasGuard) inventory.unwrappedBots.push(botRec);
+      // Per-resource guardrail check: direct call OR invocationTarget/flow/action pointing to a verified protected artifact
+      let hasGuard = hasExecutableGuardrailCall(executable, file);
+      let guardEvidence = hasGuard
+        ? 'Direct guardrail reference found in executable definition.'
+        : 'No guardrail call detected in this resource or its bound targets.';
+
+      if (!hasGuard) {
+        const refMatches = [
+          ...executable.matchAll(/<(?:invocationTarget|actionName|flowName|botInvocation|targetReference)>([^<]+)<\/(?:invocationTarget|actionName|flowName|botInvocation|targetReference)>/gi)
+        ];
+        for (const m of refMatches) {
+          const targetName = m[1].trim().toLowerCase();
+          if (protectedTargetsByName.has(targetName)) {
+            hasGuard = true;
+            guardEvidence = `Bound target "${m[1].trim()}" verified as instrumented with FinOps guardrail.`;
+            break;
+          }
+        }
       }
+
+      const coverageStatus = hasGuard ? 'PROTECTED' : 'UNPROTECTED';
+      if (lower.endsWith('.genaifunction-meta.xml')) {
+        inventory.genAiFunctions.push({ name: label, file: relPath, guarded: hasGuard, coverageStatus, evidence: guardEvidence });
+        if (hasGuard) inventory.resourceCoverage.protected += 1;
+        else inventory.resourceCoverage.unprotected += 1;
+        inventory.resources.push({
+          name: label,
+          kind: 'GenAiFunction',
+          file: relPath,
+          coverageStatus,
+          highFrequencyPattern: false,
+          evidence: guardEvidence
+        });
+      } else if (!isInactive) {
+        const botRec = { name: label, file: relPath, guarded: hasGuard, coverageStatus, evidence: guardEvidence };
+        inventory.activeBots.push(botRec);
+        if (hasGuard) {
+          inventory.protectedBots.push(botRec);
+          inventory.resourceCoverage.protected += 1;
+        } else {
+          inventory.unwrappedBots.push(botRec);
+          inventory.resourceCoverage.unprotected += 1;
+        }
+        inventory.resources.push({
+          name: label,
+          kind: lower.includes('genaiplanner') ? 'GenAiPlanner' : 'BotVersion',
+          file: relPath,
+          coverageStatus,
+          highFrequencyPattern: false,
+          evidence: guardEvidence
+        });
+      }
+      continue;
     }
 
-    // (b1) Flows exposed to 10x Trap (USD 0.01 -> USD 0.10) & loops
+    // (b1) Flows exposed to Unfiltered DML-to-AI Fan-Out / Loops
     if (lower.endsWith('.flow-meta.xml')) {
+      inventory.customerWorkloadFiles += 1;
       const isActive = !/<status>\s*(Draft|Obsolete|InvalidDraft)\s*<\/status>/i.test(content);
       const isRecordTriggered = /<triggerType>\s*(RecordAfterSave|RecordBeforeSave|RecordBeforeDelete)\s*<\/triggerType>/i.test(content);
+      const hasEntryFilters = /<filters>[\s\S]*?<\/filters>|ISCHANGED\s*\(|<filterFormula>/i.test(executable);
       const hasLoops = /<loops>/i.test(content);
       const hasActionCalls = /<actionCalls>/i.test(content);
       const hasDml = /<(recordCreates|recordUpdates|recordDeletes)>/i.test(content);
       const callsGenAi = /(generatePromptResponse|EinsteinPrompt|EinsteinLLM|GenAi|Agentforce|invokeAgent|DataCloud)/i.test(executable);
-      const hasGuard = guardrailRegex.test(executable);
+      const hasGuard = hasExecutableGuardrailCall(executable, file);
+      const flowName = path.basename(file, '.flow-meta.xml');
 
       if (/(TenantConsumptionAlert|DigitalWallet|ConsumptionThreshold|TenantBillingUsageEvent|computeConsumption)/i.test(content + ' ' + relPath)) {
-        inventory.digitalWalletFlows.push({ name: path.basename(file, '.flow-meta.xml'), file: relPath, active: isActive });
+        inventory.digitalWalletFlows.push({ name: flowName, file: relPath, active: isActive });
       }
 
+      const reasons = [];
       if (isActive && !hasGuard) {
-        const reasons = [];
         if (isRecordTriggered && (callsGenAi || hasActionCalls)) {
-          reasons.push('Record-triggered Flow invokes Action/GenAI without budget wrapper (10x escalation risk)');
+          reasons.push(
+            hasEntryFilters
+              ? 'Record-triggered Flow invokes Action/GenAI without per-resource budget guardrail'
+              : 'Unfiltered DML-to-AI Fan-Out Risk (Missing Entry Filter / ISCHANGED Guard): Record-triggered Flow invokes Action/GenAI on edits without entry criteria or budget guardrail'
+          );
         }
         if (hasLoops && (hasActionCalls || hasDml || callsGenAi)) {
-          reasons.push('Loop contains Action Call or DML inside Flow (unbounded credit multiplication)');
+          reasons.push('Flow <loops> contains Action Call or DML (unbounded fan-out multiplication risk)');
         }
         if (callsGenAi && !isRecordTriggered && !hasLoops) {
           reasons.push('Invokes Prompt Builder / GenAI action without FinOps guardrail subflow');
         }
-        if (reasons.length > 0) {
-          inventory.trap10xFlows.push({
-            name: path.basename(file, '.flow-meta.xml'),
-            file: relPath,
-            reasons
-          });
-        }
       }
+
+      const isCreditBearingFlow = callsGenAi || (isRecordTriggered && hasActionCalls) || (hasLoops && hasActionCalls);
+      const coverageStatus = hasGuard ? 'PROTECTED' : isCreditBearingFlow ? 'UNPROTECTED' : 'UNVERIFIED';
+      if (coverageStatus === 'PROTECTED') inventory.resourceCoverage.protected += 1;
+      else if (coverageStatus === 'UNPROTECTED') inventory.resourceCoverage.unprotected += 1;
+      else inventory.resourceCoverage.unverified += 1;
+
+      inventory.resources.push({
+        name: flowName,
+        kind: 'Flow',
+        file: relPath,
+        coverageStatus,
+        highFrequencyPattern: reasons.length > 0,
+        evidence: hasGuard ? 'Guardrail action/subflow detected in Flow.' : reasons[0] || 'Flow scanned; no AI fan-out pattern detected.'
+      });
+
+      if (reasons.length > 0) {
+        inventory.trap10xFlows.push({
+          name: flowName,
+          file: relPath,
+          coverageStatus: 'UNPROTECTED',
+          reasons
+        });
+      }
+      continue;
     }
 
-    // (b2) Apex Triggers exposed to 10x Trap / recursive cascades
+    // (b2) Apex Triggers exposed to DML-to-AI fan-out / recursive cascades
     if (lower.endsWith('.trigger')) {
+      inventory.customerWorkloadFiles += 1;
       const hasRecursionGuard = /(Set<Id>|alreadyProcessed|isExecuting|TriggerHandler|hasRun|bypassTrigger|recursionGuard)/i.test(executable);
       const callsAsyncOrAi = /(System\.enqueueJob|@future|Database\.executeBatch|EventBus\.publish|EinsteinLLM|generatePromptResponse|Invocable\.Action)/i.test(executable);
       const hasAfterWrite = /after\s+(insert|update)/i.test(executable);
-      const hasGuard = guardrailRegex.test(executable);
+      const hasGuard = hasExecutableGuardrailCall(executable, file);
+      const trigName = path.basename(file, '.trigger');
 
+      const reasons = [];
       if (!hasGuard && (callsAsyncOrAi || (hasAfterWrite && !hasRecursionGuard))) {
-        const reasons = [];
-        if (callsAsyncOrAi) reasons.push('Dispatches async/GenAI workload directly from Apex Trigger without credit guardrail');
-        if (hasAfterWrite && !hasRecursionGuard) reasons.push('After-insert/update trigger lacks static recursion guard (agent DML cascade risk)');
+        if (callsAsyncOrAi) {
+          reasons.push('Unfiltered DML-to-AI Fan-Out Risk: Dispatches async/GenAI workload directly from Apex Trigger without credit guardrail');
+        }
+        if (hasAfterWrite && !hasRecursionGuard) {
+          reasons.push('After-insert/update trigger lacks static recursion guard (DML fan-out cascade risk)');
+        }
+      }
+
+      const coverageStatus = hasGuard ? 'PROTECTED' : reasons.length > 0 ? 'UNPROTECTED' : 'UNVERIFIED';
+      if (coverageStatus === 'PROTECTED') inventory.resourceCoverage.protected += 1;
+      else if (coverageStatus === 'UNPROTECTED') inventory.resourceCoverage.unprotected += 1;
+      else inventory.resourceCoverage.unverified += 1;
+
+      inventory.resources.push({
+        name: trigName,
+        kind: 'ApexTrigger',
+        file: relPath,
+        coverageStatus,
+        highFrequencyPattern: reasons.length > 0,
+        evidence: hasGuard ? 'Guardrail check invoked in Trigger.' : reasons[0] || 'Trigger scanned.'
+      });
+
+      if (reasons.length > 0) {
         inventory.trap10xTriggers.push({
-          name: path.basename(file, '.trigger'),
+          name: trigName,
           file: relPath,
+          coverageStatus: 'UNPROTECTED',
           reasons
         });
       }
+      continue;
     }
 
-    // (b3) Apex Classes calling GenAI / Prompt / Invocable Actions without guardrail
-    if (lower.endsWith('.cls') && !/Test\.cls$/i.test(file)) {
-      const callsGenAi = /(ConnectApi\.EinsteinLLM|generatePromptResponse|ConnectApi\.Bots|BotVersionActivation|Invocable\.Action\.createStandardAction)/i.test(executable);
+    // (b3) Customer Apex Classes calling GenAI / Prompt / Invocable Actions
+    if (lower.endsWith('.cls')) {
+      const strippedZeroCredit = executable.replace(
+        /createStandardAction\s*\(\s*['"]computeConsumption['"]\s*\)/gi,
+        ''
+      );
+      const callsGenAi =
+        /(ConnectApi\.EinsteinLLM|generatePromptResponse|generateMessagesForPromptTemplate|ConnectApi\.Bots|AiAgentRuntime|Invocable\.Action\.createStandardAction|Invocable\.Action\.createCustomAction)/i.test(
+          strippedZeroCredit
+        );
       const isInvocable = /@InvocableMethod/i.test(executable);
       const isQueueableOrBatch = /implements\s+[^{]*\b(Queueable|Database\.Batchable)\b/i.test(executable);
-      const hasGuard = guardrailRegex.test(executable);
+      const hasGuard = hasExecutableGuardrailCall(executable, file);
+      const clsName = path.basename(file, '.cls');
 
-      if (!hasGuard && (callsGenAi || (isInvocable && /DML|insert\s+|update\s+|Database\./i.test(executable)))) {
-        const reasons = [];
-        if (callsGenAi) reasons.push('Calls EinsteinLLM / GenAI APIs without pre-flight budget check');
-        if (isInvocable) reasons.push('@InvocableMethod performs DML/callout reachable by Agentforce (20 Flex Credits/call)');
+      const isAiRelevant = callsGenAi || isInvocable || (isQueueableOrBatch && callsGenAi);
+      if (isAiRelevant) {
+        inventory.customerWorkloadFiles += 1;
+      }
+
+      const reasons = [];
+      if (!hasGuard && (callsGenAi || (isInvocable && /\b(insert|update|upsert|delete)\s+[a-zA-Z_]|Database\./i.test(executable)))) {
+        if (callsGenAi) reasons.push('Calls EinsteinLLM / GenAI APIs without per-resource pre-flight budget guardrail');
+        if (isInvocable) reasons.push('Unfiltered DML-to-AI Fan-Out Risk: @InvocableMethod performs DML/callout reachable by Agentforce (20 Flex Credits/standard action list)');
         if (isQueueableOrBatch && callsGenAi) reasons.push('Async Queueable/Batch executes GenAI without circuit-breaker check (runaway loop risk)');
-        inventory.trap10xApex.push({
-          name: path.basename(file, '.cls'),
+      }
+
+      if (isAiRelevant) {
+        const coverageStatus = hasGuard ? 'PROTECTED' : 'UNPROTECTED';
+        if (hasGuard) inventory.resourceCoverage.protected += 1;
+        else inventory.resourceCoverage.unprotected += 1;
+
+        inventory.resources.push({
+          name: clsName,
+          kind: 'ApexClass',
           file: relPath,
+          coverageStatus,
+          highFrequencyPattern: reasons.length > 0,
+          evidence: hasGuard ? 'Guardrail check invoked inside Apex class.' : reasons[0] || 'No guardrail check detected.'
+        });
+      }
+
+      if (reasons.length > 0) {
+        inventory.trap10xApex.push({
+          name: clsName,
+          file: relPath,
+          coverageStatus: 'UNPROTECTED',
           reasons
         });
       }
+      continue;
+    }
+
+    // (b4) Prompt Templates
+    if (lower.endsWith('.prompttemplate-meta.xml')) {
+      inventory.customerWorkloadFiles += 1;
+      const hasGuard = hasExecutableGuardrailCall(executable, file);
+      const name = path.basename(file, '.promptTemplate-meta.xml');
+      const coverageStatus = hasGuard ? 'PROTECTED' : 'UNPROTECTED';
+      if (hasGuard) inventory.resourceCoverage.protected += 1;
+      else inventory.resourceCoverage.unprotected += 1;
+      inventory.resources.push({
+        name,
+        kind: 'PromptTemplate',
+        file: relPath,
+        coverageStatus,
+        highFrequencyPattern: /\{\!\$(Flow|Apex):/i.test(executable),
+        evidence: hasGuard ? 'Guardrail reference detected in PromptTemplate.' : 'PromptTemplate lacks direct guardrail wrapper.'
+      });
+      continue;
     }
 
     // (c) TenantConsumptionAlert metadata
     if (lower.includes('tenantconsumptionalert') || /<TenantConsumptionAlert/i.test(content)) {
       inventory.consumptionAlerts.push({ name: path.basename(file), file: relPath });
+      continue;
     }
 
-    // (d) Data 360 Data Streams & Calculated Insights with aggressive schedules
+    // (d) Data 360 Data Streams & Calculated Insights
     if (lower.includes('datastream') && lower.endsWith('.xml')) {
+      inventory.customerWorkloadFiles += 1;
       const freqMatch = content.match(/<(?:refreshFrequency|scheduleFrequency|frequency)>([^<]+)<\/(?:refreshFrequency|scheduleFrequency|frequency)>/i);
       const modeMatch = content.match(/<(?:refreshMode|ingestMode)>([^<]+)<\/(?:refreshMode|ingestMode)>/i);
       const freq = freqMatch ? freqMatch[1].trim() : 'UNKNOWN';
       const mode = modeMatch ? modeMatch[1].trim() : 'UNKNOWN';
       const aggressive =
-        /(15|30|MINUTE|HOURLY|EVERY_HOUR|SUB_HOURLY|REALTIME)/i.test(freq) ||
+        /(15|30|MINUTE|HOURLY|EVERY_HOUR|SUB_HOURLY|REALTIME|REAL_TIME)/i.test(freq) ||
         /FULL_REFRESH/i.test(mode);
       if (aggressive) {
         inventory.aggressiveDataStreams.push({
@@ -381,9 +839,11 @@ function scanLocalProject(projectDir) {
           mode
         });
       }
+      continue;
     }
 
     if ((lower.includes('calcinsight') || lower.includes('calculatedinsight')) && lower.endsWith('.xml')) {
+      inventory.customerWorkloadFiles += 1;
       const freqMatch = content.match(/<(?:schedule|refreshFrequency|interval)>([^<]+)<\/(?:schedule|refreshFrequency|interval)>/i);
       const freq = freqMatch ? freqMatch[1].trim() : 'HOURLY (default)';
       if (/(15|30|MINUTE|HOUR|ONE_HOUR|SIX_HOURS|REALTIME)/i.test(freq)) {
@@ -393,20 +853,55 @@ function scanLocalProject(projectDir) {
           schedule: freq
         });
       }
+      continue;
     }
 
-    // (e) Data Space mapping of TenantEnrichedUsageEvent__dll
+    // (e) Data Space XML mapping of TenantEnrichedUsageEvent__dll (XML ONLY — never Apex strings!)
     if (lower.includes('dataspace') && lower.endsWith('.xml')) {
       inventory.dataSpaces.push(relPath);
       if (/TenantEnrichedUsageEvent__dll/i.test(content)) {
         inventory.usageEventMapped = true;
       }
-    } else if (/TenantEnrichedUsageEvent__dll/i.test(content) && /DataSpace/i.test(content)) {
-      inventory.usageEventMapped = true;
     }
   }
 
   return inventory;
+}
+
+function buildAccessDeniedInventory(targetLabel, errorMsg) {
+  return {
+    sourceType: 'SFDX Local Metadata Scan',
+    scanMode: 'LOCAL_REPO',
+    targetLabel,
+    isSandbox: false,
+    filesScanned: 0,
+    sfMetadataFilesDiscovered: 0,
+    parseableSfFiles: 0,
+    customerWorkloadFiles: 0,
+    malformedXmlFiles: [],
+    unreadableFiles: [targetLabel],
+    accessDenied: true,
+    activeBots: [],
+    protectedBots: [],
+    unwrappedBots: [],
+    unverifiedBots: [],
+    genAiFunctions: [],
+    hasGuardrailWrapper: false,
+    guardrailArtifacts: [],
+    resources: [],
+    resourceCoverage: { protected: 0, unprotected: 0, unverified: 0, exemptFramework: 0, testClasses: 0 },
+    trap10xFlows: [],
+    trap10xTriggers: [],
+    trap10xApex: [],
+    consumptionAlerts: [],
+    digitalWalletFlows: [],
+    aggressiveDataStreams: [],
+    aggressiveCalculatedInsights: [],
+    dataSpaces: [],
+    usageEventMapped: false,
+    orgTelemetryAvailable: false,
+    notes: [`Access denied reading target directory: ${errorMsg}`]
+  };
 }
 
 // ============================================================================
@@ -428,8 +923,6 @@ function resolveSfExecutable() {
     cachedSfExec = { bin: 'sf', prefixArgs: [] };
     return cachedSfExec;
   }
-  // Windows CVE-2024-27980 safe invocation: avoid executing .cmd directly with shell:false (EINVAL)
-  // Resolve the underlying sf.exe or Node.js CLI entrypoint via where.exe without spawning cmd.exe.
   try {
     const found = execFileSync('where.exe', ['sf'], {
       encoding: 'utf8',
@@ -510,15 +1003,32 @@ function scanLiveOrg(targetOrg) {
 
   const inventory = {
     sourceType: 'Live Salesforce Org Read-Only Scan (sf CLI)',
+    scanMode: 'LIVE_ORG',
     targetLabel: targetOrg,
     isSandbox: false,
     orgName: targetOrg,
     filesScanned: 0,
+    sfMetadataFilesDiscovered: 0,
+    parseableSfFiles: 0,
+    customerWorkloadFiles: 0,
+    malformedXmlFiles: [],
+    unreadableFiles: [],
+    accessDenied: false,
+    successfulQueries: 0,
+    failedQueries: 0,
+    queryStatus: {
+      alertsChecked: false,
+      dataSpaceChecked: false
+    },
     activeBots: [],
+    protectedBots: [],
     unwrappedBots: [],
+    unverifiedBots: [],
     genAiFunctions: [],
     hasGuardrailWrapper: false,
     guardrailArtifacts: [],
+    resources: [],
+    resourceCoverage: { protected: 0, unprotected: 0, unverified: 0, exemptFramework: 0, testClasses: 0 },
     trap10xFlows: [],
     trap10xTriggers: [],
     trap10xApex: [],
@@ -528,32 +1038,49 @@ function scanLiveOrg(targetOrg) {
     aggressiveCalculatedInsights: [],
     dataSpaces: [],
     usageEventMapped: false,
+    orgTelemetryAvailable: false,
     notes: []
   };
 
+  function trackQuery(res) {
+    if (res.ok) inventory.successfulQueries += 1;
+    else inventory.failedQueries += 1;
+    return res;
+  }
+
   // 0. Org context (IsSandbox check)
-  const orgRes = runSfReadOnlyQuery(targetOrg, 'SELECT Id, Name, OrganizationType, IsSandbox FROM Organization LIMIT 1');
+  const orgRes = trackQuery(
+    runSfReadOnlyQuery(targetOrg, 'SELECT Id, Name, OrganizationType, IsSandbox FROM Organization LIMIT 1')
+  );
   if (orgRes.ok && orgRes.records.length > 0) {
     inventory.orgName = orgRes.records[0].Name || targetOrg;
     inventory.isSandbox = Boolean(orgRes.records[0].IsSandbox);
+    inventory.orgTelemetryAvailable = true;
   } else {
     inventory.notes.push(`Organization query note: ${orgRes.error}`);
   }
 
-  // 1. Guardrail wrapper presence check
-  const guardRes = runSfReadOnlyQuery(
-    targetOrg,
-    "SELECT Name FROM ApexClass WHERE Name LIKE '%Guardrail%' OR Name LIKE '%CircuitBreaker%' OR Name LIKE '%FinOps%' LIMIT 50"
+  // 1. Detect candidate guardrail classes (informational ONLY — NEVER used to mark bots/flows protected!)
+  const guardRes = trackQuery(
+    runSfReadOnlyQuery(
+      targetOrg,
+      "SELECT Name FROM ApexClass WHERE Name IN ('FinOpsGuardrailService','FinOpsGuardrailFacade') LIMIT 10"
+    )
   );
   if (guardRes.ok && guardRes.records.length > 0) {
     inventory.hasGuardrailWrapper = true;
     inventory.guardrailArtifacts = guardRes.records.map((r) => `${r.Name}.cls`);
+    inventory.notes.push(
+      `Candidate guardrail class(es) detected (${inventory.guardrailArtifacts.join(', ')}), but per-resource invocation MUST be verified per Bot/Flow/Trigger (class presence does NOT imply org-wide protection).`
+    );
   }
 
-  // (a) Active BotVersions & GenAiPlanner / GenAiFunctions
-  const botRes = runSfReadOnlyQuery(
-    targetOrg,
-    "SELECT Id, BotDefinition.DeveloperName, BotDefinition.MasterLabel, Status, VersionNumber FROM BotVersion WHERE Status = 'Active' LIMIT 200"
+  // (a) Active BotVersions & GenAiPlanner — SOQL list query cannot prove bound action guardrail invocation -> UNVERIFIED
+  const botRes = trackQuery(
+    runSfReadOnlyQuery(
+      targetOrg,
+      "SELECT Id, BotDefinition.DeveloperName, BotDefinition.MasterLabel, Status, VersionNumber FROM BotVersion WHERE Status = 'Active' LIMIT 200"
+    )
   );
   if (botRes.ok) {
     for (const r of botRes.records) {
@@ -561,82 +1088,162 @@ function scanLiveOrg(targetOrg) {
       const rec = {
         name: `${label} (v${r.VersionNumber ?? 1})`,
         file: `BotVersion:${r.Id}`,
-        guarded: inventory.hasGuardrailWrapper
+        guarded: false,
+        coverageStatus: 'UNVERIFIED',
+        evidence: 'Live org SOQL lists active BotVersion; inspect bound actions via --project-dir or Tooling metadata to verify per-agent guardrail coverage.'
       };
       inventory.activeBots.push(rec);
-      if (!inventory.hasGuardrailWrapper) inventory.unwrappedBots.push(rec);
+      inventory.unverifiedBots.push(rec);
+      inventory.resourceCoverage.unverified += 1;
+      inventory.customerWorkloadFiles += 1;
+      inventory.resources.push({
+        name: rec.name,
+        kind: 'BotVersion',
+        file: rec.file,
+        coverageStatus: 'UNVERIFIED',
+        highFrequencyPattern: false,
+        evidence: rec.evidence
+      });
     }
   } else {
     inventory.notes.push(`BotVersion query skipped/unavailable: ${botRes.error}`);
   }
 
-  const plannerRes = runSfReadOnlyQuery(
-    targetOrg,
-    'SELECT Id, DeveloperName, MasterLabel FROM GenAiPlannerDefinition LIMIT 100',
-    true
+  const plannerRes = trackQuery(
+    runSfReadOnlyQuery(targetOrg, 'SELECT Id, DeveloperName, MasterLabel FROM GenAiPlannerDefinition LIMIT 100', true)
   );
   if (plannerRes.ok) {
     for (const r of plannerRes.records) {
       const rec = {
         name: `${r.MasterLabel || r.DeveloperName} (GenAiPlanner)`,
         file: `GenAiPlanner:${r.DeveloperName || r.Id}`,
-        guarded: inventory.hasGuardrailWrapper
+        guarded: false,
+        coverageStatus: 'UNVERIFIED',
+        evidence: 'Live org Tooling listing only; combine with --project-dir to verify per-planner action guardrail coverage.'
       };
       inventory.activeBots.push(rec);
-      if (!inventory.hasGuardrailWrapper) inventory.unwrappedBots.push(rec);
+      inventory.unverifiedBots.push(rec);
+      inventory.resourceCoverage.unverified += 1;
+      inventory.customerWorkloadFiles += 1;
+      inventory.resources.push({
+        name: rec.name,
+        kind: 'GenAiPlanner',
+        file: rec.file,
+        coverageStatus: 'UNVERIFIED',
+        highFrequencyPattern: false,
+        evidence: rec.evidence
+      });
     }
   }
 
-  // (b) Flows & Apex Triggers exposed to 10x Trap
-  const flowRes = runSfReadOnlyQuery(
-    targetOrg,
-    "SELECT ApiName, Label, ProcessType, TriggerType, IsActive FROM FlowDefinitionView WHERE IsActive = true AND ProcessType IN ('AutoLaunchedFlow','Flow','InvocableProcess','Workflow') LIMIT 200"
+  // (b) Flows & Apex Triggers — inspect ApexTrigger Body per resource; mark Flows UNVERIFIED when Flow XML body isn't queried
+  const flowRes = trackQuery(
+    runSfReadOnlyQuery(
+      targetOrg,
+      "SELECT ApiName, Label, ProcessType, TriggerType, IsActive FROM FlowDefinitionView WHERE IsActive = true AND ProcessType IN ('AutoLaunchedFlow','Flow','InvocableProcess','Workflow') LIMIT 200"
+    )
   );
   if (flowRes.ok) {
+    inventory.queryStatus.alertsChecked = true;
     for (const r of flowRes.records) {
       const api = r.ApiName || r.Label || 'UnnamedFlow';
+      if (api.toLowerCase() === 'meterward_budget_check_subflow') continue;
+      inventory.customerWorkloadFiles += 1;
       if (/(Consumption|DigitalWallet|BillingUsage|CreditAlert)/i.test(api + ' ' + (r.Label || ''))) {
         inventory.digitalWalletFlows.push({ name: api, file: `Flow:${api}`, active: true });
       }
-      if (
-        !inventory.hasGuardrailWrapper &&
-        (r.TriggerType === 'RecordAfterSave' || /(Agent|Prompt|GenAi|Einstein|Bot|Copilot|Auto)/i.test(api))
-      ) {
+      if (r.TriggerType === 'RecordAfterSave' || /(Agent|Prompt|GenAi|Einstein|Bot|Copilot)/i.test(api)) {
+        inventory.resourceCoverage.unverified += 1;
+        inventory.resources.push({
+          name: api,
+          kind: 'Flow',
+          file: `Flow:${api}`,
+          coverageStatus: 'UNVERIFIED',
+          highFrequencyPattern: true,
+          evidence: 'Active Flow metadata body not fetched by FlowDefinitionView; verify entry filters & guardrail invocation in local source (--project-dir).'
+        });
         inventory.trap10xFlows.push({
           name: api,
           file: `Flow:${api}`,
+          coverageStatus: 'UNVERIFIED',
           reasons: [
             r.TriggerType === 'RecordAfterSave'
-              ? 'Active RecordAfterSave Flow can cascade on Agentforce DML (10x credit trap risk)'
-              : 'Active Autolaunched/Agentic Flow lacks detected FinOps guardrail wrapper'
+              ? 'Unverified RecordAfterSave Flow surface (high-frequency fan-out candidate; inspect XML entry filters & guardrail coverage)'
+              : 'Unverified Autolaunched/Agentic Flow (inspect XML for per-flow FinOps guardrail invocation)'
           ]
         });
       }
     }
   }
 
-  const trigRes = runSfReadOnlyQuery(
-    targetOrg,
-    "SELECT Name, TableEnumOrId, Status FROM ApexTrigger WHERE Status = 'Active' LIMIT 200"
+  // Per-resource ApexTrigger inspection via Body (no org-wide class-name inference!)
+  const trigRes = trackQuery(
+    runSfReadOnlyQuery(
+      targetOrg,
+      "SELECT Name, TableEnumOrId, Status, Body FROM ApexTrigger WHERE Status = 'Active' LIMIT 200"
+    )
   );
-  if (trigRes.ok && !inventory.hasGuardrailWrapper) {
+  if (trigRes.ok) {
     for (const r of trigRes.records) {
-      if (/(Case|Lead|Contact|Account|Opportunity|Order|MessagingSession|Task)/i.test(r.TableEnumOrId || '')) {
+      const trigName = r.Name || 'UnnamedTrigger';
+      if (CORE_FRAMEWORK_FILES.has(`${trigName.toLowerCase()}.trigger`)) {
+        inventory.resourceCoverage.exemptFramework += 1;
+        continue;
+      }
+      if (!/(Case|Lead|Contact|Account|Opportunity|Order|MessagingSession|Task)/i.test(r.TableEnumOrId || '')) {
+        continue;
+      }
+      inventory.customerWorkloadFiles += 1;
+      const body = String(r.Body || '');
+      const isHidden = !body || body.trim() === '(hidden)';
+      if (isHidden) {
+        inventory.resourceCoverage.unverified += 1;
+        inventory.resources.push({
+          name: trigName,
+          kind: 'ApexTrigger',
+          file: `ApexTrigger:${trigName} (${r.TableEnumOrId})`,
+          coverageStatus: 'UNVERIFIED',
+          highFrequencyPattern: true,
+          evidence: 'Trigger body is hidden (managed package); cannot verify guardrail coverage statically.'
+        });
+        continue;
+      }
+      const executable = stripCommentsForGuardrailCheck(body, `${trigName}.trigger`);
+      const hasGuard = hasExecutableGuardrailCall(executable, `${trigName}.trigger`);
+      const callsAsyncOrAi = /(System\.enqueueJob|@future|Database\.executeBatch|EventBus\.publish|EinsteinLLM|generatePromptResponse|Invocable\.Action)/i.test(executable);
+      const coverageStatus = hasGuard ? 'PROTECTED' : callsAsyncOrAi ? 'UNPROTECTED' : 'UNVERIFIED';
+      if (coverageStatus === 'PROTECTED') inventory.resourceCoverage.protected += 1;
+      else if (coverageStatus === 'UNPROTECTED') inventory.resourceCoverage.unprotected += 1;
+      else inventory.resourceCoverage.unverified += 1;
+
+      inventory.resources.push({
+        name: trigName,
+        kind: 'ApexTrigger',
+        file: `ApexTrigger:${trigName} (${r.TableEnumOrId})`,
+        coverageStatus,
+        highFrequencyPattern: callsAsyncOrAi,
+        evidence: hasGuard
+          ? 'Per-trigger body invokes FinOps guardrail.'
+          : callsAsyncOrAi
+            ? `Active trigger on ${r.TableEnumOrId} dispatches async/AI workload without guardrail check.`
+            : `Active trigger on ${r.TableEnumOrId}; verify downstream handlers.`
+      });
+
+      if (!hasGuard && callsAsyncOrAi) {
         inventory.trap10xTriggers.push({
-          name: r.Name,
-          file: `ApexTrigger:${r.Name} (${r.TableEnumOrId})`,
-          reasons: [`Active trigger on high-volume Agentforce object (${r.TableEnumOrId}) without FinOps guardrail`]
+          name: trigName,
+          file: `ApexTrigger:${trigName} (${r.TableEnumOrId})`,
+          coverageStatus: 'UNPROTECTED',
+          reasons: [`Unfiltered DML-to-AI Fan-Out Risk: Active trigger on ${r.TableEnumOrId} dispatches async/AI workload without per-trigger guardrail`]
         });
       }
     }
   }
 
   // (c) TenantConsumptionAlert / Digital Wallet alerts
-  const alertRes = runSfReadOnlyQuery(
-    targetOrg,
-    'SELECT Id, Name FROM TenantConsumptionAlert LIMIT 50'
-  );
+  const alertRes = trackQuery(runSfReadOnlyQuery(targetOrg, 'SELECT Id, Name FROM TenantConsumptionAlert LIMIT 50'));
   if (alertRes.ok) {
+    inventory.queryStatus.alertsChecked = true;
     for (const r of alertRes.records) {
       inventory.consumptionAlerts.push({ name: r.Name || r.Id, file: `TenantConsumptionAlert:${r.Id}` });
     }
@@ -645,12 +1252,12 @@ function scanLiveOrg(targetOrg) {
   }
 
   // (d) Data Streams & Calculated Insights (Data 360)
-  const dsRes = runSfReadOnlyQuery(
-    targetOrg,
-    'SELECT Id, Name, RefreshFrequency, RefreshMode, Status FROM DataStream LIMIT 100'
+  const dsRes = trackQuery(
+    runSfReadOnlyQuery(targetOrg, 'SELECT Id, Name, RefreshFrequency, RefreshMode, Status FROM DataStream LIMIT 100')
   );
   if (dsRes.ok) {
     for (const r of dsRes.records) {
+      inventory.customerWorkloadFiles += 1;
       const freq = String(r.RefreshFrequency || 'UNKNOWN');
       const mode = String(r.RefreshMode || 'UNKNOWN');
       if (/(15|30|Hour|Minute)/i.test(freq) || /Full/i.test(mode)) {
@@ -666,12 +1273,12 @@ function scanLiveOrg(targetOrg) {
     inventory.notes.push(`DataStream query note (Data 360 may be unprovisioned or requires Data Cloud Admin perm): ${dsRes.error}`);
   }
 
-  const cxiRes = runSfReadOnlyQuery(
-    targetOrg,
-    'SELECT Id, DeveloperName, MasterLabel FROM MktCalculatedInsight LIMIT 100'
+  const cxiRes = trackQuery(
+    runSfReadOnlyQuery(targetOrg, 'SELECT Id, DeveloperName, MasterLabel FROM MktCalculatedInsight LIMIT 100')
   );
   if (cxiRes.ok) {
     for (const r of cxiRes.records) {
+      inventory.customerWorkloadFiles += 1;
       inventory.aggressiveCalculatedInsights.push({
         name: r.MasterLabel || r.DeveloperName || r.Id,
         file: `MktCalculatedInsight:${r.Id}`,
@@ -683,18 +1290,23 @@ function scanLiveOrg(targetOrg) {
   }
 
   // (e) TenantEnrichedUsageEvent__dll mapped to Data Space
-  const dsmRes = runSfReadOnlyQuery(
-    targetOrg,
-    "SELECT Id, Name, DataSpaceId FROM DataSpaceMember WHERE Name LIKE '%TenantEnrichedUsageEvent%' LIMIT 20"
+  const dsmRes = trackQuery(
+    runSfReadOnlyQuery(targetOrg, "SELECT Id, Name, DataSpaceId FROM DataSpaceMember WHERE Name LIKE '%TenantEnrichedUsageEvent%' LIMIT 20")
   );
-  if (dsmRes.ok && dsmRes.records.length > 0) {
-    inventory.usageEventMapped = true;
-    inventory.dataSpaces = dsmRes.records.map((r) => r.DataSpaceId || r.Name);
-  } else {
-    inventory.usageEventMapped = false;
-    if (!dsmRes.ok) {
-      inventory.notes.push(`DataSpaceMember query note: ${dsmRes.error}`);
+  if (dsmRes.ok) {
+    inventory.queryStatus.dataSpaceChecked = true;
+    if (dsmRes.records.length > 0) {
+      inventory.usageEventMapped = true;
+      inventory.dataSpaces = dsmRes.records.map((r) => r.DataSpaceId || r.Name);
     }
+  } else {
+    inventory.notes.push(`DataSpaceMember query note (cannot confirm mapping without permission): ${dsmRes.error}`);
+  }
+
+  if (inventory.successfulQueries === 0) {
+    inventory.accessDenied = true;
+  } else {
+    inventory.parseableSfFiles = inventory.successfulQueries;
   }
 
   return inventory;
@@ -706,13 +1318,30 @@ function mergeInventories(liveInv, localInv) {
   return {
     ...liveInv,
     sourceType: 'Hybrid Scan (Live Org Read-Only + Local SFDX Metadata)',
+    scanMode: 'HYBRID',
     targetLabel: `${liveInv.orgName} + ${localInv.targetLabel}`,
     filesScanned: localInv.filesScanned,
+    sfMetadataFilesDiscovered: localInv.sfMetadataFilesDiscovered,
+    parseableSfFiles: localInv.parseableSfFiles + (liveInv.successfulQueries || 0),
+    customerWorkloadFiles: liveInv.customerWorkloadFiles + localInv.customerWorkloadFiles,
+    malformedXmlFiles: localInv.malformedXmlFiles,
+    unreadableFiles: localInv.unreadableFiles,
+    accessDenied: liveInv.accessDenied && localInv.accessDenied,
     activeBots: [...liveInv.activeBots, ...localInv.activeBots],
+    protectedBots: [...liveInv.protectedBots, ...localInv.protectedBots],
     unwrappedBots: [...liveInv.unwrappedBots, ...localInv.unwrappedBots],
+    unverifiedBots: [...liveInv.unverifiedBots, ...localInv.unverifiedBots],
     genAiFunctions: [...liveInv.genAiFunctions, ...localInv.genAiFunctions],
     hasGuardrailWrapper: liveInv.hasGuardrailWrapper || localInv.hasGuardrailWrapper,
     guardrailArtifacts: [...new Set([...liveInv.guardrailArtifacts, ...localInv.guardrailArtifacts])],
+    resources: [...liveInv.resources, ...localInv.resources],
+    resourceCoverage: {
+      protected: liveInv.resourceCoverage.protected + localInv.resourceCoverage.protected,
+      unprotected: liveInv.resourceCoverage.unprotected + localInv.resourceCoverage.unprotected,
+      unverified: liveInv.resourceCoverage.unverified + localInv.resourceCoverage.unverified,
+      exemptFramework: liveInv.resourceCoverage.exemptFramework + localInv.resourceCoverage.exemptFramework,
+      testClasses: liveInv.resourceCoverage.testClasses + localInv.resourceCoverage.testClasses
+    },
     trap10xFlows: [...liveInv.trap10xFlows, ...localInv.trap10xFlows],
     trap10xTriggers: [...liveInv.trap10xTriggers, ...localInv.trap10xTriggers],
     trap10xApex: [...liveInv.trap10xApex, ...localInv.trap10xApex],
@@ -722,246 +1351,414 @@ function mergeInventories(liveInv, localInv) {
     aggressiveCalculatedInsights: [...liveInv.aggressiveCalculatedInsights, ...localInv.aggressiveCalculatedInsights],
     dataSpaces: [...new Set([...liveInv.dataSpaces, ...localInv.dataSpaces])],
     usageEventMapped: liveInv.usageEventMapped || localInv.usageEventMapped,
+    orgTelemetryAvailable: liveInv.orgTelemetryAvailable,
     notes: [...liveInv.notes, ...localInv.notes]
   };
 }
 
 // ============================================================================
-// REALISTIC DEMO DIAGNOSTIC DATASET (--demo)
+// CANONICAL SYNTHETIC DEMO LOADER (--demo)
 // ============================================================================
 
-function buildDemoInventory() {
+function loadSharedDemoSnapshot() {
+  if (!fs.existsSync(SHARED_DEMO_SNAPSHOT_PATH)) {
+    throw new Error(`Shared demo snapshot missing: ${SHARED_DEMO_SNAPSHOT_PATH}`);
+  }
+  const snapshot = JSON.parse(fs.readFileSync(SHARED_DEMO_SNAPSHOT_PATH, 'utf8'));
+  const inv = {
+    ...snapshot.inventory,
+    trap10xFlows: snapshot.inventory.trapFlows || [],
+    trap10xTriggers: snapshot.inventory.trapTriggers || [],
+    trap10xApex: snapshot.inventory.trapApex || [],
+    sfMetadataFilesDiscovered: snapshot.inventory.filesScanned || 1284,
+    customerWorkloadFiles: 12
+  };
   return {
-    sourceType: 'Simulated Mid-Market Enterprise Audit (--demo)',
-    targetLabel: 'Acme Cloud Logistics Inc. (480-Seat Mid-Market Org + Full Sandbox)',
-    orgName: 'Acme Cloud Logistics — Production + Full Sandbox Fleet',
-    isSandbox: true,
-    filesScanned: 1_284,
-    activeBots: [
-      { name: 'Tier1_Support_Deflection_Agent (v4)', file: 'bots/Tier1_Support_Deflection_Agent/v4.botVersion-meta.xml', guarded: false },
-      { name: 'SDR_Inbound_Qualifier_Agent (v2)', file: 'genAiPlannerBundles/SDR_Inbound_Qualifier_Agent', guarded: false },
-      { name: 'Order_Status_Voice_Concierge (v3)', file: 'bots/Order_Status_Voice_Concierge/v3.botVersion-meta.xml', guarded: false }
-    ],
-    unwrappedBots: [
-      { name: 'Tier1_Support_Deflection_Agent (v4)', file: 'bots/Tier1_Support_Deflection_Agent/v4.botVersion-meta.xml', guarded: false },
-      { name: 'SDR_Inbound_Qualifier_Agent (v2)', file: 'genAiPlannerBundles/SDR_Inbound_Qualifier_Agent', guarded: false },
-      { name: 'Order_Status_Voice_Concierge (v3)', file: 'bots/Order_Status_Voice_Concierge/v3.botVersion-meta.xml', guarded: false }
-    ],
-    genAiFunctions: [
-      { name: 'Lookup_Shipment_And_Draft_Reply', file: 'genAiFunctions/Lookup_Shipment_And_Draft_Reply.genAiFunction-meta.xml', guarded: false },
-      { name: 'Auto_Enrich_Lead_With_Prompt', file: 'genAiFunctions/Auto_Enrich_Lead_With_Prompt.genAiFunction-meta.xml', guarded: false },
-      { name: 'Create_Case_And_Escalate', file: 'genAiFunctions/Create_Case_And_Escalate.genAiFunction-meta.xml', guarded: false }
-    ],
-    hasGuardrailWrapper: false,
-    guardrailArtifacts: [],
-    trap10xFlows: [
-      {
-        name: 'Case_AfterSave_Agent_Summary_And_Tag',
-        file: 'flows/Case_AfterSave_Agent_Summary_And_Tag.flow-meta.xml',
-        reasons: [
-          'RecordAfterSave Flow calls generatePromptResponse on every Case edit without entry filter (10x escalation USD 0.01 -> USD 0.10)',
-          'Updates Case.AI_Summary__c which re-triggers downstream Messaging automation'
-        ]
-      },
-      {
-        name: 'Lead_Bulk_Enrichment_Loop_Flow',
-        file: 'flows/Lead_Bulk_Enrichment_Loop_Flow.flow-meta.xml',
-        reasons: [
-          'Flow <loops> invokes Agentforce Action per record inside 200-record bulk import batches (unbounded burn)'
-        ]
-      }
-    ],
-    trap10xTriggers: [
-      {
-        name: 'CaseAfterUpdateTrigger',
-        file: 'triggers/CaseAfterUpdateTrigger.trigger',
-        reasons: [
-          'After-update trigger on Case lacks static recursion guard; re-enqueues PromptSummarizerQueueable on Agentforce DML'
-        ]
-      }
-    ],
-    trap10xApex: [
-      {
-        name: 'PromptSummarizerQueueable',
-        file: 'classes/PromptSummarizerQueueable.cls',
-        reasons: [
-          'Chained Queueable invokes ConnectApi.EinsteinLLM without circuit-breaker check (nighttime runaway loop hazard)'
-        ]
-      }
-    ],
-    consumptionAlerts: [],
-    digitalWalletFlows: [],
-    aggressiveDataStreams: [
-      {
-        name: 'CRM_CaseHistory_FullSync',
-        file: 'dataStreams/CRM_CaseHistory_FullSync.dataStream-meta.xml',
-        schedule: 'EVERY_15_MINUTES',
-        mode: 'FULL_REFRESH'
-      }
-    ],
-    aggressiveCalculatedInsights: [
-      {
-        name: 'CXI_Account_360_Propensity_Score',
-        file: 'mktCalcInsightObjectDefs/CXI_Account_360_Propensity_Score.mktCalcInsightObjectDef-meta.xml',
-        schedule: 'HOURLY (24x7 including weekends — 0 downstream activations)'
-      }
-    ],
-    dataSpaces: ['default'],
-    usageEventMapped: false,
-    notes: [
-      'Simulated baseline calibrated to Salesforce 2026 Rate Card (USD 500 / 100k Flex Credits = USD 0.005/credit).',
-      'Full Sandbox QA regression suite executes ~14,500 Agentforce actions/month at 16 Flex Credits each (USD 0.08/action) invisible to Digital Wallet.'
-    ]
+    snapshot,
+    inventory: inv,
+    analysis: snapshot.analysis,
+    rateCard: snapshot.rateCard
   };
 }
 
 // ============================================================================
-// RISK SCORING & FINANCIAL EXPOSURE ENGINE
+// RISK SCORING & FINANCIAL EXPOSURE ENGINE (ZERO-EVIDENCE HONESTY GUARANTEED)
 // ============================================================================
 
-function analyzeInventory(inv) {
+function buildInsufficientEvidenceAnalysis(inv, rateCard, statusCode, reasonDetail) {
+  const notEval = (id, category, title) => ({
+    id,
+    severity: 'NOT_EVALUATED',
+    status: 'NOT_EVALUATED',
+    category,
+    title,
+    components: ['0 parseable Salesforce metadata files in scanned scope'],
+    evidence: reasonDetail,
+    estimateBasis: 'INSUFFICIENT_EVIDENCE',
+    consumptionProven: false,
+    estimatedMonthlyCredits: 0,
+    estimatedMonthlyLeakUsd: null,
+    p95SpikeUsd: null,
+    monthlyCredits: 0,
+    monthlyUsd: null,
+    p95Usd: null,
+    remediation:
+      'Point --project-dir to a valid SFDX metadata directory containing parseable Flows/Apex/Bots/DataStreams, or run --target-org with read-only org access.'
+  });
+
+  const findings = [
+    notEval('FIN-001', 'Active Agents Without Per-Resource Guardrail', 'NOT_EVALUATED — No parseable agent metadata found'),
+    notEval('FIN-002', 'Unfiltered DML-to-AI Fan-Out Risk', 'NOT_EVALUATED — No parseable Flow/Trigger/Apex metadata found'),
+    notEval('FIN-003', 'Digital Wallet Alert Coverage', 'NOT_EVALUATED — Insufficient evidence (0 parseable metadata files)'),
+    notEval('FIN-004', 'Data 360 Idle & High-Frequency Schedules', 'NOT_EVALUATED — No parseable Data 360 metadata found'),
+    notEval('FIN-005', 'Forensic Billing & Telemetry Gap', 'NOT_EVALUATED — Insufficient evidence (0 parseable metadata files)')
+  ];
+
+  return {
+    status: statusCode,
+    evidenceBasis: 'INSUFFICIENT_EVIDENCE',
+    rateCardStatus: rateCard.rateCardStatus,
+    estimateDisclaimer: 'NO DATA / INSUFFICIENT EVIDENCE — 0 parseable Salesforce metadata files found',
+    bannerMessage: `NO DATA / INSUFFICIENT EVIDENCE — 0 parseable Salesforce metadata files found (${reasonDetail})`,
+    riskScore: null,
+    riskTier: 'INSUFFICIENT_EVIDENCE',
+    riskColor: '#64748b',
+    estimatedMonthlyCredits: null,
+    estimatedMonthlyLeakUsd: null,
+    estimatedAnnualizedWasteUsd: null,
+    runawayIncidentP95Usd: null,
+    benchmarkPercentile: null,
+    totalMonthlyCredits: null,
+    totalMonthlyUsd: null,
+    totalAnnualUsd: null,
+    totalP95Usd: null,
+    scoreBreakdown: [
+      { label: 'Unwrapped Active Agents (Per-Resource)', points: null, max: 25 },
+      { label: 'Unfiltered DML-to-AI Fan-Out Risk', points: null, max: 25 },
+      { label: 'Digital Wallet Alert Coverage', points: null, max: 20 },
+      { label: 'Data 360 Stream/CXI Efficiency', points: null, max: 15 },
+      { label: 'Usage DLO Data Space Mapping', points: null, max: 10 },
+      { label: 'Sandbox Shared-Pool Exposure', points: null, max: 5 }
+    ],
+    counts: {
+      critical: 0,
+      high: 0,
+      medium: 0,
+      info: 0,
+      pass: 0,
+      notEvaluated: findings.length
+    },
+    findings
+  };
+}
+
+function analyzeInventory(inv, rateCard) {
+  // MW-01 HARD GATE: Zero-evidence / Unreadable / Access-Denied states NEVER fabricate findings or USD!
+  if (inv.parseableSfFiles === 0) {
+    if (inv.accessDenied) {
+      return buildInsufficientEvidenceAnalysis(
+        inv,
+        rateCard,
+        'ACCESS_DENIED',
+        'Access denied when attempting to read target metadata or execute read-only org queries.'
+      );
+    }
+    if (inv.malformedXmlFiles && inv.malformedXmlFiles.length > 0) {
+      return buildInsufficientEvidenceAnalysis(
+        inv,
+        rateCard,
+        'UNREADABLE_METADATA',
+        `All ${inv.malformedXmlFiles.length} discovered XML metadata file(s) failed structural XML parsing and could not be evaluated.`
+      );
+    }
+    if (inv.unreadableFiles && inv.unreadableFiles.length > 0) {
+      return buildInsufficientEvidenceAnalysis(
+        inv,
+        rateCard,
+        'UNREADABLE_METADATA',
+        `All ${inv.unreadableFiles.length} discovered metadata file(s) were unreadable.`
+      );
+    }
+    return buildInsufficientEvidenceAnalysis(
+      inv,
+      rateCard,
+      'NO_DATA',
+      '0 parseable Salesforce metadata files found in target directory.'
+    );
+  }
+
+  const estimateLabel =
+    rateCard.rateCardStatus === 'CONTRACT_RATE_CARD_VERIFIED'
+      ? 'CONTRACT_RATE_CARD_MODELED_ESTIMATE — Not Actual Org Spend'
+      : 'ILLUSTRATIVE_LIST_PRICE_ESTIMATE — Not Actual Org Spend';
+
   const findings = [];
   const scoreBreakdown = [];
+  const isLocalOnly = inv.scanMode === 'LOCAL_REPO' && !inv.orgTelemetryAvailable;
+  const hasCustomerWorkloads = (inv.customerWorkloadFiles || 0) > 0;
 
-  // 1. Unwrapped Active Agents (BotVersion / GenAiPlannerBundle) — max 25 pts
+  // 1. Per-Resource Active Agents Coverage (MW-15) — max 25 pts
   const unwrappedCount = inv.unwrappedBots.length;
+  const protectedBotCount = inv.protectedBots.length;
+  const unverifiedBotCount = inv.unverifiedBots.length;
   let botPts = 0;
+
   if (unwrappedCount > 0) {
     botPts = Math.min(25, 11 + unwrappedCount * 4);
-    const estMonthlyCredits = unwrappedCount * 48_000; // ~2,400 actions/mo/agent * 20 credits
-    const estMonthlyUsd = estMonthlyCredits * RATE_CARD.usdPerCredit;
-    const p95RunawayUsd = estMonthlyUsd * 3.8; // Uncapped retry/loop spike
+    const estMonthlyCredits = unwrappedCount * 2_400 * rateCard.standardActionCredits;
+    const estMonthlyUsd = estMonthlyCredits * rateCard.usdPerCredit;
+    const p95RunawayUsd = estMonthlyUsd * 3.8;
     findings.push({
       id: 'FIN-001',
       severity: 'P0 CRITICAL',
-      category: 'Active Agents Without Circuit-Breaker',
-      title: `${unwrappedCount} active Agentforce BotVersion / GenAiPlannerBundle(s) running with ZERO hard spend cap`,
-      components: inv.unwrappedBots.map((b) => b.name),
-      evidence: inv.hasGuardrailWrapper
-        ? 'Guardrail class exists in repo, but active BotVersion/GenAiPlanner definitions do not invoke it.'
-        : 'Zero Invocable Guardrail Wrapper (`FinOpsGuardrailService.checkBudget`) or hard hourly/daily cap detected. Native Digital Wallet allows unlimited execution past 100% and bills overages in arrears.',
+      status: 'DETECTED',
+      category: 'Active Agents Without Per-Resource Guardrail',
+      title: `${unwrappedCount} active Agentforce BotVersion / GenAiPlannerBundle(s) UNPROTECTED (${protectedBotCount} protected / ${unwrappedCount} unprotected${unverifiedBotCount > 0 ? ` / ${unverifiedBotCount} unverified` : ''})`,
+      components: [
+        ...inv.unwrappedBots.map((b) => `${b.name} [UNPROTECTED]`),
+        ...inv.protectedBots.map((b) => `${b.name} [PROTECTED]`),
+        ...inv.unverifiedBots.map((b) => `${b.name} [UNVERIFIED]`)
+      ],
+      evidence:
+        `Per-resource static inspection classified ${protectedBotCount} protected and ${unwrappedCount} unprotected active agent(s). ` +
+        'Guardrail presence elsewhere in the repository does NOT protect agents whose actions do not invoke a budget check.',
+      estimateBasis: estimateLabel,
+      consumptionProven: false,
+      estimatedMonthlyCredits: estMonthlyCredits,
+      estimatedMonthlyLeakUsd: estMonthlyUsd,
+      p95SpikeUsd: p95RunawayUsd,
       monthlyCredits: estMonthlyCredits,
       monthlyUsd: estMonthlyUsd,
       p95Usd: p95RunawayUsd,
       remediation:
-        'Wrap every Agentforce custom Action/Subflow with a <50ms pre-flight budget check backed by Platform Cache, and configure automated Layer-2 deactivation via ConnectApi.BotVersionActivation when hourly spend breaches policy.'
+        'Instrument each unprotected Agentforce Action/Subflow individually with a pre-flight budget check in Observe-Only mode first, then validate hard-cap behavior in Sandbox.'
+    });
+  } else if (unverifiedBotCount > 0) {
+    findings.push({
+      id: 'FIN-001',
+      severity: 'INFO',
+      status: 'UNVERIFIED',
+      category: 'Active Agents Without Per-Resource Guardrail',
+      title: `${unverifiedBotCount} active agent(s) UNVERIFIED in live SOQL listing (${protectedBotCount} protected / 0 confirmed unprotected / ${unverifiedBotCount} unverified)`,
+      components: inv.unverifiedBots.map((b) => `${b.name} [UNVERIFIED]`),
+      evidence:
+        'Live org SOQL queries list active BotVersion/GenAiPlanner records but cannot inspect bound Flow/Apex call graphs. Re-run with --project-dir to verify per-agent guardrail coverage.',
+      estimateBasis: 'NOT_MODELED_UNVERIFIED',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation: 'Export org metadata and run sf-credit-leak-scanner.mjs --project-dir to verify per-agent coverage.'
     });
   } else if (inv.activeBots.length > 0) {
     findings.push({
       id: 'FIN-001',
       severity: 'PASS',
-      category: 'Active Agents Without Circuit-Breaker',
-      title: `${inv.activeBots.length} active agent(s) detected with guardrail reference present`,
-      components: inv.activeBots.map((b) => b.name),
-      evidence: `Guardrail artifacts found: ${inv.guardrailArtifacts.join(', ')}. Verify end-to-end cache TTL and fail-safe trip behavior in Sandbox.`,
+      status: 'PROTECTED',
+      category: 'Active Agents Without Per-Resource Guardrail',
+      title: `${protectedBotCount} active agent(s) verified with per-resource guardrail invocation (${protectedBotCount} protected / 0 unprotected)`,
+      components: inv.protectedBots.map((b) => `${b.name} [PROTECTED]`),
+      evidence: 'Every discovered active agent/planner directly references or binds to a verified guardrail artifact.',
+      estimateBasis: 'ZERO_MODELED_EXPOSURE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: 0,
+      p95SpikeUsd: 0,
       monthlyCredits: 0,
       monthlyUsd: 0,
       p95Usd: 0,
-      remediation: 'Maintain CI/CD pre-deploy checks so newly added GenAiFunctions cannot bypass the guardrail wrapper.'
+      remediation: 'Maintain pre-deploy CI/CD credit-diff checks so new GenAiFunctions cannot bypass per-resource guardrails.'
+    });
+  } else {
+    findings.push({
+      id: 'FIN-001',
+      severity: 'INFO',
+      status: 'CONTROL_ABSENT_IN_REPO_SCOPE',
+      category: 'Active Agents Without Per-Resource Guardrail',
+      title: '0 active BotVersion / GenAiPlanner metadata files found in scanned scope',
+      components: ['No customer BotVersion or GenAiPlanner metadata present in target directory'],
+      evidence: 'No active customer agent definitions exist in the scanned metadata scope.',
+      estimateBasis: 'NOT_APPLICABLE_NO_AGENTS',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation: 'If agents are configured directly in a Salesforce org, scan with --target-org or retrieve Bot/GenAiPlanner metadata.'
     });
   }
-  scoreBreakdown.push({ label: 'Unwrapped Active Agents', points: botPts, max: 25 });
+  scoreBreakdown.push({ label: 'Unwrapped Active Agents (Per-Resource)', points: botPts, max: 25 });
 
-  // 2. 10x Flow / Apex Trigger Trap (USD 0.01 -> USD 0.10) — max 25 pts
+  // 2. Unfiltered DML-to-AI Fan-Out Risk (MW-17 — honest rate card, no universal 10x claim) — max 25 pts
   const trapItems = [
-    ...inv.trap10xFlows.map((x) => `${x.name} [Flow] — ${x.reasons[0]}`),
-    ...inv.trap10xTriggers.map((x) => `${x.name} [Trigger] — ${x.reasons[0]}`),
-    ...inv.trap10xApex.map((x) => `${x.name} [Apex] — ${x.reasons[0]}`)
+    ...inv.trap10xFlows.map((x) => `${x.name} [Flow | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`),
+    ...inv.trap10xTriggers.map((x) => `${x.name} [Trigger | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`),
+    ...inv.trap10xApex.map((x) => `${x.name} [Apex | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`)
   ];
   let trapPts = 0;
   if (trapItems.length > 0) {
     trapPts = Math.min(25, 10 + trapItems.length * 3);
-    // Each trap escalates 2-credit (USD 0.01) work to 20-credit (USD 0.10) cascades
-    const estMonthlyCredits = trapItems.length * 145_000;
-    const estMonthlyUsd = estMonthlyCredits * RATE_CARD.usdPerCredit;
+    const estMonthlyCredits = trapItems.length * 7_250 * rateCard.standardActionCredits; // 145,000 cr at 20 cr/action
+    const estMonthlyUsd = estMonthlyCredits * rateCard.usdPerCredit;
     const p95RunawayUsd = estMonthlyUsd * 4.5;
     findings.push({
       id: 'FIN-002',
       severity: 'P0 CRITICAL',
-      category: '10x Flow & Trigger Credit Trap',
-      title: `${trapItems.length} Flow / Apex Trigger / Async automation(s) exposed to the 10x Flex Credit trap (USD 0.01 -> USD 0.10)`,
+      status: 'DETECTED',
+      category: 'Unfiltered DML-to-AI Fan-Out Risk',
+      title: `${trapItems.length} Flow / Apex Trigger / Async automation(s) flagged for Unfiltered DML-to-AI Fan-Out Risk (Missing Entry Filter / ISCHANGED Guard)`,
       components: trapItems,
       evidence:
-        'Record-triggered Flows, Flow loops invoking actions, unguarded after-update Apex Triggers, or chained Queueables can escalate lightweight 2-credit (USD 0.01) operations into 20-credit (USD 0.10) Agentforce/GenAI cascades on every bulk load or agent DML write.',
+        'Static metadata detected unfiltered Record-Triggered Flows, Flow loops invoking AI/actions, unguarded after-update Apex Triggers, or unguarded GenAI/Invocable Apex. ' +
+        'High invocation frequency indicates fan-out exposure (modeled at standard 20-credit Agentforce actions, distinct from 2-credit registered external agent metering); verify actual wasted consumption against TenantEnrichedUsageEvent__dll.',
+      findingType: 'HIGH_FREQUENCY_FANOUT_RISK',
+      estimateBasis: estimateLabel,
+      consumptionProven: false,
+      estimatedMonthlyCredits: estMonthlyCredits,
+      estimatedMonthlyLeakUsd: estMonthlyUsd,
+      p95SpikeUsd: p95RunawayUsd,
       monthlyCredits: estMonthlyCredits,
       monthlyUsd: estMonthlyUsd,
       p95Usd: p95RunawayUsd,
       remediation:
-        'Eliminate Action Calls inside Flow <loops>, add strict entry conditions & static Apex recursion guards (Set<Id>), bulkify prompt inputs, and enforce a pre-deploy CI/CD credit-diff gate on every PR.'
+        'Remove Action Calls from Flow <loops>, add strict Entry Criteria / ISCHANGED guards and static Apex recursion guards (Set<Id>), bulkify prompt payloads, and enforce pre-deploy CI/CD credit-diff checks.'
     });
   } else {
     findings.push({
       id: 'FIN-002',
       severity: 'PASS',
-      category: '10x Flow & Trigger Credit Trap',
-      title: 'No unguarded 10x Flow/Trigger escalation patterns detected',
-      components: ['All scanned Flows, Triggers, and Apex Classes'],
-      evidence: 'No Flow loops calling GenAI actions or unguarded recursive triggers flagged in the scanned scope.',
+      status: 'PASS',
+      category: 'Unfiltered DML-to-AI Fan-Out Risk',
+      title: 'No unguarded DML-to-AI fan-out or loop patterns detected in customer metadata',
+      components: [
+        `Customer workloads scanned: ${inv.customerWorkloadFiles || 0} | Exempt framework: ${inv.resourceCoverage.exemptFramework} | Test classes: ${inv.resourceCoverage.testClasses}`
+      ],
+      evidence: 'No unguarded customer Flow loops calling GenAI actions, unfiltered DML triggers, or unguarded GenAI Apex classes were detected.',
+      findingType: 'HIGH_FREQUENCY_FANOUT_RISK',
+      estimateBasis: 'ZERO_MODELED_EXPOSURE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: 0,
+      p95SpikeUsd: 0,
       monthlyCredits: 0,
       monthlyUsd: 0,
       p95Usd: 0,
-      remediation: 'Keep automated pre-deploy static scanning enabled in GitHub Actions / Gearset / Copado.'
+      remediation: 'Keep automated pre-deploy static credit-diff checks enabled in CI/CD.'
     });
   }
-  scoreBreakdown.push({ label: '10x Flow & Trigger Trap', points: trapPts, max: 25 });
+  scoreBreakdown.push({ label: 'Unfiltered DML-to-AI Fan-Out Risk', points: trapPts, max: 25 });
 
-  // 3. Digital Wallet / TenantConsumptionAlert Disabled by Default — max 20 pts
+  // 3. Digital Wallet / TenantConsumptionAlert — NEVER fabricate USD from missing org-level config in a local repo!
   const alertCount = inv.consumptionAlerts.length + inv.digitalWalletFlows.filter((f) => f.active).length;
   let alertPts = 0;
-  if (alertCount === 0) {
-    alertPts = 20;
-    const estMonthlyCredits = 160_000; // Delayed detection window (24-72h silent overage)
-    const estMonthlyUsd = estMonthlyCredits * RATE_CARD.usdPerCredit;
-    const p95RunawayUsd = estMonthlyUsd * 5.0;
-    findings.push({
-      id: 'FIN-003',
-      severity: 'P0 CRITICAL',
-      category: 'Digital Wallet Alert Blindness',
-      title: 'Zero TenantConsumptionAlert or Digital Wallet threshold Flows detected (OFF by default)',
-      components: ['TenantConsumptionAlert (0 configured)', 'Digital Wallet Consumption Threshold Flows (0 active)'],
-      evidence:
-        'Salesforce ships Digital Wallet consumption alerts DISABLED by default. Even once enabled, native alerts are 100% passive (notify only, zero auto-stop), fail silently if the Default Workflow User is deactivated, and suffer multi-hour pipeline latency.',
-      monthlyCredits: estMonthlyCredits,
-      monthlyUsd: estMonthlyUsd,
-      p95Usd: p95RunawayUsd,
-      remediation:
-        'Immediately enable native 50%/75%/90% Digital Wallet threshold alerts AND verify an active Default Workflow User today (USD 0). Then layer an active on-platform circuit-breaker for real hard-stop enforcement.'
-    });
-  } else if (inv.hasGuardrailWrapper) {
-    alertPts = 0;
+  if (alertCount > 0) {
     findings.push({
       id: 'FIN-003',
       severity: 'PASS',
+      status: 'DETECTED',
       category: 'Digital Wallet Alert Coverage',
-      title: `${alertCount} native Digital Wallet alert(s) active and paired with an on-platform guardrail wrapper`,
+      title: `${alertCount} native Digital Wallet alert configuration(s) detected`,
       components: [
         ...inv.consumptionAlerts.map((a) => a.name),
         ...inv.digitalWalletFlows.map((f) => f.name)
       ],
-      evidence: 'Native Digital Wallet notifications are backed by an active guardrail wrapper for hard-cap enforcement.',
+      evidence: 'Native Digital Wallet notifications are present. Remember native alerts are notification-only and do not automatically halt execution at 100% consumption.',
+      estimateBasis: 'ZERO_MODELED_EXPOSURE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: 0,
+      p95SpikeUsd: 0,
       monthlyCredits: 0,
       monthlyUsd: 0,
       p95Usd: 0,
-      remediation: 'Confirm quarterly that the Default Workflow User remains active and test circuit-breaker trip alerts in Sandbox.'
+      remediation: 'Confirm quarterly that the Default Workflow User remains active and pair alerts with per-agent guardrails.'
     });
-  } else {
-    alertPts = 6; // Passive alerts still lack hard spend caps
+  } else if (isLocalOnly) {
+    // MW-01: Org-level alert config is absent from local repo scope -> Informational ONLY, USD null, 0 pts!
     findings.push({
       id: 'FIN-003',
-      severity: 'P2 MEDIUM',
-      category: 'Digital Wallet Alert Blindness',
-      title: `${alertCount} native Digital Wallet alert(s) found — passive notification only (no hard spend cap)`,
-      components: [
-        ...inv.consumptionAlerts.map((a) => a.name),
-        ...inv.digitalWalletFlows.map((f) => f.name)
-      ],
+      severity: 'INFO',
+      status: 'CONTROL_ABSENT_IN_REPO_SCOPE',
+      category: 'Digital Wallet Alert Coverage',
+      title: 'Org-level Digital Wallet alerts (TenantConsumptionAlert) not present in local repository scope',
+      components: ['Local SFDX repo scope only — org-level Digital Wallet alert configuration requires --target-org inspection'],
       evidence:
-        'Native Digital Wallet alerts are configured, which is good hygiene, but Salesforce does NOT throttle or block agents at 100% consumption; overages still execute and bill in arrears.',
-      monthlyCredits: 40_000,
-      monthlyUsd: 40_000 * RATE_CARD.usdPerCredit,
-      p95Usd: 1_500,
+        'TenantConsumptionAlert and Digital Wallet threshold Flows are typically configured directly in the Salesforce org rather than committed inside an Apex/package source tree. Zero USD waste is attributed without live org telemetry.',
+      estimateBasis: 'NOT_MODELED_OUT_OF_REPO_SCOPE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
       remediation:
-        'Audit that the Default Workflow User is active and pair passive notifications with an active circuit-breaker wrapper.'
+        'Verify native 50%/75%/90% Digital Wallet threshold alerts and an active Default Workflow User in your Salesforce org (or run with --target-org).'
+    });
+  } else if (!inv.queryStatus?.alertsChecked) {
+    findings.push({
+      id: 'FIN-003',
+      severity: 'NOT_EVALUATED',
+      status: 'NOT_EVALUATED',
+      category: 'Digital Wallet Alert Coverage',
+      title: 'NOT_EVALUATED — TenantConsumptionAlert / Flow queries lacked permission or API availability',
+      components: ['TenantConsumptionAlert query inaccessible'],
+      evidence: 'Org query for Digital Wallet alerts did not succeed; no credit risk is fabricated without verification.',
+      estimateBasis: 'INSUFFICIENT_EVIDENCE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation: 'Verify read access to TenantConsumptionAlert and Digital Wallet Setup in the target org.'
+    });
+  } else if (hasCustomerWorkloads) {
+    alertPts = 20;
+    findings.push({
+      id: 'FIN-003',
+      severity: 'P0 CRITICAL',
+      status: 'DETECTED',
+      category: 'Digital Wallet Alert Coverage',
+      title: 'Zero TenantConsumptionAlert or Digital Wallet threshold Flows active in live org',
+      components: ['TenantConsumptionAlert (0 configured)', 'Digital Wallet Consumption Threshold Flows (0 active)'],
+      evidence:
+        'Live org queries confirmed 0 active Digital Wallet threshold alerts while active AI/Data workloads exist. No dollar waste is fabricated without metered consumption telemetry.',
+      estimateBasis: 'CONTROL_GAP_UNPRICED_WITHOUT_TELEMETRY',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation:
+        'Enable native 50%/75%/90% Digital Wallet threshold alerts and verify an active Default Workflow User today (USD 0 native configuration).'
+    });
+  } else {
+    findings.push({
+      id: 'FIN-003',
+      severity: 'INFO',
+      status: 'CONTROL_ABSENT_IN_REPO_SCOPE',
+      category: 'Digital Wallet Alert Coverage',
+      title: '0 Digital Wallet alerts configured (0 active AI/Data workloads detected)',
+      components: ['TenantConsumptionAlert (0 configured)'],
+      evidence: 'No active AI/Data workloads detected in org; configure alerts before enabling Agentforce/Data 360 workloads.',
+      estimateBasis: 'NOT_APPLICABLE_NO_WORKLOADS',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation: 'Configure Digital Wallet threshold alerts before deploying production agents.'
     });
   }
   scoreBreakdown.push({ label: 'Digital Wallet Alert Coverage', points: alertPts, max: 20 });
@@ -971,13 +1768,14 @@ function analyzeInventory(inv) {
   let d360Pts = 0;
   if (d360Count > 0) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
-    // Data Streams full refresh + hourly CXI easily burn 250k-900k credits/month
-    const estMonthlyCredits = inv.aggressiveDataStreams.length * 180_000 + inv.aggressiveCalculatedInsights.length * 240_000;
-    const estMonthlyUsd = estMonthlyCredits * RATE_CARD.usdPerCredit;
-    const p95RunawayUsd = estMonthlyUsd * 3.5; // Mirrors real-world CXI 6.2M credit spikes
+    const estMonthlyCredits =
+      inv.aggressiveDataStreams.length * 180_000 + inv.aggressiveCalculatedInsights.length * 240_000;
+    const estMonthlyUsd = estMonthlyCredits * rateCard.usdPerCredit;
+    const p95RunawayUsd = estMonthlyUsd * 3.5;
     findings.push({
       id: 'FIN-004',
       severity: 'P1 HIGH',
+      status: 'DETECTED',
       category: 'Data 360 Idle & High-Frequency Schedules',
       title: `${d360Count} Data Stream(s) / Calculated Insight(s) running aggressive Full-Refresh or sub-hourly/hourly schedules`,
       components: [
@@ -985,21 +1783,34 @@ function analyzeInventory(inv) {
         ...inv.aggressiveCalculatedInsights.map((x) => `${x.name} [CXI: ${x.schedule}]`)
       ],
       evidence:
-        'Full-refresh Data Streams and 24x7 hourly Calculated Insights (CXIs) continuously consume Data Services / Flex Credits even on weekends or when zero downstream segments/activations read them (a documented source of multi-million-credit bill shock).',
+        'High-frequency FULL_REFRESH Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk. ' +
+        'Data 360 uses tiered consumption pricing; verify actual billed credits and downstream utilization before quantifying savings.',
+      findingType: 'HIGH_FREQUENCY_SCHEDULE_RISK',
+      estimateBasis: estimateLabel,
+      consumptionProven: false,
+      estimatedMonthlyCredits: estMonthlyCredits,
+      estimatedMonthlyLeakUsd: estMonthlyUsd,
+      p95SpikeUsd: p95RunawayUsd,
       monthlyCredits: estMonthlyCredits,
       monthlyUsd: estMonthlyUsd,
       p95Usd: p95RunawayUsd,
       remediation:
-        'Switch eligible Data Streams from FULL_REFRESH to Incremental/Upsert, downgrade non-real-time CXIs to daily business-hours schedules, and retire unconsumed CXIs immediately.'
+        'Switch eligible Data Streams from FULL_REFRESH to Incremental/Upsert, adjust non-real-time CXIs to daily/business-hours schedules, and retire unconsumed CXIs.'
     });
   } else {
     findings.push({
       id: 'FIN-004',
       severity: 'PASS',
+      status: 'PASS',
       category: 'Data 360 Idle & High-Frequency Schedules',
       title: 'No aggressive Data 360 Data Stream or CXI schedules detected in scanned scope',
-      components: ['Data Streams & Calculated Insights'],
-      evidence: 'No FULL_REFRESH or sub-hourly/hourly Data 360 schedules flagged (confirm Data Cloud Admin permissions if scanning live org).',
+      components: ['Data Streams & Calculated Insights (0 aggressive schedules in scope)'],
+      evidence: 'No FULL_REFRESH or sub-hourly/hourly Data 360 schedules flagged in the scanned scope.',
+      estimateBasis: 'ZERO_MODELED_EXPOSURE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: 0,
+      p95SpikeUsd: 0,
       monthlyCredits: 0,
       monthlyUsd: 0,
       p95Usd: 0,
@@ -1008,75 +1819,151 @@ function analyzeInventory(inv) {
   }
   scoreBreakdown.push({ label: 'Data 360 Stream/CXI Efficiency', points: d360Pts, max: 15 });
 
-  // 5. TenantEnrichedUsageEvent__dll Data Space Mapping — max 10 pts
+  // 5. TenantEnrichedUsageEvent__dll Data Space Mapping — NEVER fabricate USD from missing org config in a local repo!
   let dllPts = 0;
-  if (!inv.usageEventMapped) {
+  if (inv.usageEventMapped) {
+    findings.push({
+      id: 'FIN-005',
+      severity: 'PASS',
+      status: 'DETECTED',
+      category: 'Forensic Billing & Telemetry Gap',
+      title: 'TenantEnrichedUsageEvent__dll Data Space mapping verified',
+      components: inv.dataSpaces.length > 0 ? inv.dataSpaces : ['Data Space Mapping Verified'],
+      evidence: 'Data Space XML or org DataSpaceMember mapping references TenantEnrichedUsageEvent__dll.',
+      estimateBasis: 'ZERO_MODELED_EXPOSURE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: 0,
+      p95SpikeUsd: 0,
+      monthlyCredits: 0,
+      monthlyUsd: 0,
+      p95Usd: 0,
+      remediation: 'Reconcile monthly TenantEnrichedUsageEvent__dll totals against Salesforce invoices and contracted rate cards.'
+    });
+  } else if (isLocalOnly) {
+    // MW-01: Org-level Data Space mapping is absent from local repo scope -> Informational ONLY, USD null, 0 pts!
+    findings.push({
+      id: 'FIN-005',
+      severity: 'INFO',
+      status: 'CONTROL_ABSENT_IN_REPO_SCOPE',
+      category: 'Forensic Billing & Telemetry Gap',
+      title: 'Org-level TenantEnrichedUsageEvent__dll Data Space mapping not present in local repository scope',
+      components: ['Local SFDX repo scope only — Data Space DLO mapping requires live org Data 360 verification (--target-org)'],
+      evidence:
+        'Data Space mappings for TenantEnrichedUsageEvent__dll are org-level Data 360 configurations and are typically absent from source repositories. Zero USD waste is attributed without live org telemetry.',
+      estimateBasis: 'NOT_MODELED_OUT_OF_REPO_SCOPE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation:
+        'Verify in Data 360 Setup -> Data Spaces that TenantEnrichedUsageEvent__dll is mapped to your target Data Space.'
+    });
+  } else if (!inv.queryStatus?.dataSpaceChecked) {
+    findings.push({
+      id: 'FIN-005',
+      severity: 'NOT_EVALUATED',
+      status: 'NOT_EVALUATED',
+      category: 'Forensic Billing & Telemetry Gap',
+      title: 'NOT_EVALUATED — DataSpaceMember query unavailable or lacked Data Cloud permissions',
+      components: ['DataSpaceMember query inaccessible'],
+      evidence: 'Could not verify whether TenantEnrichedUsageEvent__dll is mapped in this org; no risk or USD fabricated.',
+      estimateBasis: 'INSUFFICIENT_EVIDENCE',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation: 'Grant read-only Data Cloud Admin/Viewer access and re-run to verify Data Space mapping.'
+    });
+  } else if (hasCustomerWorkloads) {
     dllPts = 10;
-    const estMonthlyCredits = 75_000; // Unattributed waste & uncontested billing regressions
-    const estMonthlyUsd = estMonthlyCredits * RATE_CARD.usdPerCredit;
-    const p95RunawayUsd = 1_800;
     findings.push({
       id: 'FIN-005',
       severity: 'P1 HIGH',
+      status: 'DETECTED',
       category: 'Forensic Billing & Telemetry Gap',
-      title: 'TenantEnrichedUsageEvent__dll is NOT mapped to a Data Space (zero-credit forensic auditing blocked)',
+      title: 'TenantEnrichedUsageEvent__dll is NOT mapped to a Data Space in live org',
       components: ['Data Lake Object: TenantEnrichedUsageEvent__dll (Unmapped)'],
       evidence:
-        'Without mapping TenantEnrichedUsageEvent__dll into a Data Space, FinOps/Admin teams cannot run zero-credit sfsqlquery attribution by Agent/Department, cannot perform CFO chargeback, and cannot audit invoices against Order Forms for double-billing regressions.',
-      monthlyCredits: estMonthlyCredits,
-      monthlyUsd: estMonthlyUsd,
-      p95Usd: p95RunawayUsd,
+        'Live org DataSpaceMember query returned 0 mappings for TenantEnrichedUsageEvent__dll. Without mapping, granular SQL reconciliation by resource/environment is blocked. No dollar waste is fabricated without billed consumption data.',
+      estimateBasis: 'CONTROL_GAP_UNPRICED_WITHOUT_TELEMETRY',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
       remediation:
-        'In Data 360 Setup -> Data Spaces -> default (or FinOps Data Space) -> Add Data -> map Data Lake Object TenantEnrichedUsageEvent__dll immediately (USD 0 native configuration).'
+        'In Data 360 Setup -> Data Spaces -> default (or FinOps Data Space) -> Add Data -> map Data Lake Object TenantEnrichedUsageEvent__dll (USD 0 native configuration).'
     });
   } else {
     findings.push({
       id: 'FIN-005',
-      severity: 'PASS',
+      severity: 'INFO',
+      status: 'CONTROL_ABSENT_IN_REPO_SCOPE',
       category: 'Forensic Billing & Telemetry Gap',
-      title: 'TenantEnrichedUsageEvent__dll is mapped to a Data Space',
-      components: inv.dataSpaces.length > 0 ? inv.dataSpaces : ['Data Space Mapping Verified'],
-      evidence: 'Zero-credit forensic telemetry queries via sfsqlquery / computeConsumption are unlocked.',
+      title: 'TenantEnrichedUsageEvent__dll not mapped (0 active AI/Data workloads detected)',
+      components: ['Data Lake Object: TenantEnrichedUsageEvent__dll'],
+      evidence: 'Map the DLO before launching production Agentforce or Data 360 workloads.',
+      estimateBasis: 'NOT_APPLICABLE_NO_WORKLOADS',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
       monthlyCredits: 0,
-      monthlyUsd: 0,
-      p95Usd: 0,
-      remediation: 'Schedule monthly automated reconciliation of TenantEnrichedUsageEvent__dll totals against Salesforce invoices.'
+      monthlyUsd: null,
+      p95Usd: null,
+      remediation: 'Map TenantEnrichedUsageEvent__dll in Data 360 Setup prior to production launch.'
     });
   }
   scoreBreakdown.push({ label: 'Usage DLO Data Space Mapping', points: dllPts, max: 10 });
 
-  // 6. Sandbox Blind Spot (16 Flex Credits / USD 0.08 per action, Digital Wallet unavailable) — max 5 pts
+  // 6. Sandbox Shared-Pool Exposure — max 5 pts (only when scanning an actual Sandbox with workloads)
   let sbxPts = 0;
-  if (inv.isSandbox) {
+  if (inv.isSandbox && hasCustomerWorkloads) {
     sbxPts = 5;
-    const estMonthlyCredits = 14_500 * RATE_CARD.sandboxActionCredits; // 232,000 credits
-    const estMonthlyUsd = estMonthlyCredits * RATE_CARD.usdPerCredit; // USD 1,160/mo
-    const p95RunawayUsd = estMonthlyUsd * 3.0;
     findings.push({
       id: 'FIN-006',
       severity: 'P1 HIGH',
-      category: 'Sandbox Telemetry Blind Spot',
-      title: 'Sandbox Agentforce execution burns 16 Flex Credits (USD 0.08)/action while Digital Wallet is completely unavailable',
-      components: ['Sandbox Org Fleet (Digital Wallet Cards & Usage Alerts = N/A in Sandboxes)'],
+      status: 'DETECTED',
+      category: 'Sandbox Shared-Pool Exposure',
+      title: `Sandbox org executes billable Agentforce actions (${rateCard.sandboxActionCredits} Flex Credits/action list) against shared tenant entitlement`,
+      components: ['Sandbox Org (Digital Wallet card/action availability differs inside Sandboxes)'],
       evidence:
-        'Salesforce Digital Wallet Consumption Cards, Usage Alerts, and TenantEnrichedUsageEvent__dll do NOT run inside Sandboxes, yet Sandbox Agentforce executions deduct 16 Flex Credits/action directly from your shared tenant pool.',
-      monthlyCredits: estMonthlyCredits,
-      monthlyUsd: estMonthlyUsd,
-      p95Usd: p95RunawayUsd,
+        `Under Salesforce usage-based Flex Credit plans, sandbox and scratch org actions draw from shared tenant pools at ${rateCard.sandboxActionCredits} Flex Credits/action (list). ` +
+        'Confirm your contract entitlements and production Digital Wallet rollup; actual sandbox USD exposure depends on measured sandbox volume.',
+      estimateBasis: 'CONTROL_GAP_UNPRICED_WITHOUT_TELEMETRY',
+      consumptionProven: false,
+      estimatedMonthlyCredits: 0,
+      estimatedMonthlyLeakUsd: null,
+      p95SpikeUsd: null,
+      monthlyCredits: 0,
+      monthlyUsd: null,
+      p95Usd: null,
       remediation:
-        'Enforce strict low hourly caps in Sandbox custom settings/metadata, mock LLM actions in automated QA regression suites, and run pre-deploy credit diffs before promoting Flows/Agents.'
+        'Apply conservative sandbox budget caps, mock LLM/Prompt calls in automated QA suites, and run pre-deploy credit diffs before promotion.'
     });
   }
-  scoreBreakdown.push({ label: 'Sandbox Blind-Spot Exposure', points: sbxPts, max: 5 });
+  scoreBreakdown.push({ label: 'Sandbox Shared-Pool Exposure', points: sbxPts, max: 5 });
 
   const riskScore = Math.min(
     100,
-    scoreBreakdown.reduce((sum, item) => sum + item.points, 0)
+    scoreBreakdown.reduce((sum, item) => sum + (Number(item.points) || 0), 0)
   );
 
   let riskTier = 'LOW';
   let riskColor = '#16a34a';
-  if (riskScore >= 75) {
+  if (!hasCustomerWorkloads && isLocalOnly) {
+    riskTier = 'NO_CUSTOMER_WORKLOADS_IN_SCOPE';
+    riskColor = '#0284c7';
+  } else if (riskScore >= 75) {
     riskTier = 'CRITICAL';
     riskColor = '#dc2626';
   } else if (riskScore >= 50) {
@@ -1087,30 +1974,49 @@ function analyzeInventory(inv) {
     riskColor = '#d97706';
   }
 
-  const totalMonthlyCredits = findings.reduce((sum, f) => sum + f.monthlyCredits, 0);
-  const totalMonthlyUsd = findings.reduce((sum, f) => sum + f.monthlyUsd, 0);
+  const totalMonthlyCredits = findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0);
+  const totalMonthlyUsd = findings.reduce((sum, f) => sum + (Number(f.monthlyUsd) || 0), 0);
   const totalAnnualUsd = totalMonthlyUsd * 12;
-  const totalP95Usd = findings.reduce((sum, f) => sum + f.p95Usd, 0);
+  const totalP95Usd = findings.reduce((sum, f) => sum + (Number(f.p95Usd) || 0), 0);
 
-  const severityOrder = { 'P0 CRITICAL': 0, 'P1 HIGH': 1, 'P2 MEDIUM': 2, PASS: 3 };
+  const severityOrder = { 'P0 CRITICAL': 0, 'P1 HIGH': 1, 'P2 MEDIUM': 2, INFO: 3, NOT_EVALUATED: 4, PASS: 5 };
   findings.sort((a, b) => (severityOrder[a.severity] ?? 9) - (severityOrder[b.severity] ?? 9));
 
   const counts = {
     critical: findings.filter((f) => f.severity === 'P0 CRITICAL').length,
     high: findings.filter((f) => f.severity === 'P1 HIGH').length,
     medium: findings.filter((f) => f.severity === 'P2 MEDIUM').length,
-    pass: findings.filter((f) => f.severity === 'PASS').length
+    info: findings.filter((f) => f.severity === 'INFO').length,
+    pass: findings.filter((f) => f.severity === 'PASS').length,
+    notEvaluated: findings.filter((f) => f.severity === 'NOT_EVALUATED').length
   };
 
+  const overallStatus = !hasCustomerWorkloads && isLocalOnly
+    ? 'NO_CUSTOMER_WORKLOADS_IN_SCOPE'
+    : 'COMPLETED';
+
+  const evidenceBasis = isLocalOnly
+    ? 'STATIC_METADATA_ONLY_NO_ORG_TELEMETRY'
+    : 'READ_ONLY_ORG_METADATA_NO_BILLED_INVOICE';
+
   return {
+    status: overallStatus,
+    evidenceBasis,
+    rateCardStatus: rateCard.rateCardStatus,
+    estimateDisclaimer: estimateLabel,
     riskScore,
     riskTier,
     riskColor,
-    scoreBreakdown,
+    estimatedMonthlyCredits: totalMonthlyCredits,
+    estimatedMonthlyLeakUsd: totalMonthlyUsd,
+    estimatedAnnualizedWasteUsd: totalAnnualUsd,
+    runawayIncidentP95Usd: totalP95Usd,
+    benchmarkPercentile: null,
     totalMonthlyCredits,
     totalMonthlyUsd,
     totalAnnualUsd,
     totalP95Usd,
+    scoreBreakdown,
     counts,
     findings
   };
@@ -1120,12 +2026,24 @@ function analyzeInventory(inv) {
 // SELF-CONTAINED EXECUTIVE HTML REPORT GENERATOR (ZERO EXTERNAL ASSETS)
 // ============================================================================
 
-function renderRiskGaugeSvg(score, tier, color) {
+function renderRiskGaugeSvg(score, tier, color, isNoData) {
   const radius = 66;
   const circumference = 2 * Math.PI * radius;
+  const safeColor = escapeHtml(color || '#64748b');
+
+  if (isNoData || score === null || score === undefined) {
+    return `<svg viewBox="0 0 180 180" width="176" height="176" role="img" aria-label="No Data / Insufficient Evidence">
+    <circle cx="90" cy="90" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="14" stroke-dasharray="6 6" />
+    <text x="90" y="84" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="30" font-weight="800" fill="#64748b" style="font-variant-numeric:tabular-nums">N/A</text>
+    <text x="90" y="106" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="10" font-weight="700" fill="#64748b">NO EVIDENCE</text>
+    <rect x="28" y="118" width="124" height="22" rx="11" fill="#64748b" fill-opacity="0.14" />
+    <text x="90" y="133" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="10" font-weight="800" fill="#475569">NO DATA</text>
+  </svg>`;
+  }
+
   const clamped = Math.max(0, Math.min(100, Number(score) || 0));
   const dashOffset = circumference * (1 - clamped / 100);
-  const safeColor = escapeHtml(color);
+  const shortTier = String(tier || 'LOW').length > 14 ? 'NONE IN SCOPE' : String(tier || 'LOW');
 
   return `<svg viewBox="0 0 180 180" width="176" height="176" role="img" aria-label="FinOps Risk Score ${clamped} out of 100">
     <circle cx="90" cy="90" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="14" />
@@ -1136,17 +2054,24 @@ function renderRiskGaugeSvg(score, tier, color) {
       transform="rotate(-90 90 90)" />
     <text x="90" y="84" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="38" font-weight="800" fill="#0f172a" style="font-variant-numeric:tabular-nums">${clamped}</text>
     <text x="90" y="106" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="11" font-weight="700" fill="#64748b">OF 100 RISK</text>
-    <rect x="44" y="118" width="92" height="22" rx="11" fill="${safeColor}" fill-opacity="0.14" />
-    <text x="90" y="133" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="11" font-weight="800" fill="${safeColor}">${escapeHtml(tier)}</text>
+    <rect x="34" y="118" width="112" height="22" rx="11" fill="${safeColor}" fill-opacity="0.14" />
+    <text x="90" y="133" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="10" font-weight="800" fill="${safeColor}">${escapeHtml(shortTier)}</text>
   </svg>`;
 }
 
-function renderExposureBarsSvg(findings) {
-  const active = findings.filter((f) => f.monthlyUsd > 0);
+function renderExposureBarsSvg(findings, isNoData) {
+  if (isNoData) {
+    return `<svg viewBox="0 0 640 90" width="100%" height="90" role="img" aria-label="No Data / Insufficient Evidence">
+      <rect x="0" y="12" width="640" height="64" rx="10" fill="#f1f5f9" stroke="#cbd5e1" />
+      <text x="320" y="50" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700" fill="#475569">NO DATA / INSUFFICIENT EVIDENCE — 0 parseable Salesforce metadata files found</text>
+    </svg>`;
+  }
+
+  const active = findings.filter((f) => typeof f.monthlyUsd === 'number' && f.monthlyUsd > 0);
   if (active.length === 0) {
-    return `<svg viewBox="0 0 640 90" width="100%" height="90" role="img" aria-label="Zero estimated credit leaks">
+    return `<svg viewBox="0 0 640 90" width="100%" height="90" role="img" aria-label="Zero modeled credit leaks in scanned scope">
       <rect x="0" y="12" width="640" height="64" rx="10" fill="#f0fdf4" stroke="#bbf7d0" />
-      <text x="320" y="50" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" fill="#166534">Zero Active Credit Leak Exposure Detected in Scanned Scope</text>
+      <text x="320" y="50" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" fill="#166534">Zero Modeled Customer Credit Leak Exposure Detected in Scanned Scope</text>
     </svg>`;
   }
 
@@ -1174,16 +2099,36 @@ function renderExposureBarsSvg(findings) {
     })
     .join('');
 
-  return `<svg viewBox="0 0 640 ${height}" width="100%" height="${height}" role="img" aria-label="Estimated Monthly USD Exposure by Leak Vector">${rows}</svg>`;
+  return `<svg viewBox="0 0 640 ${height}" width="100%" height="${height}" role="img" aria-label="Modeled Monthly USD Exposure by Leak Vector">${rows}</svg>`;
 }
 
-function generateHtmlReport(inventory, analysis, meta) {
+function generateHtmlReport(inventory, analysis, rateCard, meta) {
+  const isNoData = analysis.evidenceBasis === 'INSUFFICIENT_EVIDENCE';
+  const isSyntheticDemo = analysis.evidenceBasis === 'SYNTHETIC_DEMO_ILLUSTRATIVE';
+
   const sevBadgeClass = (sev) => {
     if (sev === 'P0 CRITICAL') return 'badge-critical';
     if (sev === 'P1 HIGH') return 'badge-high';
     if (sev === 'P2 MEDIUM') return 'badge-medium';
-    return 'badge-pass';
+    if (sev === 'PASS') return 'badge-pass';
+    return 'badge-info';
   };
+
+  const bannerHtml = isNoData
+    ? `<div class="alert-banner alert-nodata">
+        <strong>NO DATA / INSUFFICIENT EVIDENCE — 0 parseable Salesforce metadata files found.</strong>
+        Status: <code>${escapeHtml(analysis.status)}</code>. No risk score, credit burn, USD exposure, or benchmark percentile is computed without parseable Salesforce metadata or org telemetry.
+      </div>`
+    : isSyntheticDemo
+      ? `<div class="alert-banner alert-demo">
+          <strong>SYNTHETIC_DEMO_ILLUSTRATIVE — Deterministic Sample Dataset (Not Live Customer Org Data).</strong>
+          All counts and USD figures below are illustrative modeled values at public Salesforce list rates (<code>${escapeHtml(analysis.rateCardStatus)}</code>), loaded from <code>samples/shared-demo-snapshot.json</code>.
+        </div>`
+      : `<div class="alert-banner alert-estimate">
+          <strong>${escapeHtml(analysis.estimateDisclaimer)}</strong> &bull;
+          Evidence Basis: <code>${escapeHtml(analysis.evidenceBasis)}</code> &bull;
+          Rate Card: <code>${escapeHtml(analysis.rateCardStatus)}</code>
+        </div>`;
 
   const findingRows = analysis.findings
     .map((f) => {
@@ -1192,6 +2137,18 @@ function generateHtmlReport(inventory, analysis, meta) {
         .map((item) => `<li><code>${escapeHtml(item)}</code></li>`)
         .join('');
       const extraCount = f.components.length > 6 ? `<li class="muted">+ ${f.components.length - 6} additional component(s)</li>` : '';
+      const usdCell =
+        f.monthlyUsd === null || f.monthlyUsd === undefined
+          ? `<div class="usd-val muted">N/A</div>
+             <div class="credits-val muted">${escapeHtml(f.status || 'NOT_EVALUATED')}</div>
+             <div class="p95-val muted">Not modeled</div>`
+          : `<div class="usd-val">${escapeHtml(formatUsd(f.monthlyUsd))}<span class="per-mo">/mo</span></div>
+             <div class="credits-val">${escapeHtml(formatNumber(f.monthlyCredits))} Flex Cr/mo</div>
+             ${
+               f.p95Usd && f.p95Usd > 0
+                 ? `<div class="p95-val">Stress P95: ${escapeHtml(formatUsd(f.p95Usd))}</div>`
+                 : '<div class="p95-val muted">Baseline healthy</div>'
+             }`;
 
       return `
         <tr>
@@ -1207,15 +2164,7 @@ function generateHtmlReport(inventory, analysis, meta) {
             <p class="finding-evidence">${escapeHtml(f.evidence)}</p>
             <ul class="comp-list">${compList}${extraCount}</ul>
           </td>
-          <td class="num-col">
-            <div class="usd-val">${escapeHtml(formatUsd(f.monthlyUsd))}<span class="per-mo">/mo</span></div>
-            <div class="credits-val">${escapeHtml(formatNumber(f.monthlyCredits))} Flex Cr/mo</div>
-            ${
-              f.p95Usd > 0
-                ? `<div class="p95-val">P95 Spike: ${escapeHtml(formatUsd(f.p95Usd))}</div>`
-                : '<div class="p95-val muted">Baseline healthy</div>'
-            }
-          </td>
+          <td class="num-col">${usdCell}</td>
           <td class="remediation-col">${escapeHtml(f.remediation)}</td>
         </tr>`;
     })
@@ -1223,6 +2172,16 @@ function generateHtmlReport(inventory, analysis, meta) {
 
   const breakdownBars = analysis.scoreBreakdown
     .map((b) => {
+      if (b.points === null || b.points === undefined) {
+        return `
+        <div class="bd-row">
+          <div class="bd-head">
+            <span>${escapeHtml(b.label)}</span>
+            <strong>N/A / ${b.max} pts</strong>
+          </div>
+          <div class="bd-track"><div class="bd-fill" style="width:0%;background:#94a3b8"></div></div>
+        </div>`;
+      }
       const pct = Math.round((b.points / b.max) * 100);
       const tone = pct >= 75 ? '#dc2626' : pct >= 45 ? '#ea580c' : pct > 0 ? '#d97706' : '#16a34a';
       return `
@@ -1244,12 +2203,29 @@ function generateHtmlReport(inventory, analysis, meta) {
         </div>`
       : '';
 
+  const kpiScoreValue = isNoData ? 'N/A' : `${analysis.riskScore} / 100`;
+  const kpiScoreClass = isNoData ? '' : analysis.riskScore >= 75 ? 'danger' : analysis.riskScore >= 50 ? 'warn' : analysis.riskScore === 0 ? 'healthy' : '';
+  const kpiMonthlyValue = isNoData ? 'N/A' : formatUsd(analysis.totalMonthlyUsd);
+  const kpiMonthlySub = isNoData
+    ? 'No data — 0 parseable metadata files'
+    : `${formatNumber(analysis.totalMonthlyCredits)} Flex Credits/mo (${formatUsd(analysis.totalAnnualUsd)}/yr — modeled)`;
+  const kpiP95Value = isNoData ? 'N/A' : formatUsd(analysis.totalP95Usd);
+  const kpiP95Sub = isNoData
+    ? 'Not evaluated (insufficient evidence)'
+    : 'Illustrative 30-day uncapped stress scenario (not audited spend)';
+  const kpiFindingsValue = isNoData
+    ? `${analysis.counts.notEvaluated} NOT EVALUATED`
+    : `${analysis.counts.critical} P0 &bull; ${analysis.counts.high} P1`;
+  const kpiFindingsSub = isNoData
+    ? '0 P0 &bull; 0 P1 &bull; 0 Passed'
+    : `${analysis.counts.medium} Medium &bull; ${analysis.counts.info} Info &bull; ${analysis.counts.pass} Passed`;
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Salesforce Agentforce &amp; Data 360 — 60-Second Credit Leak Audit Report</title>
+  <title>Salesforce Agentforce &amp; Data 360 — Credit Leak Audit Report</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -1261,7 +2237,6 @@ function generateHtmlReport(inventory, analysis, meta) {
       --slate-500: #64748b;
       --border: #e2e8f0;
       --accent: #0284c7;
-      --accent-soft: #e0f2fe;
       --critical: #dc2626;
       --critical-bg: #fef2f2;
       --high: #ea580c;
@@ -1270,6 +2245,8 @@ function generateHtmlReport(inventory, analysis, meta) {
       --medium-bg: #fffbeb;
       --pass: #15803d;
       --pass-bg: #f0fdf4;
+      --info: #334155;
+      --info-bg: #f1f5f9;
     }
     * { box-sizing: border-box; }
     body {
@@ -1287,17 +2264,8 @@ function generateHtmlReport(inventory, analysis, meta) {
       padding: 32px 24px 36px;
       border-bottom: 4px solid #38bdf8;
     }
-    .container {
-      max-width: 1180px;
-      margin: 0 auto;
-    }
-    .hero-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      flex-wrap: wrap;
-      gap: 16px;
-    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    .hero-top { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; }
     .pill-zero {
       display: inline-flex;
       align-items: center;
@@ -1311,17 +2279,8 @@ function generateHtmlReport(inventory, analysis, meta) {
       font-weight: 700;
       letter-spacing: 0.02em;
     }
-    .hero h1 {
-      margin: 12px 0 6px;
-      font-size: 28px;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-    }
-    .hero-sub {
-      margin: 0;
-      color: #cbd5e1;
-      font-size: 14px;
-    }
+    .hero h1 { margin: 12px 0 6px; font-size: 28px; font-weight: 800; letter-spacing: -0.02em; }
+    .hero-sub { margin: 0; color: #cbd5e1; font-size: 14px; }
     .meta-strip {
       display: flex;
       flex-wrap: wrap;
@@ -1334,15 +2293,18 @@ function generateHtmlReport(inventory, analysis, meta) {
     }
     .meta-strip strong { color: #ffffff; }
     .meta-strip div { overflow-wrap: anywhere; word-break: break-word; }
-    main {
-      padding: 28px 24px 48px;
+    main { padding: 28px 24px 48px; }
+    .alert-banner {
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 20px;
+      font-size: 13px;
+      border: 1px solid var(--border);
     }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
-    }
+    .alert-nodata { background: #f1f5f9; border-color: #94a3b8; color: #0f172a; }
+    .alert-demo { background: #fffbeb; border-color: #f59e0b; color: #78350f; }
+    .alert-estimate { background: #f0f9ff; border-color: #7dd3fc; color: #0c4a6e; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 24px; }
     .kpi-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -1350,35 +2312,13 @@ function generateHtmlReport(inventory, analysis, meta) {
       padding: 18px 20px;
       box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }
-    .kpi-label {
-      font-size: 12px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--slate-500);
-    }
-    .kpi-value {
-      margin-top: 6px;
-      font-size: 26px;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      font-variant-numeric: tabular-nums;
-      color: var(--slate-900);
-    }
+    .kpi-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--slate-500); }
+    .kpi-value { margin-top: 6px; font-size: 26px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--slate-900); }
     .kpi-value.danger { color: var(--critical); }
     .kpi-value.warn { color: var(--high); }
     .kpi-value.healthy { color: var(--pass); }
-    .kpi-sub {
-      margin-top: 4px;
-      font-size: 12px;
-      color: var(--slate-600);
-    }
-    .two-col {
-      display: grid;
-      grid-template-columns: 360px 1fr;
-      gap: 20px;
-      margin-bottom: 24px;
-    }
+    .kpi-sub { margin-top: 4px; font-size: 12px; color: var(--slate-600); }
+    .two-col { display: grid; grid-template-columns: 360px 1fr; gap: 20px; margin-bottom: 24px; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -1388,41 +2328,13 @@ function generateHtmlReport(inventory, analysis, meta) {
       margin-bottom: 22px;
     }
     .two-col .card { margin-bottom: 0; }
-    .card h2 {
-      margin: 0 0 14px;
-      font-size: 17px;
-      font-weight: 800;
-      color: var(--slate-900);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-    .gauge-wrap {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      margin-bottom: 14px;
-    }
+    .card h2 { margin: 0 0 14px; font-size: 17px; font-weight: 800; color: var(--slate-900); }
+    .gauge-wrap { display: flex; flex-direction: column; align-items: center; margin-bottom: 14px; }
     .bd-row { margin-bottom: 10px; }
-    .bd-head {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12px;
-      color: var(--slate-700);
-      margin-bottom: 4px;
-    }
+    .bd-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--slate-700); margin-bottom: 4px; }
     .bd-head strong { font-variant-numeric: tabular-nums; }
-    .bd-track {
-      height: 7px;
-      background: #e2e8f0;
-      border-radius: 999px;
-      overflow: hidden;
-    }
-    .bd-fill {
-      height: 100%;
-      border-radius: 999px;
-    }
+    .bd-track { height: 7px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .bd-fill { height: 100%; border-radius: 999px; }
     .rate-box {
       margin-top: 16px;
       padding: 12px 14px;
@@ -1433,11 +2345,7 @@ function generateHtmlReport(inventory, analysis, meta) {
       color: var(--slate-700);
     }
     .rate-box strong { color: var(--slate-900); }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
-    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
     thead th {
       text-align: left;
       padding: 11px 12px;
@@ -1448,60 +2356,20 @@ function generateHtmlReport(inventory, analysis, meta) {
       letter-spacing: 0.05em;
       border-bottom: 2px solid var(--border);
     }
-    tbody td {
-      padding: 14px 12px;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
+    tbody td { padding: 14px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
     tbody tr:last-child td { border-bottom: none; }
-    .sev-cell {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      min-width: 108px;
-    }
-    .badge {
-      display: inline-block;
-      padding: 4px 8px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 800;
-      text-align: center;
-      letter-spacing: 0.03em;
-    }
+    .sev-cell { display: flex; flex-direction: column; gap: 6px; min-width: 116px; }
+    .badge { display: inline-block; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; text-align: center; letter-spacing: 0.03em; }
     .badge-critical { background: var(--critical-bg); color: var(--critical); border: 1px solid #fecaca; }
     .badge-high { background: var(--high-bg); color: var(--high); border: 1px solid #fed7aa; }
     .badge-medium { background: var(--medium-bg); color: var(--medium); border: 1px solid #fde68a; }
     .badge-pass { background: var(--pass-bg); color: var(--pass); border: 1px solid #bbf7d0; }
-    .finding-id {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11px;
-      color: var(--slate-500);
-    }
-    .finding-title {
-      font-weight: 700;
-      font-size: 14px;
-      color: var(--slate-900);
-      margin-bottom: 3px;
-    }
-    .finding-cat {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      color: var(--accent);
-      margin-bottom: 6px;
-    }
-    .finding-evidence {
-      margin: 0 0 8px;
-      color: var(--slate-600);
-      font-size: 12.5px;
-    }
-    .comp-list {
-      margin: 0;
-      padding-left: 16px;
-      font-size: 12px;
-      color: var(--slate-700);
-    }
+    .badge-info { background: var(--info-bg); color: var(--info); border: 1px solid #cbd5e1; }
+    .finding-id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--slate-500); }
+    .finding-title { font-weight: 700; font-size: 14px; color: var(--slate-900); margin-bottom: 3px; }
+    .finding-cat { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--accent); margin-bottom: 6px; }
+    .finding-evidence { margin: 0 0 8px; color: var(--slate-600); font-size: 12.5px; }
+    .comp-list { margin: 0; padding-left: 16px; font-size: 12px; color: var(--slate-700); }
     .comp-list li { margin-bottom: 3px; }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1513,60 +2381,21 @@ function generateHtmlReport(inventory, analysis, meta) {
       overflow-wrap: anywhere;
       word-break: break-word;
     }
-    .num-col {
-      min-width: 145px;
-      white-space: nowrap;
-      font-variant-numeric: tabular-nums;
-    }
-    .usd-val {
-      font-size: 15px;
-      font-weight: 800;
-      color: var(--slate-900);
-    }
+    .num-col { min-width: 145px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .usd-val { font-size: 15px; font-weight: 800; color: var(--slate-900); }
     .per-mo { font-size: 11px; font-weight: 600; color: var(--slate-500); }
     .credits-val { font-size: 11.5px; color: var(--slate-600); margin-top: 2px; }
     .p95-val { font-size: 11.5px; font-weight: 700; color: var(--critical); margin-top: 4px; }
     .muted { color: var(--slate-500) !important; font-weight: 500 !important; }
-    .remediation-col {
-      min-width: 220px;
-      font-size: 12.5px;
-      color: var(--slate-700);
-    }
-    .plan-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 16px;
-    }
-    .plan-col {
-      background: #f8fafc;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-    }
-    .plan-tag {
-      display: inline-block;
-      font-size: 11px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      padding: 3px 8px;
-      border-radius: 999px;
-      margin-bottom: 8px;
-    }
+    .remediation-col { min-width: 220px; font-size: 12.5px; color: var(--slate-700); }
+    .plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .plan-col { background: #f8fafc; border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .plan-tag { display: inline-block; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; padding: 3px 8px; border-radius: 999px; margin-bottom: 8px; }
     .tag-now { background: #dcfce7; color: #166534; }
     .tag-sprint { background: #e0f2fe; color: #075985; }
     .tag-guard { background: #ede9fe; color: #5b21b6; }
-    .plan-col h3 {
-      margin: 0 0 10px;
-      font-size: 14px;
-      font-weight: 800;
-    }
-    .plan-col ol {
-      margin: 0;
-      padding-left: 18px;
-      font-size: 12.5px;
-      color: var(--slate-700);
-    }
+    .plan-col h3 { margin: 0 0 10px; font-size: 14px; font-weight: 800; }
+    .plan-col ol { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--slate-700); }
     .plan-col li { margin-bottom: 7px; }
     .MeterWard-callout {
       margin-top: 18px;
@@ -1580,51 +2409,14 @@ function generateHtmlReport(inventory, analysis, meta) {
       flex-wrap: wrap;
       gap: 16px;
     }
-    .MeterWard-callout h3 {
-      margin: 0 0 6px;
-      font-size: 15px;
-      color: #0c4a6e;
-    }
-    .MeterWard-callout p {
-      margin: 0;
-      font-size: 12.5px;
-      color: var(--slate-700);
-      max-width: 780px;
-    }
-    .MeterWard-pill {
-      background: #0f172a;
-      color: #f8fafc;
-      padding: 10px 16px;
-      border-radius: 9px;
-      font-size: 12px;
-      font-weight: 700;
-      white-space: nowrap;
-    }
-    .notes-box {
-      margin-top: 16px;
-      padding: 12px 16px;
-      background: #f8fafc;
-      border-left: 3px solid var(--accent);
-      font-size: 12px;
-      color: var(--slate-600);
-    }
+    .MeterWard-callout h3 { margin: 0 0 6px; font-size: 15px; color: #0c4a6e; }
+    .MeterWard-callout p { margin: 0; font-size: 12.5px; color: var(--slate-700); max-width: 780px; }
+    .MeterWard-pill { background: #0f172a; color: #f8fafc; padding: 10px 16px; border-radius: 9px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+    .notes-box { margin-top: 16px; padding: 12px 16px; background: #f8fafc; border-left: 3px solid var(--accent); font-size: 12px; color: var(--slate-600); }
     .notes-box ul { margin: 6px 0 0; padding-left: 18px; }
-    footer {
-      text-align: center;
-      font-size: 11.5px;
-      color: var(--slate-500);
-      padding-top: 12px;
-      border-top: 1px solid var(--border);
-    }
-    .table-wrap {
-      width: 100%;
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-    }
-    svg {
-      max-width: 100%;
-      height: auto;
-    }
+    footer { text-align: center; font-size: 11.5px; color: var(--slate-500); padding-top: 12px; border-top: 1px solid var(--border); }
+    .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    svg { max-width: 100%; height: auto; }
     @media (max-width: 960px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .two-col { grid-template-columns: 1fr; }
@@ -1634,19 +2426,10 @@ function generateHtmlReport(inventory, analysis, meta) {
       .kpi-grid { grid-template-columns: 1fr; }
       .MeterWard-pill { white-space: normal; }
     }
-    @page {
-      margin: 12mm;
-    }
+    @page { margin: 12mm; }
     @media print {
       body { background: #ffffff; }
-      .hero,
-      .badge,
-      .bd-fill,
-      .plan-tag,
-      .pill-zero,
-      .MeterWard-callout,
-      .MeterWard-pill,
-      thead th {
+      .hero, .badge, .bd-fill, .plan-tag, .pill-zero, .MeterWard-callout, .MeterWard-pill, thead th {
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
       }
@@ -1663,14 +2446,15 @@ function generateHtmlReport(inventory, analysis, meta) {
     <div class="container">
       <div class="hero-top">
         <div>
-          <span class="pill-zero">ZERO-EGRESS VERIFIED &bull; 0 OUTBOUND BYTES &bull; READ-ONLY SCAN</span>
+          <span class="pill-zero">ZERO-EGRESS LOCAL CLI &bull; 0 OUTBOUND HTTP CALLS &bull; READ-ONLY SCAN</span>
           <h1>Salesforce Agentforce &amp; Data 360 Credit Leak Audit</h1>
-          <p class="hero-sub">Executive FinOps Risk Assessment &amp; 1-Page Mitigation Plan — Generated by <code>sf-credit-leak-scanner.mjs</code> v${escapeHtml(VERSION)} (MIT Open-Source)</p>
+          <p class="hero-sub">FinOps Diagnostic &amp; Mitigation Plan — Generated by <code>sf-credit-leak-scanner.mjs</code> v${escapeHtml(VERSION)} (MIT CLI License — see <code>LICENSE-MIT-CLI.txt</code>)</p>
         </div>
       </div>
       <div class="meta-strip">
         <div><strong>Target:</strong> ${escapeHtml(inventory.targetLabel)}</div>
         <div><strong>Mode:</strong> ${escapeHtml(inventory.sourceType)}</div>
+        <div><strong>Status:</strong> ${escapeHtml(analysis.status)}</div>
         <div><strong>Generated (UTC):</strong> ${escapeHtml(meta.timestampUtc)}</div>
         <div><strong>Integrity SHA-256:</strong> <code>${escapeHtml(meta.fingerprint)}</code></div>
       </div>
@@ -1678,26 +2462,27 @@ function generateHtmlReport(inventory, analysis, meta) {
   </header>
 
   <main class="container">
+    ${bannerHtml}
     <section class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">FinOps Risk Score</div>
-        <div class="kpi-value ${analysis.riskScore >= 75 ? 'danger' : analysis.riskScore >= 50 ? 'warn' : analysis.riskScore === 0 ? 'healthy' : ''}">${analysis.riskScore} / 100</div>
-        <div class="kpi-sub">Severity Band: <strong>${escapeHtml(analysis.riskTier)} EXPOSURE</strong></div>
+        <div class="kpi-value ${kpiScoreClass}">${escapeHtml(kpiScoreValue)}</div>
+        <div class="kpi-sub">Status: <strong>${escapeHtml(analysis.riskTier)}</strong></div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Est. Monthly Baseline Leak</div>
-        <div class="kpi-value ${analysis.totalMonthlyUsd > 0 ? 'danger' : 'healthy'}">${escapeHtml(formatUsd(analysis.totalMonthlyUsd))}</div>
-        <div class="kpi-sub">${escapeHtml(formatNumber(analysis.totalMonthlyCredits))} Flex Credits / month (${escapeHtml(formatUsd(analysis.totalAnnualUsd))}/yr)</div>
+        <div class="kpi-label">Modeled Monthly Exposure</div>
+        <div class="kpi-value ${!isNoData && analysis.totalMonthlyUsd > 0 ? 'danger' : !isNoData ? 'healthy' : ''}">${escapeHtml(kpiMonthlyValue)}</div>
+        <div class="kpi-sub">${escapeHtml(kpiMonthlySub)}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Runaway Incident P95 Risk</div>
-        <div class="kpi-value ${analysis.totalP95Usd > 0 ? 'warn' : 'healthy'}">${escapeHtml(formatUsd(analysis.totalP95Usd))}</div>
-        <div class="kpi-sub">Single uncapped loop or CXI spike (30-day overage exposure)</div>
+        <div class="kpi-label">Stress Incident P95</div>
+        <div class="kpi-value ${!isNoData && analysis.totalP95Usd > 0 ? 'warn' : !isNoData ? 'healthy' : ''}">${escapeHtml(kpiP95Value)}</div>
+        <div class="kpi-sub">${escapeHtml(kpiP95Sub)}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Findings Summary</div>
-        <div class="kpi-value">${analysis.counts.critical} P0 &bull; ${analysis.counts.high} P1</div>
-        <div class="kpi-sub">${analysis.counts.medium} Medium &bull; ${analysis.counts.pass} Passed Checks</div>
+        <div class="kpi-value">${kpiFindingsValue}</div>
+        <div class="kpi-sub">${kpiFindingsSub}</div>
       </div>
     </section>
 
@@ -1705,36 +2490,36 @@ function generateHtmlReport(inventory, analysis, meta) {
       <div class="card">
         <h2>Risk Score Breakdown</h2>
         <div class="gauge-wrap">
-          ${renderRiskGaugeSvg(analysis.riskScore, analysis.riskTier, analysis.riskColor)}
+          ${renderRiskGaugeSvg(analysis.riskScore, analysis.riskTier, analysis.riskColor, isNoData)}
         </div>
         ${breakdownBars}
       </div>
 
       <div class="card">
-        <h2>Estimated Monthly USD Exposure by Leak Vector</h2>
-        ${renderExposureBarsSvg(analysis.findings)}
+        <h2>Modeled Monthly USD Exposure by Vector</h2>
+        ${renderExposureBarsSvg(analysis.findings, isNoData)}
         <div class="rate-box">
-          <strong>Salesforce 2026 Rate Card Calibration:</strong>
-          USD 500 per 100,000 Flex Credits (<strong>USD 0.005 / credit</strong>) &bull;
-          Standard Agentforce Action = <strong>20 credits (USD 0.10)</strong> &bull;
-          Voice Action = <strong>30 credits (USD 0.15)</strong> &bull;
-          Sandbox Action = <strong>16 credits (USD 0.08)</strong> (Digital Wallet blind spot) &bull;
-          <strong>10x Trap</strong> = lightweight 2-credit (USD 0.01) work escalated to 20-credit (USD 0.10) agentic cascades.
-          Estimates are conservative engineering models; validate exact billed units against <code>TenantEnrichedUsageEvent__dll</code>.
+          <strong>Rate Card Calibration (${escapeHtml(rateCard.rateCardStatus)} — Effective ${escapeHtml(rateCard.effectiveDate || 'N/A')}):</strong>
+          USD ${escapeHtml(formatNumber(rateCard.packPriceUsd))} per ${escapeHtml(formatNumber(rateCard.packSizeCredits))} Flex Credits (<strong>USD ${escapeHtml(Number(rateCard.usdPerCredit).toFixed(4))} / credit</strong>) &bull;
+          Standard Agentforce Action = <strong>${escapeHtml(String(rateCard.standardActionCredits))} credits</strong> (prod) / <strong>${escapeHtml(String(rateCard.sandboxActionCredits))} credits</strong> (sandbox) &bull;
+          Applicable Voice Action = <strong>${escapeHtml(String(rateCard.voiceActionCredits))} credits</strong> (or per-minute depending on plan) &bull;
+          Registered External Simple Agent = <strong>${escapeHtml(String(rateCard.registeredExternalSimpleActionCredits))} credits</strong> where applicable &bull;
+          Data 360 = tiered consumption.
+          High invocation frequency is NOT proven wasted spend; reconcile all estimates against <code>TenantEnrichedUsageEvent__dll</code> and your contracted Order Form.
         </div>
         ${notesHtml}
       </div>
     </section>
 
     <section class="card">
-      <h2>Prioritized Credit Leak Findings</h2>
+      <h2>Prioritized Findings</h2>
       <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Priority</th>
             <th>Finding, Root Cause &amp; Affected Metadata</th>
-            <th>Est. Monthly Leak</th>
+            <th>Modeled Exposure</th>
             <th>Recommended Action</th>
           </tr>
         </thead>
@@ -1746,55 +2531,55 @@ function generateHtmlReport(inventory, analysis, meta) {
     </section>
 
     <section class="card page-break">
-      <h2>1-Page FinOps Mitigation Plan (Executive Action Sheet)</h2>
+      <h2>FinOps Mitigation Plan</h2>
       <div class="plan-grid">
         <div class="plan-col">
-          <span class="plan-tag tag-now">Phase 1 &bull; Next 60 Minutes (USD 0 Native)</span>
-          <h3>Stop Immediate Blindness</h3>
+          <span class="plan-tag tag-now">Phase 1 &bull; Native Configuration (USD 0)</span>
+          <h3>Establish Visibility First</h3>
           <ol>
-            <li><strong>Enable Digital Wallet Alerts:</strong> Activate 50%, 75%, and 90% Consumption Threshold Alert Flows and verify the <em>Default Workflow User</em> is active.</li>
-            <li><strong>Map Usage Telemetry DLO:</strong> Add <code>TenantEnrichedUsageEvent__dll</code> to your Data Space to unlock zero-credit forensic SQL queries.</li>
-            <li><strong>Audit Idle Data 360 Schedules:</strong> Switch <code>FULL_REFRESH</code> Data Streams to Incremental and pause unconsumed hourly CXIs.</li>
-            <li><strong>Cap Sandbox QA Runs:</strong> Mock LLM/Prompt calls in automated Sandbox test suites (16 Flex Credits/action burn from your production pool with zero Digital Wallet visibility).</li>
+            <li><strong>Enable Digital Wallet Alerts:</strong> Activate 50%, 75%, and 90% Consumption Threshold Alert Flows and verify an active <em>Default Workflow User</em>.</li>
+            <li><strong>Map Usage Telemetry DLO:</strong> Add <code>TenantEnrichedUsageEvent__dll</code> to your Data Space to enable granular usage reconciliation.</li>
+            <li><strong>Audit High-Frequency Data 360 Schedules:</strong> Switch eligible <code>FULL_REFRESH</code> Data Streams to Incremental and verify downstream activation of hourly CXIs.</li>
+            <li><strong>Review Sandbox Consumption:</strong> Confirm how sandbox/scratch actions draw from your contracted pool and mock LLM calls in automated QA suites.</li>
           </ol>
         </div>
 
         <div class="plan-col">
-          <span class="plan-tag tag-sprint">Phase 2 &bull; This Sprint (Architecture)</span>
-          <h3>Eliminate 10x Multipliers</h3>
+          <span class="plan-tag tag-sprint">Phase 2 &bull; Architecture Hygiene</span>
+          <h3>Reduce Unfiltered Fan-Out</h3>
           <ol>
             <li><strong>Refactor Flow Loops:</strong> Remove <code>&lt;actionCalls&gt;</code> and DML inside Flow <code>&lt;loops&gt;</code>; bulkify inputs into single Invocable Apex calls.</li>
-            <li><strong>Add Recursion Guards:</strong> Enforce static <code>Set&lt;Id&gt;</code> guards on after-update Triggers touching Case, Lead, Contact, and MessagingSession.</li>
-            <li><strong>Add Pre-Deploy CI/CD Gate:</strong> Run static credit-diff checks on every Pull Request before promoting Flows, Triggers, or GenAiFunctions to Production.</li>
-            <li><strong>Verify Order Form Billing:</strong> Reconcile monthly <code>TenantEnrichedUsageEvent__dll</code> totals against Salesforce invoices to catch double-counting regressions.</li>
+            <li><strong>Add Entry Filters &amp; Recursion Guards:</strong> Enforce Entry Criteria / <code>ISCHANGED</code> guards on Record-Triggered Flows and static <code>Set&lt;Id&gt;</code> guards on after-update Triggers.</li>
+            <li><strong>Add Pre-Deploy CI/CD Gate:</strong> Run <code>cicd-credit-diff.mjs</code> in advisory mode first on every Pull Request before promoting Flows, Triggers, or GenAiFunctions.</li>
+            <li><strong>Reconcile Against Contracted Rates:</strong> Supply <code>--rate-card</code> with Order Form net pricing and reconcile against closed Salesforce invoices.</li>
           </ol>
         </div>
 
         <div class="plan-col">
-          <span class="plan-tag tag-guard">Phase 3 &bull; Permanent Hard Firewall</span>
-          <h3>Close Native Platform Gaps</h3>
+          <span class="plan-tag tag-guard">Phase 3 &bull; Per-Resource Guardrails</span>
+          <h3>Validate Before Enforcing</h3>
           <ol>
-            <li><strong>Layer-1 Inline Guardrail (&lt;50ms, 0 Extra Credits):</strong> Wrap custom agent actions with a Platform-Cache budget check before any Flex Credit burns.</li>
-            <li><strong>Layer-2 Autonomous Kill-Switch (~1-3s):</strong> Deactivate runaway <code>BotVersion</code> records automatically via <code>ConnectApi.BotVersionActivation</code> when hourly caps breach.</li>
-            <li><strong>Layer-3 CFO Chargeback &amp; Contract Optimizer:</strong> Allocate real USD spend by department (CSV/FOCUS export) and compare Flex PayGo vs Profile Pricing vs AELA.</li>
+            <li><strong>Start in Observe-Only Mode:</strong> Instrument individual actions with per-resource budget checks in non-blocking Observe-Only mode first.</li>
+            <li><strong>Verify Authorized Control Paths:</strong> Test emergency deactivation, rollback, and permission separation in an isolated Sandbox before enabling automated enforcement.</li>
+            <li><strong>Reconcile Chargeback Exports:</strong> Match allocated plus unattributed credits against measured org usage before ERP import.</li>
           </ol>
         </div>
       </div>
 
       <div class="MeterWard-callout">
         <div>
-          <h3>Need Automated Hard Spend Caps Without Deploying MuleSoft (USD 2,000+/mo) or Moving Data Off Salesforce?</h3>
+          <h3>MeterWard FinOps Guard (Salesforce 2GP — Separate Proprietary License)</h3>
           <p>
-            Native Digital Wallet alerts are passive and never stop overages. <strong>MeterWard FinOps Guard</strong> (100% On-Platform Salesforce 2GP, API v65.0) delivers Layer-1 &lt;50ms inline circuit-breakers, Layer-2 ~1-3s autonomous Bot deactivation, Pre-Deploy CI/CD Credit Diffs, CFO Chargeback, and Forensic Invoice Auditing — with <strong>Zero Data Egress</strong> (0 Remote Site Settings, 0 outbound Named Credentials, 0 external servers) so InfoSec review clears without a SOC 2 blocker.
+            This CLI scanner is open-source under <code>LICENSE-MIT-CLI.txt</code>. For on-platform Salesforce per-agent budget tracking, Observe-Only guardrails, CI/CD credit-diff workflows, and FOCUS-aligned estimated allocation exports with 0 outbound HTTP callouts in the Apex/LWC core (AppExchange Security Review scope pending), evaluate <strong>MeterWard FinOps Guard</strong> in a Sandbox first.
           </p>
         </div>
-        <div class="MeterWard-pill">MeterWard 2GP &bull; 100% Zero-Egress</div>
+        <div class="MeterWard-pill">MeterWard CLI v${escapeHtml(VERSION)} &bull; MIT</div>
       </div>
     </section>
 
     <footer>
-      Generated locally on ${escapeHtml(meta.hostOs)} using <code>sf-credit-leak-scanner.mjs</code> v${escapeHtml(VERSION)} (MIT License) &bull;
-      Zero network calls executed &bull; Zero DML executed &bull; Audit Fingerprint: <code>${escapeHtml(meta.fingerprint)}</code>
+      Generated locally on ${escapeHtml(meta.hostOs)} using <code>sf-credit-leak-scanner.mjs</code> v${escapeHtml(VERSION)} (MIT License — CLI utilities only) &bull;
+      Zero outbound HTTP calls executed &bull; Zero DML executed &bull; Audit Fingerprint: <code>${escapeHtml(meta.fingerprint)}</code>
     </footer>
   </main>
 </body>
@@ -1816,28 +2601,34 @@ async function main() {
   if (opts.help || (!opts.demo && !opts.projectDir && !opts.targetOrg)) {
     printHelp();
     if (!opts.help) {
-      console.log(`${c.yellow}Tip: Run "node sf-credit-leak-scanner.mjs --demo" to generate a sample audit report in 2 seconds.${c.reset}\n`);
+      console.log(`${c.yellow}Tip: Run "node sf-credit-leak-scanner.mjs --demo" to inspect the synthetic illustrative sample dataset.${c.reset}\n`);
     }
     return;
   }
 
-  console.log(`\n${c.bold}${c.cyan}=== 60-Second Salesforce Credit Leak Scanner v${VERSION} (Zero-Egress) ===${c.reset}`);
+  console.log(`\n${c.bold}${c.cyan}=== Salesforce Credit Leak Scanner v${VERSION} (Zero-Egress | MIT CLI) ===${c.reset}`);
   console.log(`${c.dim}Guarantee: 0 outbound HTTP calls | 0 DML operations | 100% local execution${c.reset}\n`);
 
+  let rateCard = loadRateCard(opts.rateCardPath);
   let inventory;
+  let analysis;
+
   if (opts.demo) {
     const steps = [
-      'Inspecting active BotVersion & GenAiPlannerBundle guardrail coverage...',
-      'Scanning Flows, Apex Triggers & Queueables for 10x Flex Credit traps (USD 0.01 -> USD 0.10)...',
-      'Checking Digital Wallet TenantConsumptionAlert & Default Workflow User status...',
-      'Auditing Data 360 Data Streams & Calculated Insights for aggressive/idle schedules...',
-      'Verifying TenantEnrichedUsageEvent__dll Data Space mapping & Sandbox blind spots...'
+      'Loading canonical synthetic demo snapshot (samples/shared-demo-snapshot.json)...',
+      'Inspecting per-resource BotVersion & GenAiPlannerBundle guardrail coverage...',
+      'Evaluating Flows, Apex Triggers & Queueables for Unfiltered DML-to-AI Fan-Out Risk...',
+      'Auditing Data 360 Data Streams & Calculated Insights schedules...',
+      'Summarizing SYNTHETIC_DEMO_ILLUSTRATIVE diagnostic output...'
     ];
     for (let i = 0; i < steps.length; i += 1) {
       console.log(`${c.blue}[${i + 1}/5]${c.reset} ${steps[i]}`);
       if (!opts.noDelay) await sleep(340);
     }
-    inventory = buildDemoInventory();
+    const demoData = loadSharedDemoSnapshot();
+    inventory = demoData.inventory;
+    analysis = demoData.analysis;
+    rateCard = demoData.rateCard;
   } else {
     let liveInv = null;
     let localInv = null;
@@ -1850,13 +2641,20 @@ async function main() {
       localInv = scanLocalProject(opts.projectDir);
     }
     inventory = mergeInventories(liveInv, localInv);
+    analysis = analyzeInventory(inventory, rateCard);
   }
 
-  const analysis = analyzeInventory(inventory);
   const timestampUtc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const fingerprint = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ target: inventory.targetLabel, score: analysis.riskScore, findings: analysis.findings.map((f) => f.id + ':' + f.severity) }))
+    .update(
+      JSON.stringify({
+        target: inventory.targetLabel,
+        status: analysis.status,
+        score: analysis.riskScore,
+        findings: analysis.findings.map((f) => `${f.id}:${f.severity}:${f.status}`)
+      })
+    )
     .digest('hex')
     .slice(0, 16);
 
@@ -1867,36 +2665,76 @@ async function main() {
   };
 
   const outPath = path.resolve(opts.outFile);
-  const html = generateHtmlReport(inventory, analysis, meta);
+  const html = generateHtmlReport(inventory, analysis, rateCard, meta);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, html, 'utf8');
 
   if (opts.jsonFile) {
     const jsonPath = path.resolve(opts.jsonFile);
     fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
-    fs.writeFileSync(
-      jsonPath,
-      JSON.stringify({ version: VERSION, meta, rateCard: RATE_CARD, inventory, analysis }, null, 2),
-      'utf8'
-    );
+    const jsonPayload = {
+      version: VERSION,
+      status: analysis.status,
+      evidenceBasis: analysis.evidenceBasis,
+      rateCardStatus: analysis.rateCardStatus,
+      riskScore: analysis.riskScore,
+      estimatedMonthlyCredits: analysis.estimatedMonthlyCredits,
+      estimatedMonthlyLeakUsd: analysis.estimatedMonthlyLeakUsd,
+      estimatedAnnualizedWasteUsd: analysis.estimatedAnnualizedWasteUsd,
+      runawayIncidentP95Usd: analysis.runawayIncidentP95Usd,
+      benchmarkPercentile: analysis.benchmarkPercentile,
+      meta,
+      rateCard,
+      inventory,
+      analysis
+    };
+    fs.writeFileSync(jsonPath, JSON.stringify(jsonPayload, null, 2), 'utf8');
   }
 
   // Executive CLI Summary
-  const scoreTone = analysis.riskScore >= 75 ? c.red : analysis.riskScore >= 50 ? c.yellow : c.green;
+  const isNoData = analysis.evidenceBasis === 'INSUFFICIENT_EVIDENCE';
   console.log(`\n${c.bold}--- AUDIT SUMMARY ---${c.reset}`);
   console.log(`Target:                  ${inventory.targetLabel}`);
-  console.log(`FinOps Risk Score:       ${scoreTone}${c.bold}${analysis.riskScore} / 100 (${analysis.riskTier} EXPOSURE)${c.reset}`);
-  console.log(`Est. Monthly Leak:       ${c.red}${c.bold}${formatUsd(analysis.totalMonthlyUsd)}/mo${c.reset} (${formatNumber(analysis.totalMonthlyCredits)} Flex Credits/mo)`);
-  console.log(`Est. Annualized Waste:   ${formatUsd(analysis.totalAnnualUsd)}/yr`);
-  console.log(`Runaway Incident P95:    ${c.yellow}${formatUsd(analysis.totalP95Usd)}${c.reset} (30-day uncapped spike risk)`);
-  console.log(`Findings:                ${analysis.counts.critical} P0 Critical | ${analysis.counts.high} P1 High | ${analysis.counts.medium} P2 Medium | ${analysis.counts.pass} Passed\n`);
+  console.log(`Status / Evidence Basis: ${analysis.status} (${analysis.evidenceBasis})`);
+  console.log(`Rate Card Status:        ${analysis.rateCardStatus}`);
+
+  if (isNoData) {
+    console.log(`${c.yellow}${c.bold}NO DATA / INSUFFICIENT EVIDENCE — 0 parseable Salesforce metadata files found${c.reset}`);
+    console.log(`FinOps Risk Score:       N/A (null)`);
+    console.log(`Modeled Monthly Leak:    N/A (null)`);
+    console.log(`Annualized Exposure:     N/A (null)`);
+    console.log(`Runaway Incident P95:    N/A (null)`);
+    console.log(`Findings:                ${analysis.counts.notEvaluated} NOT_EVALUATED\n`);
+  } else {
+    const scoreTone = analysis.riskScore >= 75 ? c.red : analysis.riskScore >= 50 ? c.yellow : c.green;
+    if (analysis.evidenceBasis === 'SYNTHETIC_DEMO_ILLUSTRATIVE') {
+      console.log(`${c.yellow}${c.bold}NOTICE: SYNTHETIC_DEMO_ILLUSTRATIVE — Not Live Customer Org Data${c.reset}`);
+    }
+    console.log(`FinOps Risk Score:       ${scoreTone}${c.bold}${analysis.riskScore} / 100 (${analysis.riskTier})${c.reset}`);
+    console.log(
+      `Modeled Monthly Leak:    ${analysis.totalMonthlyUsd > 0 ? c.red : c.green}${c.bold}${formatUsd(analysis.totalMonthlyUsd)}/mo${c.reset} (${formatNumber(analysis.totalMonthlyCredits)} Flex Credits/mo — ${analysis.estimateDisclaimer})`
+    );
+    console.log(`Modeled Annualized Risk: ${formatUsd(analysis.totalAnnualUsd)}/yr`);
+    console.log(`Stress Incident P95:     ${c.yellow}${formatUsd(analysis.totalP95Usd)}${c.reset}`);
+    console.log(
+      `Findings:                ${analysis.counts.critical} P0 Critical | ${analysis.counts.high} P1 High | ${analysis.counts.medium} P2 Medium | ${analysis.counts.info} Info | ${analysis.counts.pass} Passed\n`
+    );
+  }
 
   for (const f of analysis.findings) {
     const badgeColor =
-      f.severity === 'P0 CRITICAL' ? c.red : f.severity === 'P1 HIGH' ? c.yellow : f.severity === 'PASS' ? c.green : c.cyan;
+      f.severity === 'P0 CRITICAL'
+        ? c.red
+        : f.severity === 'P1 HIGH'
+          ? c.yellow
+          : f.severity === 'PASS'
+            ? c.green
+            : c.cyan;
     console.log(`  ${badgeColor}[${f.severity}]${c.reset} ${f.id} — ${f.title}`);
-    if (f.monthlyUsd > 0) {
-      console.log(`      ${c.dim}Est. Leak: ${formatUsd(f.monthlyUsd)}/mo (${formatNumber(f.monthlyCredits)} credits) | P95 Spike: ${formatUsd(f.p95Usd)}${c.reset}`);
+    if (typeof f.monthlyUsd === 'number' && f.monthlyUsd > 0) {
+      console.log(
+        `      ${c.dim}Modeled Exposure: ${formatUsd(f.monthlyUsd)}/mo (${formatNumber(f.monthlyCredits)} credits) | Stress P95: ${formatUsd(f.p95Usd)} [${f.estimateBasis}]${c.reset}`
+      );
     }
   }
 
