@@ -1,6 +1,7 @@
 /**
  * @description Internal helper for FinOpsCommandController owning Audit Log telemetry rollups,
- *              bounded Storage Health diagnostics, and Storage Retention purge execution.
+ *              bounded Storage Health diagnostics, Storage Retention purge execution, and
+ *              Admin-only Zero-Touch Watchdog scan and scheduling actions.
  *              Strictly enforces 'with sharing', WITH USER_MODE, and Security.stripInaccessible.
  */
 public with sharing class FinOpsCommandAuditHelper {
@@ -88,6 +89,35 @@ public with sharing class FinOpsCommandAuditHelper {
             );
         }
         return Database.executeBatch(new FinOpsStorageRetentionBatch(retentionDays), 200);
+    }
+
+    /**
+     * @description Validates Admin permissions and runs an on-demand Zero-Touch Watchdog scan.
+     * @return Count of anomalies evaluated by FinOpsAnomalyWatchdogScheduler.
+     */
+    public static Integer executeWatchdogScan() {
+        assertWatchdogAdminAccess('run Zero-Touch Watchdog scan');
+        return FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
+    }
+
+    /**
+     * @description Validates Admin permissions and idempotently schedules 15-minute watchdog jobs.
+     * @return Number of 15-minute watchdog CronTrigger jobs scheduled.
+     */
+    public static Integer scheduleWatchdog() {
+        assertWatchdogAdminAccess('schedule 15-minute Zero-Touch Watchdog');
+        List<String> scheduledJobs = FinOpsAnomalyWatchdogScheduler.scheduleEvery15Minutes();
+        return scheduledJobs == null ? 0 : scheduledJobs.size();
+    }
+
+    private static void assertWatchdogAdminAccess(String actionLabel) {
+        Boolean hasAccess = FinOpsGuardrailService.hasEmergencyKillPermission()
+            && Schema.sObjectType.FinOps_Audit_Log__c.isCreateable();
+        if (!hasAccess) {
+            throw FinOpsCommandFinanceHelper.newAuraException(
+                'Access denied: FinOps Guard Admin permissions required to ' + actionLabel + '.'
+            );
+        }
     }
 
     private static void queryWindowRollup(Datetime boundedCutoff, AuditRollupResult rollup) {

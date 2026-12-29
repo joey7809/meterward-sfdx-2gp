@@ -166,7 +166,7 @@ function hasGuardrailWrapper(content, kind) {
             /<actionName>[^<]*(FinOpsGuardrail|evaluateGuardrail|FinOps_Guardrail)[^<]*<\/actionName>/i.test(
                 executable
             ) ||
-            /<flowName>[^<]*FinOps_Guardrail[^<]*<\/flowName>/i.test(executable)
+            /<flowName>[^<]*(FinOps_Guardrail|MeterWard_Budget_Check)[^<]*<\/flowName>/i.test(executable)
         );
     }
     if (kind === 'GenAiFunction' || kind === 'PromptTemplate') {
@@ -193,6 +193,9 @@ const CORE_FRAMEWORK_FILES = new Set([
     'defaultsqlquerygateway.cls',
     'digitalwallettelemetryhelper.cls',
     'digitalwallettelemetryservice.cls',
+    'finopsalertdeliveryhelper.cls',
+    'finopsalertdispatcher.cls',
+    'finopsanomalywatchdogscheduler.cls',
     'finopscircuittriptrigger.trigger',
     'finopscircuittriptriggerhandler.cls',
     'finopscommandaudithelper.cls',
@@ -207,10 +210,12 @@ const CORE_FRAMEWORK_FILES = new Set([
     'finopsguardrailpolicyhelper.cls',
     'finopsguardrailruntimehelper.cls',
     'finopsguardrailservice.cls',
+    'finopspostinstallhandler.cls',
     'finopsstorageretentionbatch.cls',
     'finopsstorageretentionscheduler.cls',
     'finopsusagepulsetrigger.trigger',
     'finopsusagepulsetriggerhandler.cls',
+    'finopswatchdoghelper.cls',
     'ibotactivationgateway.cls',
     'invoicedisputeaudithelper.cls',
     'invoicedisputeauditservice.cls',

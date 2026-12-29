@@ -272,14 +272,14 @@
                 </section>
             </template>
 
-            <!-- Ease-of-Use: 15-Minute Governance & Onboarding Readiness Checklist -->
+            <!-- Ease-of-Use: 3-Minute Zero-Touch Governance, Watchdog & Onboarding Readiness Checklist -->
             <section
                 class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
-                aria-label="Onboarding and Governance Readiness Checklist"
+                aria-label="Onboarding, Watchdog, and Governance Readiness Checklist"
                 data-testid="readiness-section"
             >
                 <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
-                    <div class="slds-col slds-size_1-of-1 slds-medium-size_8-of-12">
+                    <div class="slds-col slds-size_1-of-1 slds-large-size_6-of-12">
                         <div class="slds-grid slds-grid_vertical-align-center">
                             <lightning-icon
                                 icon-name="utility:check"
@@ -287,7 +287,7 @@
                                 alternative-text="Readiness"
                                 class="slds-m-right_x-small"
                             ></lightning-icon>
-                            <strong class="fgd-section-title">15-Minute FinOps Readiness Checklist</strong>
+                            <strong class="fgd-section-title">3-Minute Zero-Touch Readiness &amp; Watchdog</strong>
                             <lightning-badge
                                 label={readinessScoreBadge}
                                 class="slds-m-left_x-small"
@@ -295,10 +295,28 @@
                             ></lightning-badge>
                         </div>
                         <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
-                            Guided self-check verifying Zero-Egress compliance, policy posture, circuit layers, and storage retention.
+                            Guided self-check verifying Zero-Egress compliance, policy posture, circuit layers, storage retention, and 15-min watchdog native alerts.
                         </p>
                     </div>
-                    <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-text-align_right">
+                    <div class="slds-col slds-size_1-of-1 slds-large-size_6-of-12 fgd-toolbar-actions">
+                        <template lwc:if={canManageWatchdog}>
+                            <lightning-button
+                                label={watchdogScanLabel}
+                                icon-name="utility:search"
+                                variant="neutral"
+                                onclick={handleRunWatchdogScan}
+                                disabled={isWatchdogBusy}
+                                data-testid="run-watchdog-scan-btn"
+                            ></lightning-button>
+                            <lightning-button
+                                label={watchdogScheduleLabel}
+                                icon-name="utility:clock"
+                                variant="brand-outline"
+                                onclick={handleScheduleWatchdog}
+                                disabled={isWatchdogBusy}
+                                data-testid="schedule-watchdog-btn"
+                            ></lightning-button>
+                        </template>
                         <lightning-button
                             label={checklistToggleLabel}
                             variant="neutral"
@@ -486,7 +504,7 @@
             </footer>
         </template>
 
-        <!-- Built-In Interactive 4-Step Quick-Start Setup Guide Modal -->
+        <!-- Built-In Interactive 4-Step 3-Minute Zero-Touch Setup Guide Modal -->
         <template lwc:if={isGuideOpen}>
             <section
                 role="dialog"
@@ -500,21 +518,22 @@
                 <div class="slds-modal__container">
                     <header class="slds-modal__header">
                         <h2 id="fgd-guide-title" class="slds-text-heading_medium">
-                            MeterWard 15-Minute Setup &amp; SDK Quick-Start
+                            MeterWard 3-Minute Zero-Touch Setup &amp; SDK Quick-Start
                         </h2>
                     </header>
                     <div class="slds-modal__content slds-p-around_medium">
                         <ol class="fgd-guide-list">
                             <li class="slds-m-bottom_small">
-                                <strong>1. Verify Safe Observe-Only Defaults:</strong>
-                                All shipped policies start in <code>MONITOR_ONLY</code> mode. Mark critical checkout/SLA agents with <code>Is_Allowlisted__c = true</code> before arming hard caps.
+                                <strong>1. Automatic Post-Install Defaults (<code>FinOpsPostInstallHandler</code>):</strong>
+                                Fresh installs automatically initialize safe Observe-Only defaults (<code>MONITOR_ONLY</code>, <code>Is_Tripped__c = false</code>) and schedule nightly Recycle-Bin-free storage retention. Mark critical checkout/SLA agents with <code>Is_Allowlisted__c = true</code> before arming hard caps.
                             </li>
                             <li class="slds-m-bottom_small">
-                                <strong>2. Bind PlatformEventSubscriberConfig:</strong>
-                                Assign a dedicated FinOps Integration User (holding <code>FinOps_Guard_Admin</code> + <code>Manage Bots</code>) to <code>FinOpsUsagePulseTrigger</code> and <code>FinOpsCircuitTripTrigger</code>.
+                                <strong>2. Enable 15-Min Zero-Touch Watchdog &amp; Native Bell/Email Alerts (Zero-Egress):</strong>
+                                Click <strong>Enable 15m Watchdog</strong> in the Command Center to guard even unwrapped agents automatically and dispatch <strong>Native Salesforce Bell (<code>MeterWard_FinOps_Alert</code>) &amp; Admin Email Alerts</strong> with 0 external HTTP callouts.
                             </li>
                             <li class="slds-m-bottom_small">
-                                <strong>3. Wrap Flows/Apex with 0-Credit SDK (&lt;50ms):</strong>
+                                <strong>3. Drag-and-Drop Subflow (<code>MeterWard_Budget_Check_Subflow</code>) or 0-Credit Apex SDK (&lt;50ms):</strong>
+                                Drop the prebuilt autolaunched flow <code>MeterWard_Budget_Check_Subflow</code> directly into any Agentforce Flow, or wrap custom Apex actions inline:
                                 <pre class="fgd-code-snippet slds-p-around_x-small slds-m-top_xx-small">{sdkQuickSnippet}</pre>
                                 <lightning-button
                                     label="Copy Apex SDK Snippet"
@@ -526,8 +545,8 @@
                                 ></lightning-button>
                             </li>
                             <li>
-                                <strong>4. Schedule Nightly Recycle-Bin-Free Storage Purge:</strong>
-                                Run <code>FinOpsStorageRetentionScheduler.scheduleNightly(30);</code> in Anonymous Apex to keep 2 KB/record Data Storage bounded automatically.
+                                <strong>4. Bind PlatformEventSubscriberConfig &amp; Arm Policies:</strong>
+                                Assign a dedicated FinOps Integration User (holding <code>FinOps_Guard_Admin</code> + <code>Manage Bots</code>) to <code>FinOpsUsagePulseTrigger</code> and <code>FinOpsCircuitTripTrigger</code>, then graduate tested agents from <code>MONITOR_ONLY</code> to <code>HARD_STOP_AND_KILL</code>.
                             </li>
                         </ol>
                     </div>

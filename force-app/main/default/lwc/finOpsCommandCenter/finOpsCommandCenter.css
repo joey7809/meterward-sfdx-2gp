@@ -31,6 +31,14 @@
     gap: var(--slds-g-spacing-2, 0.5rem);
 }
 
+.fgd-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--slds-g-spacing-2, 0.5rem);
+}
+
 .fgd-timeframe-box {
     min-width: var(--slds-g-sizing-13, 10rem);
 }

@@ -453,6 +453,32 @@ public with sharing class FinOpsCommandController {
     }
 
     /**
+     * @description Runs an on-demand 15-minute anomaly watchdog scan across all active agents (Admin only).
+     * @return Count of anomalies evaluated by FinOpsAnomalyWatchdogScheduler.
+     */
+    @AuraEnabled
+    public static Integer runWatchdogScanNow() {
+        try {
+            return FinOpsCommandAuditHelper.executeWatchdogScan();
+        } catch (Exception ex) {
+            throw toSafeAuraException(ex, 'Unable to run Zero-Touch Watchdog anomaly scan.');
+        }
+    }
+
+    /**
+     * @description Idempotently schedules the 15-minute Zero-Touch anomaly watchdog jobs (Admin only).
+     * @return Number of 15-minute watchdog CronTrigger jobs scheduled.
+     */
+    @AuraEnabled
+    public static Integer scheduleWatchdogNow() {
+        try {
+            return FinOpsCommandAuditHelper.scheduleWatchdog();
+        } catch (Exception ex) {
+            throw toSafeAuraException(ex, 'Unable to schedule 15-minute Zero-Touch Watchdog.');
+        }
+    }
+
+    /**
      * @description Queries forensic billing discrepancies for invoiceDisputeAuditor LWC under USER_MODE.
      * @param invoicePeriod Optional YYYY-MM period filter (blank returns latest 200 across periods).
      * @return List of namespace-safe InvoiceDiscrepancyDto records.

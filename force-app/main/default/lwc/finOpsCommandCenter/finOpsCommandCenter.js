@@ -4,6 +4,8 @@ import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import getCommandCenterSummary from '@salesforce/apex/FinOpsCommandController.getCommandCenterSummary';
 import getAgentCircuitCards from '@salesforce/apex/FinOpsCommandController.getAgentCircuitCards';
 import runStoragePurgeNow from '@salesforce/apex/FinOpsCommandController.runStoragePurgeNow';
+import runWatchdogScanNow from '@salesforce/apex/FinOpsCommandController.runWatchdogScanNow';
+import scheduleWatchdogNow from '@salesforce/apex/FinOpsCommandController.scheduleWatchdogNow';
 
 const TIMEFRAME_OPTIONS = [
     { label: 'Last 24 Hours', value: '24H' },
@@ -67,6 +69,8 @@ export default class FinOpsCommandCenter extends LightningElement {
     errorMessage = '';
     isLoading = true;
     isPurging = false;
+    isScanningWatchdog = false;
+    isSchedulingWatchdog = false;
     isChecklistOpen = false;
     isGuideOpen = false;
     selectedGrowthScenario = '1.5';
@@ -249,6 +253,28 @@ export default class FinOpsCommandCenter extends LightningElement {
         return this.summary?.storageHealth?.canRunStoragePurge !== false;
     }
 
+    get canManageWatchdog() {
+        if (this.summary?.storageHealth?.canRunStoragePurge === false) {
+            return false;
+        }
+        if (this.hasAgentCards && this.agentCards.every((card) => card.canManageKillSwitch === false)) {
+            return false;
+        }
+        return true;
+    }
+
+    get isWatchdogBusy() {
+        return this.isLoading || this.isScanningWatchdog || this.isSchedulingWatchdog;
+    }
+
+    get watchdogScanLabel() {
+        return this.isScanningWatchdog ? 'Scanning Watchdog...' : 'Run Watchdog Scan';
+    }
+
+    get watchdogScheduleLabel() {
+        return this.isSchedulingWatchdog ? 'Scheduling 15m Watchdog...' : 'Enable 15m Watchdog';
+    }
+
     get storageSummaryText() {
         const sh = this.summary?.storageHealth;
         if (!sh) return '';
@@ -362,10 +388,13 @@ export default class FinOpsCommandCenter extends LightningElement {
         const allowlisted = Number(this.summary?.allowlistedPoliciesCount || 0);
         const l1 = String(this.summary?.layer1Status || 'ACTIVE').toUpperCase();
         const l2 = String(this.summary?.layer2Status || 'ARMED').toUpperCase();
+        const l3 = String(this.summary?.layer3Status || 'ACTIVE').toUpperCase();
         const layersReady =
             !l1.includes('ERROR') && !l1.includes('DEGRAD') && !l2.includes('ERROR') && !l2.includes('DEGRAD');
         const sh = this.summary?.storageHealth;
-        const storageReady = !sh || String(sh.healthStatus || 'OPTIMAL').toUpperCase() !== 'WARNING';
+        const storageStatus = String(sh?.healthStatus || 'OPTIMAL').toUpperCase();
+        const storageReady = !sh || (storageStatus !== 'WARNING' && storageStatus !== 'PRUNE_RECOMMENDED');
+        const watchdogAlertsReady = !l3.includes('ALERTS PENDING') && !l3.includes('ALERT_WARN');
 
         const items = [
             {
@@ -398,12 +427,21 @@ export default class FinOpsCommandCenter extends LightningElement {
                 detail: sh
                     ? `Current footprint ~${formatNumber(sh.estimatedStorageKb, 0)} KB with ${Number(sh.retentionDays || 30)}-day Recycle-Bin-free INFO purge.`
                     : 'Schedule FinOpsStorageRetentionScheduler.scheduleNightly(30) to bound long-term Salesforce Data Storage.'
+            },
+            {
+                id: 'watchdog-native-alerts',
+                passed: watchdogAlertsReady,
+                failStatusLabel: 'WARNING',
+                title: '5. Zero-Touch 15-Min Watchdog & Native Alerts',
+                detail: watchdogAlertsReady
+                    ? 'Native Salesforce Bell & Admin Email alerts active (Zero-Egress) with automatic 15-minute watchdog protection for unwrapped agents.'
+                    : 'Deploy MeterWard_FinOps_Alert notification type and enable the 15-minute watchdog for Bell/Email alerts and unwrapped-agent protection.'
             }
         ];
 
         return items.map((item) => ({
             ...item,
-            statusLabel: item.passed ? 'READY' : 'ACTION NEEDED',
+            statusLabel: item.passed ? 'READY' : item.failStatusLabel || 'ACTION NEEDED',
             rowClass: item.passed
                 ? 'fgd-alert-item fgd-alert-healthy slds-p-around_small slds-m-bottom_x-small'
                 : 'fgd-alert-item fgd-alert-warning slds-p-around_small slds-m-bottom_x-small'
@@ -559,6 +597,62 @@ export default class FinOpsCommandCenter extends LightningElement {
             );
         } finally {
             this.isPurging = false;
+        }
+    }
+
+    async handleRunWatchdogScan() {
+        this.isScanningWatchdog = true;
+        try {
+            const evaluated = Number((await runWatchdogScanNow()) || 0);
+            const message =
+                evaluated > 0
+                    ? `Evaluated ${formatNumber(evaluated, 0)} burn-rate anomaly signal(s) across active agents; native Bell/Email alerts updated.`
+                    : 'Watchdog scan complete: 0 burn-rate anomalies detected across active agents.';
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Zero-Touch Watchdog Scan Complete',
+                    message,
+                    variant: 'success'
+                })
+            );
+            await this.handleRefresh();
+        } catch (err) {
+            this.errorMessage = extractErrorMessage(err);
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Watchdog Scan Failed',
+                    message: this.errorMessage,
+                    variant: 'error'
+                })
+            );
+        } finally {
+            this.isScanningWatchdog = false;
+        }
+    }
+
+    async handleScheduleWatchdog() {
+        this.isSchedulingWatchdog = true;
+        try {
+            const jobCount = Number((await scheduleWatchdogNow()) || 0);
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: '15-Minute Watchdog Enabled',
+                    message: `${formatNumber(jobCount, 0)} quarterly Zero-Touch Watchdog job(s) scheduled (00/15/30/45) with native Bell & Email alerts.`,
+                    variant: 'success'
+                })
+            );
+            await this.handleRefresh();
+        } catch (err) {
+            this.errorMessage = extractErrorMessage(err);
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Watchdog Schedule Failed',
+                    message: this.errorMessage,
+                    variant: 'error'
+                })
+            );
+        } finally {
+            this.isSchedulingWatchdog = false;
         }
     }
 }

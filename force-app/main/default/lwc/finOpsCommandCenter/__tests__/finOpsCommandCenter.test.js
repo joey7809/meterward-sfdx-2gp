@@ -3,7 +3,11 @@ import FinOpsCommandCenter from 'c/finOpsCommandCenter';
 import getCommandCenterSummary from '@salesforce/apex/FinOpsCommandController.getCommandCenterSummary';
 import getAgentCircuitCards from '@salesforce/apex/FinOpsCommandController.getAgentCircuitCards';
 import runStoragePurgeNow from '@salesforce/apex/FinOpsCommandController.runStoragePurgeNow';
+import runWatchdogScanNow from '@salesforce/apex/FinOpsCommandController.runWatchdogScanNow';
+import scheduleWatchdogNow from '@salesforce/apex/FinOpsCommandController.scheduleWatchdogNow';
 import { refreshApex } from '@salesforce/apex';
+
+const SHOW_TOAST_EVENT = 'lightning__showtoast';
 
 jest.mock(
     '@salesforce/apex',
@@ -33,6 +37,18 @@ jest.mock(
 
 jest.mock(
     '@salesforce/apex/FinOpsCommandController.runStoragePurgeNow',
+    () => ({ default: jest.fn() }),
+    { virtual: true }
+);
+
+jest.mock(
+    '@salesforce/apex/FinOpsCommandController.runWatchdogScanNow',
+    () => ({ default: jest.fn() }),
+    { virtual: true }
+);
+
+jest.mock(
+    '@salesforce/apex/FinOpsCommandController.scheduleWatchdogNow',
     () => ({ default: jest.fn() }),
     { virtual: true }
 );
@@ -208,10 +224,10 @@ describe('c-fin-ops-command-center', () => {
         expect(runStoragePurgeNow).toHaveBeenCalledWith({ retentionDays: 30 });
 
         // Ease-of-Use Readiness Checklist toggle & 1-click Executive Brief copy
-        expect(element.shadowRoot.querySelector('[data-testid="readiness-badge"]').label).toBe('4/4 READY');
+        expect(element.shadowRoot.querySelector('[data-testid="readiness-badge"]').label).toBe('5/5 READY');
         element.shadowRoot.querySelector('[data-testid="toggle-checklist-btn"]').click();
         await flushPromises();
-        expect(element.shadowRoot.querySelectorAll('[data-testid="readiness-item"]').length).toBe(4);
+        expect(element.shadowRoot.querySelectorAll('[data-testid="readiness-item"]').length).toBe(5);
 
         const briefSpy = jest.fn();
         element.addEventListener('briefcopied', briefSpy);
@@ -233,13 +249,18 @@ describe('c-fin-ops-command-center', () => {
             expect(element.shadowRoot.querySelector('[data-testid="forecast-monthly-usd"]').textContent).toContain('USD 19,980.00');
             expect(element.shadowRoot.querySelector('[data-testid="forecast-protected-usd"]').textContent).toContain('USD 12,480.00');
 
-            // Built-in 4-step Setup Guide modal & SDK snippet copy
+            // Built-in 4-step 3-Minute Zero-Touch Setup Guide modal & SDK snippet copy
             element.shadowRoot.querySelector('[data-testid="setup-guide-btn"]').click();
             await flushPromises();
-            expect(element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]')).not.toBeNull();
+            const guideModal = element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]');
+            expect(guideModal).not.toBeNull();
+            expect(guideModal.textContent).toContain('3-Minute Zero-Touch Setup');
+            expect(guideModal.textContent).toContain('MeterWard_Budget_Check_Subflow');
+            expect(guideModal.textContent).toContain('FinOpsPostInstallHandler');
+            expect(guideModal.textContent).toContain('MeterWard_FinOps_Alert');
             element.shadowRoot.querySelector('[data-testid="copy-sdk-btn"]').click();
             await flushPromises();
-            element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+            guideModal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
             await flushPromises();
             expect(element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]')).toBeNull();
         } finally {
@@ -297,13 +318,14 @@ describe('c-fin-ops-command-center', () => {
         });
         document.body.appendChild(element);
 
-        // 1. Wallet exhausted + countCapped + canRunStoragePurge=false + WARNING storage + 0 policies + ERROR layer
+        // 1. Wallet exhausted + countCapped + canRunStoragePurge=false + WARNING storage + 0 policies + ERROR layer + Alerts Pending
         getCommandCenterSummary.emit({
             walletRemainingCredits: 0,
             dailyCreditsConsumed: 5000,
             activePoliciesCount: 0,
             layer1Status: 'ERROR',
             layer2Status: 'DEGRADED',
+            layer3Status: 'ONLINE (0-Credit DLO + Wallet | Alerts Pending)',
             storageHealth: {
                 estimatedStorageKb: 4200,
                 totalRecordsCount: 50000,
@@ -320,13 +342,18 @@ describe('c-fin-ops-command-center', () => {
             'Wallet Exhausted'
         );
         expect(element.shadowRoot.querySelector('[data-testid="storage-purge-btn"]')).toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="run-watchdog-scan-btn"]')).toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="schedule-watchdog-btn"]')).toBeNull();
         expect(element.shadowRoot.querySelector('[data-testid="storage-summary-text"]').textContent).toContain('50,000+');
-        expect(element.shadowRoot.querySelector('[data-testid="readiness-badge"]').label).toBe('1/4 READY');
+        expect(element.shadowRoot.querySelector('[data-testid="readiness-badge"]').label).toBe('1/5 READY');
 
-        // Open checklist to render ACTION NEEDED items for policies, layers, and storage
+        // Open checklist to render ACTION NEEDED / WARNING items for policies, layers, storage, and watchdog alerts
         element.shadowRoot.querySelector('[data-testid="toggle-checklist-btn"]').click();
         await flushPromises();
-        expect(element.shadowRoot.querySelectorAll('[data-testid="readiness-item"]').length).toBe(4);
+        const warningItems = element.shadowRoot.querySelectorAll('[data-testid="readiness-item"]');
+        expect(warningItems.length).toBe(5);
+        expect(warningItems[4].textContent).toContain('Zero-Touch 15-Min Watchdog');
+        expect(warningItems[4].querySelector('lightning-badge').label).toBe('WARNING');
 
         // 2. Zero daily burn runway + sparse summary without storageHealth + invalid/missing growth multiplier
         getCommandCenterSummary.emit({
@@ -418,5 +445,134 @@ describe('c-fin-ops-command-center', () => {
         expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain(
             'Unknown error loading FinOps Command Center telemetry.'
         );
+    });
+
+    it('runs on-demand Watchdog scan and schedules 15m Watchdog with loading states and success toasts', async () => {
+        let resolveScan;
+        let resolveSchedule;
+        runWatchdogScanNow.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveScan = resolve;
+                })
+        );
+        scheduleWatchdogNow.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveSchedule = resolve;
+                })
+        );
+
+        const toasts = [];
+        const element = createElement('c-fin-ops-command-center', {
+            is: FinOpsCommandCenter
+        });
+        element.addEventListener(SHOW_TOAST_EVENT, (evt) => toasts.push(evt.detail));
+        document.body.appendChild(element);
+
+        getCommandCenterSummary.emit({
+            ...MOCK_SUMMARY,
+            layer3Status: 'ONLINE (0-Credit DLO + Wallet | Native Alerts)'
+        });
+        getAgentCircuitCards.emit(MOCK_AGENTS);
+        await flushPromises();
+
+        const scanBtn = element.shadowRoot.querySelector('[data-testid="run-watchdog-scan-btn"]');
+        const scheduleBtn = element.shadowRoot.querySelector('[data-testid="schedule-watchdog-btn"]');
+        expect(scanBtn).not.toBeNull();
+        expect(scheduleBtn).not.toBeNull();
+        expect(scanBtn.disabled).toBe(false);
+        expect(scheduleBtn.disabled).toBe(false);
+
+        // Click Run Watchdog Scan -> verify loading / disabled state while in flight
+        scanBtn.click();
+        await flushPromises();
+        expect(scanBtn.disabled).toBe(true);
+        expect(scheduleBtn.disabled).toBe(true);
+        expect(scanBtn.label).toBe('Scanning Watchdog...');
+
+        resolveScan(3);
+        await flushPromises();
+        await flushPromises();
+        expect(runWatchdogScanNow).toHaveBeenCalledTimes(1);
+        expect(scanBtn.disabled).toBe(false);
+        expect(scanBtn.label).toBe('Run Watchdog Scan');
+        expect(toasts[0].variant).toBe('success');
+        expect(toasts[0].message).toContain('3 burn-rate anomaly signal(s)');
+
+        // Zero-anomaly scan result branch
+        runWatchdogScanNow.mockResolvedValueOnce(0);
+        scanBtn.click();
+        await flushPromises();
+        await flushPromises();
+        expect(toasts[1].variant).toBe('success');
+        expect(toasts[1].message).toContain('0 burn-rate anomalies detected');
+
+        // Click Enable 15m Watchdog -> verify loading / disabled state while in flight
+        scheduleBtn.click();
+        await flushPromises();
+        expect(scheduleBtn.disabled).toBe(true);
+        expect(scanBtn.disabled).toBe(true);
+        expect(scheduleBtn.label).toBe('Scheduling 15m Watchdog...');
+
+        resolveSchedule(4);
+        await flushPromises();
+        await flushPromises();
+        expect(scheduleWatchdogNow).toHaveBeenCalledTimes(1);
+        expect(scheduleBtn.disabled).toBe(false);
+        expect(scheduleBtn.label).toBe('Enable 15m Watchdog');
+        expect(toasts[2].variant).toBe('success');
+        expect(toasts[2].message).toContain('4 quarterly Zero-Touch Watchdog job(s) scheduled');
+    });
+
+    it('handles Watchdog scan/schedule errors and hides Watchdog controls for non-admin Auditor users', async () => {
+        runWatchdogScanNow.mockRejectedValueOnce({ body: { message: 'Watchdog scan denied' } });
+        scheduleWatchdogNow.mockRejectedValueOnce({ body: { message: 'Watchdog schedule denied' } });
+
+        const toasts = [];
+        const element = createElement('c-fin-ops-command-center', {
+            is: FinOpsCommandCenter
+        });
+        element.addEventListener(SHOW_TOAST_EVENT, (evt) => toasts.push(evt.detail));
+        document.body.appendChild(element);
+
+        getCommandCenterSummary.emit(MOCK_SUMMARY);
+        getAgentCircuitCards.emit(MOCK_AGENTS);
+        await flushPromises();
+
+        element.shadowRoot.querySelector('[data-testid="run-watchdog-scan-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain(
+            'Watchdog scan denied'
+        );
+        expect(toasts[0].variant).toBe('error');
+        expect(toasts[0].title).toBe('Watchdog Scan Failed');
+
+        element.shadowRoot.querySelector('[data-testid="schedule-watchdog-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain(
+            'Watchdog schedule denied'
+        );
+        expect(toasts[1].variant).toBe('error');
+        expect(toasts[1].title).toBe('Watchdog Schedule Failed');
+
+        // Null/empty schedule return falls back cleanly to 0 jobs
+        scheduleWatchdogNow.mockResolvedValueOnce(null);
+        element.shadowRoot.querySelector('[data-testid="schedule-watchdog-btn"]').click();
+        await flushPromises();
+        await flushPromises();
+        expect(toasts[2].variant).toBe('success');
+        expect(toasts[2].message).toContain('0 quarterly Zero-Touch Watchdog job(s)');
+
+        // Non-admin user indicated via Agent Cards canManageKillSwitch=false hides Watchdog controls
+        getAgentCircuitCards.emit([
+            {
+                ...MOCK_AGENTS[0],
+                canManageKillSwitch: false
+            }
+        ]);
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="run-watchdog-scan-btn"]')).toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="schedule-watchdog-btn"]')).toBeNull();
     });
 });

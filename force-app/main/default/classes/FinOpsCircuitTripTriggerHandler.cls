@@ -28,6 +28,8 @@ public with sharing class FinOpsCircuitTripTriggerHandler {
         if (!deduplicatedRequests.isEmpty() && Limits.getQueueableJobs() < Limits.getLimitQueueableJobs()) {
             System.enqueueJob(new AgentKillSwitchQueueable(deduplicatedRequests.values()));
         }
+
+        FinOpsAlertDispatcher.notifyTrips(events);
     }
 
     private static String buildDedupeKey(FinOps_Circuit_Trip__e evt) {
