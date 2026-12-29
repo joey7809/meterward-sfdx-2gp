@@ -14,7 +14,8 @@
 - `scripts/cicd-credit-diff.mjs` — Zero-Egress Pre-Deploy GitHub PR Credit-Diff Gate (`PASS` / `WARN` / `BLOCK`).
 - `scripts/static-security-audit.mjs` & `scripts/test-cli-tools.mjs` — Automated AppExchange Security Review pre-flight & CLI test harness.
 - `scripts/deploy-and-verify-org.ps1` — 1-click free Salesforce Developer Edition org deploy & live Apex test runner.
-- `docs/` — 15-Minute Installation Guide (`INSTALL_GUIDE_15MIN.md`) & InfoSec Zero-Egress Trust Center (`TRUST_CENTER_ZERO_EGRESS_ONEPAGER.md`).
+- `docs/` — 15-Minute Installation Guide (`INSTALL_GUIDE_15MIN.md`), InfoSec Zero-Egress Trust Center (`TRUST_CENTER_ZERO_EGRESS_ONEPAGER.md`), Legal Terms & Privacy (`LEGAL_TERMS_AND_ZERO_EGRESS_PRIVACY.md`), and Live Cloud Build Evidence (`CLOUD_BUILD_VERIFICATION_EVIDENCE_v2.2.md`).
+- `cloudbuild.yaml` — USD 0/month Google Cloud Build pipeline executing all security, ESLint, SLDS 2, Jest Coverage, CLI Regression, and official **Salesforce Code Analyzer v5 (PMD + SFGE + AppExchange)** gates in the cloud.
 
 ## Local Verification Commands (USD 0)
 ```bash
@@ -24,6 +25,11 @@ npm run lint
 npm run lint:slds
 npm run test:unit:coverage
 npm run test:cli
+```
+
+## Google Cloud Build CI/CD Verification (USD 0/mo Free Tier — 2,500 min/mo)
+```powershell
+gcloud builds submit . --config=cloudbuild.yaml --project=clock-and-comet-android-qa --region=global
 ```
 
 ## Live Salesforce Developer Edition Deploy (1-Click, USD 0)

@@ -566,8 +566,8 @@ public with sharing class FinOpsCommandController {
             }
 
             List<FinOps_Invoice_Discrepancy__c> rawRows;
-            if (String.isNotBlank(invoicePeriod) && Pattern.matches('^\\d{4}-\\d{2}$', invoicePeriod.trim())) {
-                String safePeriod = invoicePeriod.trim();
+            String safePeriod = String.isNotBlank(invoicePeriod) ? invoicePeriod.trim() : null;
+            if (safePeriod != null && Pattern.matches('^\\d{4}-\\d{2}$', safePeriod)) {
                 rawRows = [
                     SELECT Id, Name, Audit_Period__c, Discrepancy_Type__c, Severity__c, Status__c,
                            Resource_Api_Name__c, Department_Cost_Center__c, Contracted_Credits__c,

@@ -11,7 +11,7 @@
  *              - Persists FinOps_Audit_Log__c and FinOps_Circuit_State__c in bulk outside loops
  *                using Security.stripInaccessible and AccessLevel.USER_MODE.
  */
-public with sharing class AgentKillSwitchQueueable implements Queueable {
+public with sharing class AgentKillSwitchQueueable implements Queueable, System.Finalizer {
 
     @TestVisible
     private static IBotActivationGateway testGatewayOverride;
@@ -55,11 +55,41 @@ public with sharing class AgentKillSwitchQueueable implements Queueable {
     }
 
     /**
+     * @description Transaction Finalizer safeguarding Layer 2 kill-switch execution against unhandled async failures.
+     * @param fCtx Salesforce FinalizerContext.
+     */
+    public void execute(System.FinalizerContext fCtx) {
+        if (fCtx != null && fCtx.getResult() == ParentJobResult.UNHANDLED_EXCEPTION
+            && Schema.sObjectType.FinOps_Audit_Log__c.isCreateable()) {
+            String errMsg = fCtx.getException() != null ? fCtx.getException().getMessage() : 'Unhandled async failure';
+            FinOps_Audit_Log__c errLog = new FinOps_Audit_Log__c(
+                Bot_Api_Name__c = 'LAYER2_FINALIZER',
+                Event_Type__c = 'BOT_DEACTIVATION_FAILED',
+                Severity__c = 'CRITICAL',
+                Action_Taken__c = 'Layer 2 Queueable Finalizer captured unhandled exception.',
+                Reason_Detail__c = String.isBlank(errMsg) ? 'Unknown exception' : errMsg.left(1000),
+                Execution_Layer__c = 'LAYER_2_KILL_SWITCH',
+                Environment_Type__c = FinOpsGuardrailService.isSandboxOrg() ? 'SANDBOX' : 'PRODUCTION',
+                Pulse_Count__c = 1,
+                Latency_Ms__c = 0,
+                Actor_User_Id__c = UserInfo.getUserId(),
+                Occurred_At__c = Datetime.now()
+            );
+            SObjectAccessDecision dec = Security.stripInaccessible(
+                AccessType.CREATABLE,
+                new List<FinOps_Audit_Log__c>{ errLog }
+            );
+            Database.insert(dec.getRecords(), false, AccessLevel.USER_MODE);
+        }
+    }
+
+    /**
      * @description Executes Layer 2 BotVersion deactivation in bulk, enforcing Manage Bots permission
      *              and writing structured FinOps_Audit_Log__c records outside the loop.
      * @param context Salesforce QueueableContext.
      */
     public void execute(QueueableContext context) {
+        System.attachFinalizer(this);
         if (this.requests.isEmpty()) {
             return;
         }

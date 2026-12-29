@@ -1,0 +1,135 @@
+# MeterWard FinOps Guard — Google Cloud Build CI/CD & AppExchange Security Review Pipeline
+# Cost: USD 0/month on GCP Free Tier (2,500 build-minutes/month on default e2-medium)
+# Runs 100% of static security, ESLint, SLDS 2, LWC Jest Coverage, CLI Regression Tests,
+# Pre-Deploy Credit-Diff Gate, AND official Salesforce Code Analyzer v5 (PMD + SFGE + AppExchange).
+
+steps:
+  # 1. Deterministic dependency installation
+  - id: install-deps
+    name: node:22-bookworm
+    entrypoint: bash
+    args:
+      - -euxo
+      - pipefail
+      - -c
+      - |
+        mkdir -p out
+        npm ci --no-audit --no-fund
+
+  # 2. Static Security Audit (Zero-Egress, Sharing, PermSets, Safe Defaults) + ESLint + SLDS 2 Linter
+  - id: static-security-and-linters
+    name: node:22-bookworm
+    entrypoint: bash
+    args:
+      - -euxo
+      - pipefail
+      - -c
+      - |
+        npm run security:audit | tee out/static-security-audit.log
+        npm run lint
+        npm run lint:slds | tee out/slds-linter.log
+
+  # 3. LWC Jest Unit & Coverage Gate + CLI & Red-Team Regression Suite + Credit-Diff Gate
+  - id: jest-cli-and-credit-diff
+    name: node:22-bookworm
+    entrypoint: bash
+    args:
+      - -euxo
+      - pipefail
+      - -c
+      - |
+        npm run test:unit:coverage | tee out/jest-coverage.log
+        npm run test:cli | tee out/cli-tests.log
+        node scripts/cicd-credit-diff.mjs --dir force-app --output out/cloudbuild-credit-diff.md --json out/cloudbuild-credit-diff.json
+        node scripts/sf-credit-leak-scanner.mjs --demo --no-delay --out out/cloudbuild-scanner-demo.html --json out/cloudbuild-scanner-demo.json
+
+  # 4. Official Salesforce Code Analyzer v5 (AppExchange + Security + PMD + SFGE + Flow) on force-app
+  - id: salesforce-code-analyzer-v5
+    name: node:22-bookworm
+    env:
+      - 'JAVA_TOOL_OPTIONS=-Xmx2560m'
+      - 'SF_DISABLE_AUTOUPDATE=true'
+      - 'SF_SKIP_NEW_VERSION_CHECK=true'
+    entrypoint: bash
+    args:
+      - -uo
+      - pipefail
+      - -c
+      - |
+        set -x
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends openjdk-17-jre-headless python3
+        java -version
+        npm install --global --no-audit --no-fund @salesforce/cli
+        sf --version
+        sf plugins install code-analyzer
+        sf code-analyzer rules --rule-selector AppExchange --rule-selector Recommended:Security --rule-selector pmd:Apex --rule-selector sfge --rule-selector flow | tail -n 25 || true
+        set +e
+        sf code-analyzer run \
+          --workspace force-app \
+          --rule-selector AppExchange \
+          --rule-selector Recommended:Security \
+          --rule-selector pmd:Apex \
+          --rule-selector sfge \
+          --rule-selector flow \
+          --output-file out/code-analyzer-results.html \
+          --output-file out/code-analyzer-results.json \
+          --output-file out/code-analyzer-results.sarif \
+          --severity-threshold 2 | tee out/code-analyzer-stdout.log
+        CA_EXIT=$$?
+        set -e
+        echo "$$CA_EXIT" > out/code-analyzer-exit-code.txt
+        node -e '
+          const fs = require("fs");
+          if (fs.existsSync("out/code-analyzer-results.json")) {
+            const data = JSON.parse(fs.readFileSync("out/code-analyzer-results.json", "utf8"));
+            const vs = data.violations || [];
+            const bySev = {};
+            for (const v of vs) { bySev[v.severity] = (bySev[v.severity] || 0) + 1; }
+            console.log("=== CODE ANALYZER v5 SUMMARY ===");
+            console.log("TOTAL_VIOLATIONS=" + vs.length + " BY_SEVERITY=" + JSON.stringify(bySev));
+            for (const v of vs) {
+              const loc = (v.locations && v.locations[0]) || {};
+              console.log("[SEV-" + v.severity + "] [" + v.engine + ":" + v.rule + "] " + (loc.file || "") + ":" + (loc.startLine || 0) + " - " + String(v.message || "").replace(/\s+/g, " ").slice(0, 200));
+            }
+          }
+        '
+
+  # 5. Archive all verification artifacts to GCS bucket for permanent audit trail (always runs)
+  - id: archive-evidence
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -euxo
+      - pipefail
+      - -c
+      - |
+        if [ -n "${_EVIDENCE_BUCKET}" ]; then
+          gcloud storage cp -r out/* "gs://${_EVIDENCE_BUCKET}/meterward-ci/${BUILD_ID}/"
+          echo "EVIDENCE_GCS_URI=gs://${_EVIDENCE_BUCKET}/meterward-ci/${BUILD_ID}/"
+        fi
+
+  # 6. Enforce zero High/Critical (Severity 1-2) violations in Salesforce Code Analyzer v5
+  - id: enforce-security-review-gate
+    name: node:22-bookworm
+    entrypoint: bash
+    args:
+      - -euxo
+      - pipefail
+      - -c
+      - |
+        CA_EXIT=$$(cat out/code-analyzer-exit-code.txt)
+        echo "CODE_ANALYZER_EXIT=$$CA_EXIT"
+        if [ "$$CA_EXIT" != "0" ]; then
+          echo "ERROR: Salesforce Code Analyzer v5 reported Severity 1/2 violations. Failing build."
+          exit "$$CA_EXIT"
+        fi
+        echo "ALL 6 CLOUD BUILD SECURITY & QUALITY GATES PASSED!"
+
+substitutions:
+  _EVIDENCE_BUCKET: clock-and-comet-android-qa-builds
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 900s

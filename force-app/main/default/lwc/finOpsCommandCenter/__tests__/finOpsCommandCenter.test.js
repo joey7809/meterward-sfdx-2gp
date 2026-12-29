@@ -206,6 +206,45 @@ describe('c-fin-ops-command-center', () => {
         element.shadowRoot.querySelector('[data-testid="storage-purge-btn"]').click();
         await flushPromises();
         expect(runStoragePurgeNow).toHaveBeenCalledWith({ retentionDays: 30 });
+
+        // Ease-of-Use Readiness Checklist toggle & 1-click Executive Brief copy
+        expect(element.shadowRoot.querySelector('[data-testid="readiness-badge"]').label).toBe('4/4 READY');
+        element.shadowRoot.querySelector('[data-testid="toggle-checklist-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelectorAll('[data-testid="readiness-item"]').length).toBe(4);
+
+        const briefSpy = jest.fn();
+        element.addEventListener('briefcopied', briefSpy);
+        const origClipboard = navigator.clipboard;
+        Object.defineProperty(navigator, 'clipboard', {
+            value: { writeText: jest.fn(() => Promise.resolve()) },
+            configurable: true
+        });
+        try {
+            element.shadowRoot.querySelector('[data-testid="copy-brief-btn"]').click();
+            await flushPromises();
+            expect(briefSpy).toHaveBeenCalledTimes(1);
+            expect(briefSpy.mock.calls[0][0].detail.markdown).toContain('MeterWard FinOps Executive Brief');
+
+            // What-If Budget Forecaster scenario update
+            const growthCombo = element.shadowRoot.querySelector('[data-testid="growth-scenario-select"]');
+            growthCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '3.0' } }));
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="forecast-monthly-usd"]').textContent).toContain('USD 19,980.00');
+            expect(element.shadowRoot.querySelector('[data-testid="forecast-protected-usd"]').textContent).toContain('USD 12,480.00');
+
+            // Built-in 4-step Setup Guide modal & SDK snippet copy
+            element.shadowRoot.querySelector('[data-testid="setup-guide-btn"]').click();
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]')).not.toBeNull();
+            element.shadowRoot.querySelector('[data-testid="copy-sdk-btn"]').click();
+            await flushPromises();
+            element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+            await flushPromises();
+            expect(element.shadowRoot.querySelector('[data-testid="setup-guide-modal"]')).toBeNull();
+        } finally {
+            Object.defineProperty(navigator, 'clipboard', { value: origClipboard, configurable: true });
+        }
     });
 
     it('handles storage purge error, refresh error, and all error payload shapes cleanly', async () => {

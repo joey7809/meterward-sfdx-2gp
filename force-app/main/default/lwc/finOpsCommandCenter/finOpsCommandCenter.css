@@ -117,6 +117,10 @@
     border-left-color: var(--slds-g-color-warning-base-50, #dd7a01);
 }
 
+.fgd-alert-healthy {
+    border-left-color: var(--slds-g-color-success-base-40, #2e844a);
+}
+
 .fgd-alert-severity {
     font-weight: var(--slds-g-font-weight-7, 700);
     font-size: var(--slds-g-font-scale-neg-1, 0.75rem);
@@ -154,4 +158,29 @@
 .fgd-spinner-region {
     position: relative;
     min-height: 6rem;
+}
+
+.fgd-forecast-tile {
+    background-color: var(--slds-g-color-surface-container-2, #f3f3f3);
+    border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-border-base-1, #e5e5e5);
+    border-radius: var(--slds-g-radius-border-2, 0.5rem);
+}
+
+.fgd-forecast-value {
+    font-size: var(--slds-g-font-scale-3, 1.25rem);
+    font-weight: var(--slds-g-font-weight-7, 700);
+    color: var(--slds-g-color-neutral-base-10, #181818);
+}
+
+.fgd-guide-list {
+    margin: 0;
+    padding-left: var(--slds-g-spacing-4, 1rem);
+}
+
+.fgd-code-snippet {
+    background-color: var(--slds-g-color-surface-container-2, #f3f3f3);
+    border: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-border-base-1, #e5e5e5);
+    border-radius: var(--slds-g-radius-border-2, 0.5rem);
+    overflow-x: auto;
+    font-size: var(--slds-g-font-scale-neg-1, 0.75rem);
 }

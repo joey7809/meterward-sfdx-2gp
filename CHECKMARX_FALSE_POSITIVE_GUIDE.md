@@ -95,6 +95,14 @@ If Checkmarx SAST or Salesforce Graph Engine (SFGE) flags any of the following i
   2. Newlines (`\r`, `\n`) are normalized to spaces, any leading formula trigger character (`=`, `+`, `-`, `@`, `\t`) is prefixed with a neutralizing single apostrophe (`'`), and embedded quotes are RFC 4180 doubled (`""`).
   3. Verified explicitly by unit test `CfoChargebackAndAuditTest.testChargebackQueueableContractOptimizerAndCsvInjectionProtection` (`=CMD|SALES_INJECTION` → `"'=CMD|SALES_INJECTION"`).
 
+### FP-07: `pmd:ProtectSensitiveData` Heuristic on Flex Credit & Hash Field Names
+- **Flagged Rule:** `pmd:ProtectSensitiveData` (Code Analyzer v5 Severity 3 metadata naming heuristic)
+- **Files:** `Daily_Credit_Cap__c`, `Credit_Cap__c`, `Credits_Observed__c`, `Total_Flex_Credits__c`, `Billed_Credits__c`, `Contracted_Credits__c`, `Variance_Credits__c`, `Credits_Per_Unit__c`, `Daily_Credits_Snapshot__c`, `Focus_Export_Key__c`, `Evidence_Hash__c`
+- **Why It Is a False Positive:**
+  1. PMD's metadata regex flags any custom field containing the substrings `Credit`, `Key`, or `Hash` under the assumption it stores a credit card number or authentication secret.
+  2. In MeterWard FinOps Guard, these fields store strictly **numeric Salesforce Flex Credit usage counts** (e.g., `20`, `50000`), an idempotent ERP export period key (`2026-12|CC-1000|AgentName`), and a public SHA-256 tamper-evidence digest of billing metrics.
+  3. Zero payment card data (PCI), zero OAuth tokens, zero passwords, and zero PII are stored anywhere in the package. All three custom objects enforce `Private` OWD and `WITH USER_MODE` CRUD/FLS.
+
 ---
 
 ## 4. Pre-Submission Checklist (Run Before Partner Security Portal Upload)

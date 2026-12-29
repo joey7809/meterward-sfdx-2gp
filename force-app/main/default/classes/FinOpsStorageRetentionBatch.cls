@@ -59,7 +59,6 @@ public with sharing class FinOpsStorageRetentionBatch implements Database.Batcha
      */
     public Database.QueryLocator start(Database.BatchableContext bc) {
         Datetime infoCutoff = Datetime.now().addDays(-this.infoRetentionDays);
-        Datetime govCutoff = Datetime.now().addDays(-this.governanceRetentionDays);
 
         if (!Schema.sObjectType.FinOps_Audit_Log__c.isAccessible()
             || !Schema.sObjectType.FinOps_Audit_Log__c.isDeletable()) {

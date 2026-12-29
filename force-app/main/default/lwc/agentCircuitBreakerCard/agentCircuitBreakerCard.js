@@ -11,9 +11,15 @@ function formatNumber(val) {
 }
 
 function extractError(error) {
-    if (!error) return 'Operation failed.';
-    if (error.body && typeof error.body.message === 'string') return error.body.message;
-    if (typeof error.message === 'string') return error.message;
+    if (!error) {
+        return 'Operation failed.';
+    }
+    if (error.body && typeof error.body.message === 'string') {
+        return error.body.message;
+    }
+    if (typeof error.message === 'string') {
+        return error.message;
+    }
     return 'Unable to complete Circuit Breaker action. Verify Manage Bots & FinOps_Guard_Admin permissions.';
 }
 
@@ -199,7 +205,9 @@ export default class AgentCircuitBreakerCard extends LightningElement {
         }
 
         const current = this.effectiveAgent;
-        if (!current) return;
+        if (!current) {
+            return;
+        }
 
         this.isSubmitting = true;
         this.errorMessage = '';
@@ -237,9 +245,7 @@ export default class AgentCircuitBreakerCard extends LightningElement {
                         mode: this.modalMode,
                         botApiName: current.botApiName,
                         result
-                    },
-                    bubbles: true,
-                    composed: true
+                    }
                 })
             );
         } catch (err) {

@@ -41,6 +41,23 @@
                             data-testid="timeframe-select"
                         ></lightning-combobox>
                     </div>
+                    <lightning-button
+                        label="Setup Guide"
+                        icon-name="utility:help"
+                        variant="neutral"
+                        onclick={handleOpenGuide}
+                        class="slds-m-right_x-small"
+                        data-testid="setup-guide-btn"
+                    ></lightning-button>
+                    <lightning-button
+                        label="Copy Executive Brief"
+                        icon-name="utility:copy"
+                        variant="neutral"
+                        onclick={handleCopyExecutiveBrief}
+                        disabled={briefCopyDisabled}
+                        class="slds-m-right_x-small"
+                        data-testid="copy-brief-btn"
+                    ></lightning-button>
                     <lightning-button-icon
                         icon-name="utility:refresh"
                         alternative-text="Refresh Telemetry"
@@ -255,6 +272,122 @@
                 </section>
             </template>
 
+            <!-- Ease-of-Use: 15-Minute Governance & Onboarding Readiness Checklist -->
+            <section
+                class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
+                aria-label="Onboarding and Governance Readiness Checklist"
+                data-testid="readiness-section"
+            >
+                <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_8-of-12">
+                        <div class="slds-grid slds-grid_vertical-align-center">
+                            <lightning-icon
+                                icon-name="utility:check"
+                                size="x-small"
+                                alternative-text="Readiness"
+                                class="slds-m-right_x-small"
+                            ></lightning-icon>
+                            <strong class="fgd-section-title">15-Minute FinOps Readiness Checklist</strong>
+                            <lightning-badge
+                                label={readinessScoreBadge}
+                                class="slds-m-left_x-small"
+                                data-testid="readiness-badge"
+                            ></lightning-badge>
+                        </div>
+                        <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                            Guided self-check verifying Zero-Egress compliance, policy posture, circuit layers, and storage retention.
+                        </p>
+                    </div>
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-text-align_right">
+                        <lightning-button
+                            label={checklistToggleLabel}
+                            variant="neutral"
+                            onclick={handleToggleChecklist}
+                            data-testid="toggle-checklist-btn"
+                        ></lightning-button>
+                    </div>
+                </div>
+                <template lwc:if={isChecklistOpen}>
+                    <ul class="fgd-alert-list slds-m-top_small" data-testid="readiness-list">
+                        <template for:each={readinessItems} for:item="step">
+                            <li key={step.id} class={step.rowClass} data-testid="readiness-item">
+                                <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
+                                    <div class="slds-col slds-size_1-of-1 slds-medium-size_9-of-12">
+                                        <strong class="fgd-alert-title">{step.title}</strong>
+                                        <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                                            {step.detail}
+                                        </p>
+                                    </div>
+                                    <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12 slds-text-align_right">
+                                        <lightning-badge label={step.statusLabel}></lightning-badge>
+                                    </div>
+                                </div>
+                            </li>
+                        </template>
+                    </ul>
+                </template>
+            </section>
+
+            <!-- High-Value Add-On: Interactive What-If Budget Forecaster & Safe Cap Preview -->
+            <section
+                class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
+                aria-label="What-If Budget Forecaster and Safe Cap Preview"
+                data-testid="forecaster-section"
+            >
+                <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center slds-m-bottom_small">
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_8-of-12">
+                        <div class="slds-grid slds-grid_vertical-align-center">
+                            <lightning-icon
+                                icon-name="utility:chart"
+                                size="x-small"
+                                alternative-text="Budget Forecaster"
+                                class="slds-m-right_x-small"
+                            ></lightning-icon>
+                            <strong class="fgd-section-title">What-If Budget Forecaster &amp; Safe Cap Preview</strong>
+                        </div>
+                        <p class="slds-text-body_small fgd-muted slds-m-top_xx-small">
+                            Model traffic growth or seasonal spikes before arming hard caps (0 extra SOQL, 0 extra Flex Credits).
+                        </p>
+                    </div>
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12">
+                        <lightning-combobox
+                            name="growthMultiplier"
+                            label="Traffic Scenario"
+                            value={selectedGrowthScenario}
+                            options={growthScenarioOptions}
+                            onchange={handleGrowthScenarioChange}
+                            data-testid="growth-scenario-select"
+                        ></lightning-combobox>
+                    </div>
+                </div>
+                <div class="slds-grid slds-wrap slds-gutters_small">
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-m-bottom_x-small">
+                        <div class="fgd-forecast-tile slds-p-around_small">
+                            <div class="slds-text-title_caps fgd-kpi-label">Simulated Monthly Run-Rate</div>
+                            <div class="fgd-forecast-value slds-m-top_xx-small" data-testid="forecast-monthly-usd">
+                                {formattedForecastMonthlyUsd}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-m-bottom_x-small">
+                        <div class="fgd-forecast-tile slds-p-around_small">
+                            <div class="slds-text-title_caps fgd-kpi-label">Est. Wallet Runway</div>
+                            <div class="fgd-forecast-value slds-m-top_xx-small" data-testid="forecast-runway-days">
+                                {forecastWalletRunwayText}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-m-bottom_x-small">
+                        <div class="fgd-forecast-tile slds-p-around_small">
+                            <div class="slds-text-title_caps fgd-kpi-label">Overages Prevented by Hard Cap</div>
+                            <div class="fgd-forecast-value fgd-tone-healthy slds-m-top_xx-small" data-testid="forecast-protected-usd">
+                                {formattedForecastProtectedUsd}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- Active Alerts Panel -->
             <section
                 class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
@@ -345,6 +478,70 @@
                     </div>
                 </template>
             </section>
+
+            <!-- Legal & Trademark Compliance Notice -->
+            <footer class="slds-m-top_medium slds-text-align_center slds-text-body_small fgd-muted">
+                MeterWard FinOps Guard (2GP Zero-Egress) &bull; Policy automation operates strictly under subscriber admin control.
+                Independent software by Clock &amp; Comet Studio LLC; not affiliated with or endorsed by Salesforce, Inc.
+            </footer>
+        </template>
+
+        <!-- Built-In Interactive 4-Step Quick-Start Setup Guide Modal -->
+        <template lwc:if={isGuideOpen}>
+            <section
+                role="dialog"
+                tabindex="-1"
+                aria-modal="true"
+                aria-labelledby="fgd-guide-title"
+                class="slds-modal slds-fade-in-open"
+                onkeydown={handleGuideKeyDown}
+                data-testid="setup-guide-modal"
+            >
+                <div class="slds-modal__container">
+                    <header class="slds-modal__header">
+                        <h2 id="fgd-guide-title" class="slds-text-heading_medium">
+                            MeterWard 15-Minute Setup &amp; SDK Quick-Start
+                        </h2>
+                    </header>
+                    <div class="slds-modal__content slds-p-around_medium">
+                        <ol class="fgd-guide-list">
+                            <li class="slds-m-bottom_small">
+                                <strong>1. Verify Safe Observe-Only Defaults:</strong>
+                                All shipped policies start in <code>MONITOR_ONLY</code> mode. Mark critical checkout/SLA agents with <code>Is_Allowlisted__c = true</code> before arming hard caps.
+                            </li>
+                            <li class="slds-m-bottom_small">
+                                <strong>2. Bind PlatformEventSubscriberConfig:</strong>
+                                Assign a dedicated FinOps Integration User (holding <code>FinOps_Guard_Admin</code> + <code>Manage Bots</code>) to <code>FinOpsUsagePulseTrigger</code> and <code>FinOpsCircuitTripTrigger</code>.
+                            </li>
+                            <li class="slds-m-bottom_small">
+                                <strong>3. Wrap Flows/Apex with 0-Credit SDK (&lt;50ms):</strong>
+                                <pre class="fgd-code-snippet slds-p-around_x-small slds-m-top_xx-small">{sdkQuickSnippet}</pre>
+                                <lightning-button
+                                    label="Copy Apex SDK Snippet"
+                                    icon-name="utility:copy"
+                                    variant="neutral"
+                                    onclick={handleCopySdkSnippet}
+                                    class="slds-m-top_xx-small"
+                                    data-testid="copy-sdk-btn"
+                                ></lightning-button>
+                            </li>
+                            <li>
+                                <strong>4. Schedule Nightly Recycle-Bin-Free Storage Purge:</strong>
+                                Run <code>FinOpsStorageRetentionScheduler.scheduleNightly(30);</code> in Anonymous Apex to keep 2 KB/record Data Storage bounded automatically.
+                            </li>
+                        </ol>
+                    </div>
+                    <footer class="slds-modal__footer">
+                        <lightning-button
+                            label="Close Guide"
+                            variant="brand"
+                            onclick={handleCloseGuide}
+                            data-testid="close-guide-btn"
+                        ></lightning-button>
+                    </footer>
+                </div>
+            </section>
+            <div class="slds-backdrop slds-backdrop_open" role="presentation"></div>
         </template>
     </section>
 </template>

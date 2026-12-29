@@ -71,56 +71,59 @@ private class DigitalWalletTelemetryServiceTest {
 
     @IsTest
     static void testSqlInjectionRejectionAndDefaultGatewaySafety() {
-        DefaultSqlQueryGateway prodGateway = new DefaultSqlQueryGateway();
-        DigitalWalletTelemetryService svc = new DigitalWalletTelemetryService(prodGateway);
+        User auditorUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud4', 'FinOps_Guard_Auditor');
+        System.runAs(auditorUser) {
+            DefaultSqlQueryGateway prodGateway = new DefaultSqlQueryGateway();
+            DigitalWalletTelemetryService svc = new DigitalWalletTelemetryService(prodGateway);
 
-        // 1. Malicious bot filter rejected before query construction
-        Boolean filterBlocked = false;
-        try {
-            svc.getUsageTelemetryFromDlo(Date.today().addDays(-7), Date.today(), 'Bot\' OR 1=1; --');
-        } catch (DefaultSqlQueryGateway.SqlSecurityException ex) {
-            filterBlocked = true;
-        }
-        Assert.isTrue(filterBlocked, 'SQL injection in botApiNameFilter must be blocked.');
-
-        // 2. Direct SQL allowlist checks (non-SELECT, wrong table, semicolon, UNION)
-        List<String> maliciousQueries = new List<String>{
-            '',
-            'DELETE FROM TenantEnrichedUsageEvent__dll',
-            'SELECT * FROM Account',
-            'SELECT Id FROM TenantEnrichedUsageEvent__dll; DROP TABLE Account',
-            'SELECT Id FROM TenantEnrichedUsageEvent__dll UNION SELECT Id FROM User'
-        };
-        for (String badSql : maliciousQueries) {
-            Boolean rejected = false;
+            // 1. Malicious bot filter rejected before query construction
+            Boolean filterBlocked = false;
             try {
-                DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(badSql);
+                svc.getUsageTelemetryFromDlo(Date.today().addDays(-7), Date.today(), 'Bot\' OR 1=1; --');
             } catch (DefaultSqlQueryGateway.SqlSecurityException ex) {
-                rejected = true;
+                filterBlocked = true;
             }
-            Assert.isTrue(rejected, 'Unsafe SQL must be rejected: ' + badSql);
+            Assert.isTrue(filterBlocked, 'SQL injection in botApiNameFilter must be blocked.');
+
+            // 2. Direct SQL allowlist checks (non-SELECT, wrong table, semicolon, UNION)
+            List<String> maliciousQueries = new List<String>{
+                '',
+                'DELETE FROM TenantEnrichedUsageEvent__dll',
+                'SELECT * FROM Account',
+                'SELECT Id FROM TenantEnrichedUsageEvent__dll; DROP TABLE Account',
+                'SELECT Id FROM TenantEnrichedUsageEvent__dll UNION SELECT Id FROM User'
+            };
+            for (String badSql : maliciousQueries) {
+                Boolean rejected = false;
+                try {
+                    DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(badSql);
+                } catch (DefaultSqlQueryGateway.SqlSecurityException ex) {
+                    rejected = true;
+                }
+                Assert.isTrue(rejected, 'Unsafe SQL must be rejected: ' + badSql);
+            }
+
+            // 3. Valid SQL executes gracefully when Data 360 is not provisioned in scratch/test org
+            List<Map<String, Object>> fallbackRows = prodGateway.executeDataCloudSql(
+                'SELECT EventDate__c FROM TenantEnrichedUsageEvent__dll LIMIT 1',
+                new Map<String, Object>{ 'dataSpace' => 'default' }
+            );
+            Assert.isNotNull(fallbackRows, 'Fallback rows list must not be null.');
+
+            // 4. computeConsumption returns graceful unavailable map when Digital Wallet is absent in test org
+            Map<String, Object> walletRes = prodGateway.invokeComputeConsumption(
+                new Map<String, Object>{ 'consumptionCardType' => 'FLEX_CREDITS' }
+            );
+            Assert.isNotNull(walletRes, 'Wallet response map must not be null.');
+            Assert.isTrue(walletRes.containsKey('available'), 'Wallet response must contain availability key.');
+
+            // 5. JSON row extraction helper coverage
+            String sampleJson = '[{"EventDate__c":"2026-03-10","TotalCredits":200}]';
+            List<Map<String, Object>> parsed = DefaultSqlQueryGateway.extractRowsFromOutput(
+                new Map<String, Object>{ 'resultJson' => sampleJson }
+            );
+            Assert.areEqual(1, parsed.size(), 'JSON row parser should extract 1 row.');
+            Assert.areEqual('2026-03-10', String.valueOf(parsed[0].get('EventDate__c')), 'Extracted date must match.');
         }
-
-        // 3. Valid SQL executes gracefully when Data 360 is not provisioned in scratch/test org
-        List<Map<String, Object>> fallbackRows = prodGateway.executeDataCloudSql(
-            'SELECT EventDate__c FROM TenantEnrichedUsageEvent__dll LIMIT 1',
-            new Map<String, Object>{ 'dataSpace' => 'default' }
-        );
-        Assert.isNotNull(fallbackRows);
-
-        // 4. computeConsumption returns graceful unavailable map when Digital Wallet is absent in test org
-        Map<String, Object> walletRes = prodGateway.invokeComputeConsumption(
-            new Map<String, Object>{ 'consumptionCardType' => 'FLEX_CREDITS' }
-        );
-        Assert.isNotNull(walletRes);
-        Assert.isTrue(walletRes.containsKey('available'));
-
-        // 5. JSON row extraction helper coverage
-        String sampleJson = '[{"EventDate__c":"2026-03-10","TotalCredits":200}]';
-        List<Map<String, Object>> parsed = DefaultSqlQueryGateway.extractRowsFromOutput(
-            new Map<String, Object>{ 'resultJson' => sampleJson }
-        );
-        Assert.areEqual(1, parsed.size());
-        Assert.areEqual('2026-03-10', String.valueOf(parsed[0].get('EventDate__c')));
     }
 }

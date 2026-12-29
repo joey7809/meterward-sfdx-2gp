@@ -22,6 +22,7 @@ export default [
             globals: {
                 window: 'readonly',
                 document: 'readonly',
+                navigator: 'readonly',
                 Blob: 'readonly',
                 URL: 'readonly',
                 CustomEvent: 'readonly',

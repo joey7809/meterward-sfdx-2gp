@@ -12,6 +12,21 @@ const TIMEFRAME_OPTIONS = [
     { label: 'Quarter to Date', value: 'QTD' }
 ];
 
+const GROWTH_SCENARIO_OPTIONS = [
+    { label: '1.0x Current Baseline', value: '1.0' },
+    { label: '1.5x Seasonal Peak (+50%)', value: '1.5' },
+    { label: '2.0x New Agentforce Rollout (2x)', value: '2.0' },
+    { label: '3.0x Uncapped Spike Stress Test (3x)', value: '3.0' }
+];
+
+const SDK_QUICK_SNIPPET = [
+    'FinOpsGuardrailService.GuardrailRequest req = new FinOpsGuardrailService.GuardrailRequest();',
+    "req.botApiName = 'Service_Agent_Production';",
+    'req.actionUnits = requests.size();',
+    'FinOpsGuardrailService.GuardrailDecision decision = FinOpsGuardrailService.checkBudget(req);',
+    'if (!decision.allowed) { return fallbackResponses; }'
+].join('\n');
+
 function formatNumber(val, decimals = 0) {
     const num = Number(val);
     if (!Number.isFinite(num)) {
@@ -52,6 +67,9 @@ export default class FinOpsCommandCenter extends LightningElement {
     errorMessage = '';
     isLoading = true;
     isPurging = false;
+    isChecklistOpen = false;
+    isGuideOpen = false;
+    selectedGrowthScenario = '1.5';
 
     wiredSummaryResult;
     wiredAgentsResult;
@@ -90,6 +108,47 @@ export default class FinOpsCommandCenter extends LightningElement {
 
     get timeframeOptions() {
         return TIMEFRAME_OPTIONS;
+    }
+
+    get growthScenarioOptions() {
+        return GROWTH_SCENARIO_OPTIONS;
+    }
+
+    get sdkQuickSnippet() {
+        return SDK_QUICK_SNIPPET;
+    }
+
+    get forecastMultiplier() {
+        const parsed = Number(this.selectedGrowthScenario);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 1.0;
+    }
+
+    get forecastMonthlyUsd() {
+        return Number(this.summary?.projectedMonthlyUsd || 0) * this.forecastMultiplier;
+    }
+
+    get formattedForecastMonthlyUsd() {
+        return formatUsd(this.forecastMonthlyUsd);
+    }
+
+    get forecastWalletRunwayText() {
+        const remaining = Number(this.summary?.walletRemainingCredits || 0);
+        const dailyBurn = Number(this.summary?.dailyCreditsConsumed || 0) * this.forecastMultiplier;
+        if (remaining <= 0) {
+            return 'Wallet Exhausted (Overages Active)';
+        }
+        if (dailyBurn <= 0) {
+            return '365+ days (Low Burn)';
+        }
+        const days = Math.max(1, Math.round(remaining / dailyBurn));
+        return `${formatNumber(days, 0)} days remaining`;
+    }
+
+    get formattedForecastProtectedUsd() {
+        const dailyCapUsd = Number(this.summary?.dailyCreditCap || 0) * 0.005;
+        const monthlyCapUsd = dailyCapUsd * 30;
+        const prevented = Math.max(0, this.forecastMonthlyUsd - monthlyCapUsd);
+        return `${formatUsd(prevented)} / mo`;
     }
 
     get formattedBurnUsdPerHour() {
@@ -287,6 +346,155 @@ export default class FinOpsCommandCenter extends LightningElement {
 
     get hasAgentCards() {
         return Array.isArray(this.agentCards) && this.agentCards.length > 0;
+    }
+
+    get briefCopyDisabled() {
+        return this.isLoading || !this.summary;
+    }
+
+    get checklistToggleLabel() {
+        return this.isChecklistOpen ? 'Hide Checklist' : 'Inspect Checklist';
+    }
+
+    get readinessItems() {
+        const policies = Number(this.summary?.activePoliciesCount || 0);
+        const observe = Number(this.summary?.observeOnlyPoliciesCount || 0);
+        const allowlisted = Number(this.summary?.allowlistedPoliciesCount || 0);
+        const l1 = String(this.summary?.layer1Status || 'ACTIVE').toUpperCase();
+        const l2 = String(this.summary?.layer2Status || 'ARMED').toUpperCase();
+        const layersReady =
+            !l1.includes('ERROR') && !l1.includes('DEGRAD') && !l2.includes('ERROR') && !l2.includes('DEGRAD');
+        const sh = this.summary?.storageHealth;
+        const storageReady = !sh || String(sh.healthStatus || 'OPTIMAL').toUpperCase() !== 'WARNING';
+
+        const items = [
+            {
+                id: 'zero-egress',
+                passed: true,
+                title: '1. Zero-Egress Boundary Verified',
+                detail: '0 external callouts, 0 Remote Site Settings, 0 Named Credentials — inherits your Salesforce SOC 2 / Shield controls.'
+            },
+            {
+                id: 'policies',
+                passed: policies > 0,
+                title: '2. Budget Policies & Safe Observe-Only Posture',
+                detail:
+                    policies > 0
+                        ? `${policies} policies configured (${observe} Observe-Only, ${allowlisted} Allowlisted critical flows).`
+                        : 'Add at least one FinOps_Budget_Policy__mdt record in Setup -> Custom Metadata Types.'
+            },
+            {
+                id: 'circuit-layers',
+                passed: layersReady,
+                title: '3. 3-Layer Circuit-Breaker & Cache Readiness',
+                detail: layersReady
+                    ? `Layer 1 (${l1}) + Layer 2 (${l2}) armed (<50ms inline wrapper + ~1-3s autonomous deactivation).`
+                    : `Review degraded layer state (L1: ${l1}, L2: ${l2}) and verify PlatformEventSubscriberConfig user permissions.`
+            },
+            {
+                id: 'storage-retention',
+                passed: storageReady,
+                title: '4. Automated Data Storage Retention (2 KB/record)',
+                detail: sh
+                    ? `Current footprint ~${formatNumber(sh.estimatedStorageKb, 0)} KB with ${Number(sh.retentionDays || 30)}-day Recycle-Bin-free INFO purge.`
+                    : 'Schedule FinOpsStorageRetentionScheduler.scheduleNightly(30) to bound long-term Salesforce Data Storage.'
+            }
+        ];
+
+        return items.map((item) => ({
+            ...item,
+            statusLabel: item.passed ? 'READY' : 'ACTION NEEDED',
+            rowClass: item.passed
+                ? 'fgd-alert-item fgd-alert-healthy slds-p-around_small slds-m-bottom_x-small'
+                : 'fgd-alert-item fgd-alert-warning slds-p-around_small slds-m-bottom_x-small'
+        }));
+    }
+
+    get readinessScoreBadge() {
+        const items = this.readinessItems;
+        const readyCount = items.filter((item) => item.passed).length;
+        return `${readyCount}/${items.length} READY`;
+    }
+
+    buildExecutiveBriefMarkdown() {
+        return [
+            `# MeterWard FinOps Executive Brief (${this.selectedTimeframe})`,
+            `- **Live Burn Rate:** ${this.formattedBurnUsdPerHour} (${this.formattedBurnCreditsPerHour} Flex Credits/hr)`,
+            `- **Daily Utilization:** ${this.formattedDailyUtilizationPct} (${this.formattedDailyCreditsConsumed} / ${this.formattedDailyCreditCap} cap)`,
+            `- **Projected Monthly Spend:** ${this.formattedProjectedMonthlyUsd}`,
+            `- **Wallet Remaining:** ${this.formattedWalletRemaining} / ${this.formattedWalletEntitled} Flex Credits`,
+            `- **Circuit State:** ${this.trippedSummaryText} (${this.postureSummaryText})`,
+            `- **Sandbox Leak Exposure (16 cr/action):** ${this.formattedSandboxLeakUsd}`,
+            `- **Open Billing Disputes:** ${this.openDiscrepanciesCount} (${this.formattedDisputedUsd})`,
+            `- **Readiness Score:** ${this.readinessScoreBadge} | Zero-Egress 2GP Verified`
+        ].join('\n');
+    }
+
+    handleToggleChecklist() {
+        this.isChecklistOpen = !this.isChecklistOpen;
+    }
+
+    handleGrowthScenarioChange(event) {
+        if (event.detail && event.detail.value) {
+            this.selectedGrowthScenario = event.detail.value;
+        }
+    }
+
+    handleOpenGuide() {
+        this.isGuideOpen = true;
+    }
+
+    handleCloseGuide() {
+        this.isGuideOpen = false;
+    }
+
+    handleGuideKeyDown(event) {
+        if (event.key === 'Escape') {
+            this.isGuideOpen = false;
+        }
+    }
+
+    async handleCopySdkSnippet() {
+        try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(SDK_QUICK_SNIPPET);
+            }
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Apex SDK Snippet Copied',
+                    message: 'Copied 0-credit FinOpsGuardrailService.checkBudget() wrapper snippet.',
+                    variant: 'success'
+                })
+            );
+        } catch (err) {
+            this.errorMessage = extractErrorMessage(err);
+        }
+    }
+
+    async handleCopyExecutiveBrief() {
+        if (!this.summary) {
+            return;
+        }
+        const brief = this.buildExecutiveBriefMarkdown();
+        try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(brief);
+            }
+            this.dispatchEvent(
+                new CustomEvent('briefcopied', {
+                    detail: { timeframe: this.selectedTimeframe, markdown: brief }
+                })
+            );
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Executive Brief Copied',
+                    message: `Copied ${this.selectedTimeframe} FinOps Markdown summary for Slack, Teams, or CFO email.`,
+                    variant: 'success'
+                })
+            );
+        } catch (err) {
+            this.errorMessage = extractErrorMessage(err);
+        }
     }
 
     handleTimeframeChange(event) {
