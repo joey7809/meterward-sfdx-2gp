@@ -1,0 +1,17 @@
+
+> meterward-sfdx-2gp@2.5.0 test:unit:coverage
+> sfdx-lwc-jest --coverage
+
+-----------------------------|---------|----------|---------|---------|-------------------
+File                         | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+-----------------------------|---------|----------|---------|---------|-------------------
+All files                    |   99.39 |    97.62 |     100 |   99.83 |                   
+ agentCircuitBreakerCard     |     100 |    98.66 |     100 |     100 |                   
+  agentCircuitBreakerCard.js |     100 |    98.66 |     100 |     100 | 139               
+ cfoChargebackMatrix         |     100 |    98.19 |     100 |     100 |                   
+  cfoChargebackMatrix.js     |     100 |    98.19 |     100 |     100 | 29,48             
+ finOpsCommandCenter         |   99.14 |    97.29 |     100 |   99.55 |                   
+  finOpsCommandCenter.js     |   99.14 |    97.29 |     100 |   99.55 | 514               
+ invoiceDisputeAuditor       |   98.75 |    96.73 |     100 |     100 |                   
+  invoiceDisputeAuditor.js   |   98.75 |    96.73 |     100 |     100 | 35,318,324        
+-----------------------------|---------|----------|---------|---------|-------------------

@@ -1,0 +1,11 @@
+
+> meterward-sfdx-2gp@2.5.0 lint:slds
+> slds-linter lint force-app/main/default/lwc
+
+ℹ Starting lint process...
+ℹ Total style files: 4
+ℹ Total component files: 4
+
+✓ No SLDS Violations found.
+
+✓ Linting completed in 4.53 seconds.

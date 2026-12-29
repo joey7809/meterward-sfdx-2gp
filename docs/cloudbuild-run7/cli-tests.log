@@ -1,0 +1,17 @@
+
+> meterward-sfdx-2gp@2.5.0 test:cli
+> node scripts/test-cli-tools.mjs
+
+=== MeterWard CLI Automated Test Suite ===
+  PASS  Zero-Egress Static Verification on both CLI tools (no http/https/net/tls/fetch)
+  PASS  sf-credit-leak-scanner --demo generates valid self-contained HTML & JSON without C29 leaks
+  PASS  sf-credit-leak-scanner --project-dir handles clean repo, leaky repo, and malformed XML gracefully
+  PASS  sf-credit-leak-scanner handles empty directory without crashing
+  PASS  cicd-credit-diff PASSES cleanly on MeterWard force-app directory
+  PASS  cicd-credit-diff BLOCKS leaky unguarded Prompt loop & 10x Trigger Cascade fixture
+  PASS  Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs
+  PASS  Red-Team regressions: cicd-credit-diff blocks comment exempt bypass, rejects bad git ref, and accepts checkBudgetBulk
+  PASS  HTML Executive Report XSS escaping, SLDS 2 / Apple typography, print CSS, and zero external assets
+  PASS  cicd-credit-diff DataStream, GenAiFunction, PromptTemplate, XML comments, and --strict mode checks
+
+CLI Suite Result: 10 passed, 0 failed

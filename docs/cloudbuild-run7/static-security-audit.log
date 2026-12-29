@@ -1,0 +1,14 @@
+
+> meterward-sfdx-2gp@2.5.0 security:audit
+> node scripts/static-security-audit.mjs
+
+=== MeterWard Static Security & AppExchange Pre-Flight Audit ===
+  [CHECK] Zero-Egress Native (0 callouts / 0 egress metadata): PASS
+  [CHECK] Zero Hardcoded Secrets & SessionId Leaks: PASS
+  [CHECK] Explicit with/inherited sharing (36 prod classes): PASS
+  [CHECK] Least-Privilege PermissionSets (3 sets): PASS
+  [CHECK] Safe-by-Default Observe-Only Policies (3 CMDT): PASS
+  [CHECK] Metadata XML Structural Integrity (171 files): PASS
+  [CHECK] Brand Hygiene (MeterWard, 0 residual C29): PASS
+
+AUDIT PASSED: 0 violations across 238 files.
