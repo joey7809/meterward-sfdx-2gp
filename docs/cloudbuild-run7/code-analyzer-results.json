@@ -1,0 +1,965 @@
+{
+  "runDir": "/workspace/",
+  "violationCounts": {
+    "total": 42,
+    "sev1": 0,
+    "sev2": 0,
+    "sev3": 29,
+    "sev4": 13,
+    "sev5": 0
+  },
+  "versions": {
+    "code-analyzer": "0.54.0",
+    "retire-js": "0.40.0",
+    "regex": "0.41.0",
+    "eslint": "0.48.0",
+    "flow": "0.42.0",
+    "pmd": "0.48.0",
+    "sfge": "0.26.0"
+  },
+  "violations": [
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 33,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 56,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 76,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 60,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 39,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 21,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 27,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 15,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 64,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 45,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 52,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 72,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "MissingDescription",
+      "engine": "flow",
+      "severity": 4,
+      "tags": [
+        "CodeStyle",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/flows/MeterWard_Budget_Check_Subflow.flow-meta.xml",
+          "startLine": 68,
+          "startColumn": 1
+        }
+      ],
+      "message": "An element contains a label that is missing a description. Document all elements with labels to make the flow comprehensible to future maintainers.",
+      "resources": []
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/BotActivationResult.cls",
+          "startLine": 7,
+          "startColumn": 48,
+          "endLine": 7,
+          "endColumn": 52
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/DigitalWalletTelemetryService.cls",
+          "startLine": 62,
+          "startColumn": 68,
+          "endLine": 62,
+          "endColumn": 72
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/DigitalWalletTelemetryService.cls",
+          "startLine": 82,
+          "startColumn": 54,
+          "endLine": 82,
+          "endColumn": 58
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 77,
+          "startColumn": 56,
+          "endLine": 77,
+          "endColumn": 60
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 79,
+          "startColumn": 63,
+          "endLine": 79,
+          "endColumn": 67
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "ExcessivePublicCount",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 87,
+          "startColumn": 12,
+          "endLine": 138,
+          "endColumn": 6
+        }
+      ],
+      "message": "The class CommandCenterSummary has 25 public methods, attributes, and properties (limit: 20)",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#excessivepubliccount"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 101,
+          "startColumn": 63,
+          "endLine": 101,
+          "endColumn": 67
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "ExcessivePublicCount",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 143,
+          "startColumn": 12,
+          "endLine": 186,
+          "endColumn": 6
+        }
+      ],
+      "message": "The class AgentCircuitCard has 21 public methods, attributes, and properties (limit: 20)",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#excessivepubliccount"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 155,
+          "startColumn": 60,
+          "endLine": 155,
+          "endColumn": 64
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 157,
+          "startColumn": 58,
+          "endLine": 157,
+          "endColumn": 62
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 161,
+          "startColumn": 54,
+          "endLine": 161,
+          "endColumn": 58
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 185,
+          "startColumn": 64,
+          "endLine": 185,
+          "endColumn": 68
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsCommandController.cls",
+          "startLine": 193,
+          "startColumn": 52,
+          "endLine": 193,
+          "endColumn": 56
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsGuardrailService.cls",
+          "startLine": 74,
+          "startColumn": 52,
+          "endLine": 74,
+          "endColumn": 56
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsGuardrailService.cls",
+          "startLine": 106,
+          "startColumn": 59,
+          "endLine": 106,
+          "endColumn": 63
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/FinOpsGuardrailService.cls",
+          "startLine": 122,
+          "startColumn": 58,
+          "endLine": 122,
+          "endColumn": 62
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/InvoiceDisputeAuditService.cls",
+          "startLine": 49,
+          "startColumn": 69,
+          "endLine": 49,
+          "endColumn": 73
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "AvoidBooleanMethodParameters",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "Recommended",
+        "Design",
+        "Apex"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/classes/InvoiceDisputeAuditService.cls",
+          "startLine": 128,
+          "startColumn": 9,
+          "endLine": 128,
+          "endColumn": 30
+        }
+      ],
+      "message": "Avoid Boolean method parameters",
+      "resources": [
+        "https://docs.pmd-code.org/pmd-doc-7.29.0/pmd_rules_apex_design.html#avoidbooleanmethodparameters"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Audit_Log__c/fields/Credit_Cap__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 10,
+          "endColumn": 14
+        }
+      ],
+      "message": "Credit_Cap__c is a potential auth token in a custom object: FinOps_Audit_Log__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Audit_Log__c/fields/Credits_Observed__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 10,
+          "endColumn": 14
+        }
+      ],
+      "message": "Credits_Observed__c is a potential auth token in a custom object: FinOps_Audit_Log__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Budget_Policy__mdt/fields/Daily_Credit_Cap__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 11,
+          "endColumn": 14
+        }
+      ],
+      "message": "Daily_Credit_Cap__c is a potential auth token in the object: FinOps_Budget_Policy__mdt with public visibility",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Chargeback_Snapshot__c/fields/Focus_Export_Key__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 11,
+          "endColumn": 14
+        }
+      ],
+      "message": "Focus_Export_Key__c is a potential auth token in a custom object: FinOps_Chargeback_Snapshot__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Chargeback_Snapshot__c/fields/Total_Flex_Credits__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 10,
+          "endColumn": 14
+        }
+      ],
+      "message": "Total_Flex_Credits__c is a potential auth token in a custom object: FinOps_Chargeback_Snapshot__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Circuit_State__c/fields/Daily_Credits_Snapshot__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 12,
+          "endColumn": 14
+        }
+      ],
+      "message": "Daily_Credits_Snapshot__c is a potential auth token in the object: FinOps_Circuit_State__c with public visibility",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Invoice_Discrepancy__c/fields/Billed_Credits__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 10,
+          "endColumn": 14
+        }
+      ],
+      "message": "Billed_Credits__c is a potential auth token in a custom object: FinOps_Invoice_Discrepancy__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Invoice_Discrepancy__c/fields/Contracted_Credits__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 10,
+          "endColumn": 14
+        }
+      ],
+      "message": "Contracted_Credits__c is a potential auth token in a custom object: FinOps_Invoice_Discrepancy__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Invoice_Discrepancy__c/fields/Evidence_Hash__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 9,
+          "endColumn": 14
+        }
+      ],
+      "message": "Evidence_Hash__c is a potential auth token in a custom object: FinOps_Invoice_Discrepancy__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/FinOps_Invoice_Discrepancy__c/fields/Variance_Credits__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 10,
+          "endColumn": 14
+        }
+      ],
+      "message": "Variance_Credits__c is a potential auth token in a custom object: FinOps_Invoice_Discrepancy__c",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    },
+    {
+      "rule": "ProtectSensitiveData",
+      "engine": "pmd",
+      "severity": 3,
+      "tags": [
+        "AppExchange",
+        "Security",
+        "XML"
+      ],
+      "primaryLocationIndex": 0,
+      "locations": [
+        {
+          "file": "force-app/main/default/objects/Flex_Credit_Rate_Card__mdt/fields/Credits_Per_Unit__c.field-meta.xml",
+          "startLine": 1,
+          "startColumn": 1,
+          "endLine": 11,
+          "endColumn": 14
+        }
+      ],
+      "message": "Credits_Per_Unit__c is a potential auth token in the object: Flex_Credit_Rate_Card__mdt with public visibility",
+      "resources": [
+        "https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/rules-pmd-appexchange.html#protectsensitivedata"
+      ]
+    }
+  ]
+}
