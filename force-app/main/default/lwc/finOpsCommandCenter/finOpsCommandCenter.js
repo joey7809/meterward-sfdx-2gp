@@ -3,6 +3,7 @@ import { refreshApex } from '@salesforce/apex';
 import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import getCommandCenterSummary from '@salesforce/apex/FinOpsCommandController.getCommandCenterSummary';
 import getAgentCircuitCards from '@salesforce/apex/FinOpsCommandController.getAgentCircuitCards';
+import runStoragePurgeNow from '@salesforce/apex/FinOpsCommandController.runStoragePurgeNow';
 
 const TIMEFRAME_OPTIONS = [
     { label: 'Last 24 Hours', value: '24H' },
@@ -50,6 +51,7 @@ export default class FinOpsCommandCenter extends LightningElement {
     agentCards = [];
     errorMessage = '';
     isLoading = true;
+    isPurging = false;
 
     wiredSummaryResult;
     wiredAgentsResult;
@@ -152,6 +154,52 @@ export default class FinOpsCommandCenter extends LightningElement {
         return formatUsd(this.summary?.disputedAmountUsd);
     }
 
+    get postureSummaryText() {
+        const observe = Number(this.summary?.observeOnlyPoliciesCount || 0);
+        const allowlisted = Number(this.summary?.allowlistedPoliciesCount || 0);
+        return `Observe-Only: ${observe} | Allowlisted: ${allowlisted}`;
+    }
+
+    get hasSandboxLeak() {
+        return Boolean(
+            this.summary?.sandboxOrgDetected || Number(this.summary?.sandboxCreditsConsumed || 0) > 0
+        );
+    }
+
+    get sandboxLeakMessage() {
+        const cr = formatNumber(this.summary?.sandboxCreditsConsumed, 0);
+        return this.summary?.sandboxOrgDetected
+            ? `Sandbox org auto-detected via zero-SOQL DomainParser. ${cr} Flex Credits drawn from production pool in ${this.selectedTimeframe}.`
+            : `${cr} Sandbox Flex Credits drained production pool in ${this.selectedTimeframe} (blind in native Digital Wallet).`;
+    }
+
+    get formattedSandboxLeakUsd() {
+        const credits = Number(this.summary?.sandboxCreditsConsumed || 0);
+        return formatUsd(credits * 0.005);
+    }
+
+    get hasStorageHealth() {
+        return Boolean(this.summary?.storageHealth);
+    }
+
+    get storageStatusLabel() {
+        return this.summary?.storageHealth?.healthStatus || 'OPTIMAL';
+    }
+
+    get canRunStoragePurge() {
+        return this.summary?.storageHealth?.canRunStoragePurge !== false;
+    }
+
+    get storageSummaryText() {
+        const sh = this.summary?.storageHealth;
+        if (!sh) return '';
+        const kb = formatNumber(sh.estimatedStorageKb, 0);
+        const rows = formatNumber(sh.totalRecordsCount, 0);
+        const suffix = sh.countCapped ? '+' : '';
+        const days = Number(sh.retentionDays || 30);
+        return `Footprint: ~${kb} KB across ${rows}${suffix} records | INFO retention: ${days}d (Recycle-Bin-free purge) | Governance logs: 365d`;
+    }
+
     get circuitLayers() {
         const l1 = this.summary?.layer1Status || 'ACTIVE';
         const l2 = this.summary?.layer2Status || 'ARMED';
@@ -242,7 +290,11 @@ export default class FinOpsCommandCenter extends LightningElement {
     }
 
     handleTimeframeChange(event) {
-        this.selectedTimeframe = event.detail.value;
+        const nextFrame = event.detail.value;
+        if (!nextFrame || nextFrame === this.selectedTimeframe) {
+            return;
+        }
+        this.selectedTimeframe = nextFrame;
         this.isLoading = true;
     }
 
@@ -273,5 +325,32 @@ export default class FinOpsCommandCenter extends LightningElement {
 
     async handleChildCircuitAction() {
         await this.handleRefresh();
+    }
+
+    async handleRunStoragePurge() {
+        this.isPurging = true;
+        try {
+            const days = Number(this.summary?.storageHealth?.retentionDays || 30);
+            await runStoragePurgeNow({ retentionDays: days });
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Storage Retention Purge Queued',
+                    message: `Pruning INFO telemetry older than ${days} days (Recycle Bin emptied automatically).`,
+                    variant: 'success'
+                })
+            );
+            await this.handleRefresh();
+        } catch (err) {
+            this.errorMessage = extractErrorMessage(err);
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Storage Purge Failed',
+                    message: this.errorMessage,
+                    variant: 'error'
+                })
+            );
+        } finally {
+            this.isPurging = false;
+        }
     }
 }

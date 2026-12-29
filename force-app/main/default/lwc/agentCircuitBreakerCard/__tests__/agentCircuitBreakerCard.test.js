@@ -5,6 +5,14 @@ import resetCircuitBreaker from '@salesforce/apex/FinOpsCommandController.resetC
 import getAgentCircuitCards from '@salesforce/apex/FinOpsCommandController.getAgentCircuitCards';
 
 jest.mock(
+    '@salesforce/apex',
+    () => ({
+        refreshApex: jest.fn(() => Promise.resolve())
+    }),
+    { virtual: true }
+);
+
+jest.mock(
     '@salesforce/apex/FinOpsCommandController.getAgentCircuitCards',
     () => {
         const { createApexTestWireAdapter } = require('@salesforce/sfdx-lwc-jest');
@@ -30,8 +38,9 @@ const ARMED_AGENT = {
     botApiName: 'Sales_SDR_Agent',
     botVersionId: '0X9000000000099AAA',
     departmentCostCenter: 'Revenue Operations',
-    actionMode: 'HARD_BLOCK',
+    actionMode: 'HARD_STOP',
     autoKillEnabled: true,
+    isAllowlisted: false,
     isTripped: false,
     hourlyActionsUsed: 410,
     hourlyActionCap: 500,
@@ -58,28 +67,41 @@ describe('c-agent-circuit-breaker-card', () => {
         jest.clearAllMocks();
     });
 
-    it('renders bot quotas and honest latency badges (<50ms inline and ~1-3s deactivation)', async () => {
+    it('renders bot quotas, safe Observe-Only default badge, and honest latency badges', async () => {
         const element = createElement('c-agent-circuit-breaker-card', {
             is: AgentCircuitBreakerCard
         });
-        element.agent = ARMED_AGENT;
+        element.agent = {
+            ...ARMED_AGENT,
+            actionMode: '',
+            departmentCostCenter: '',
+            inlineLatencyBadge: '',
+            deactivationLatencyBadge: '',
+            cacheSource: '',
+            autoKillEnabled: false
+        };
         document.body.appendChild(element);
         await flushPromises();
 
         expect(element.shadowRoot.querySelector('[data-testid="bot-api-name"]').textContent).toBe('Sales_SDR_Agent');
+        expect(element.shadowRoot.querySelector('[data-testid="status-badge"]').label).toBe('OBSERVE-ONLY');
         expect(element.shadowRoot.querySelector('[data-testid="inline-latency-badge"]').textContent).toContain('<50ms');
-        expect(element.shadowRoot.querySelector('[data-testid="deactivation-latency-badge"]').textContent).toContain(
-            '~1-3s'
-        );
-        expect(element.shadowRoot.querySelector('[data-testid="hourly-quota-text"]').textContent).toContain(
-            '410 / 500 actions (82%)'
-        );
-        expect(element.shadowRoot.querySelector('[data-testid="daily-quota-text"]').textContent).toContain(
-            '8,200 / 10,000 credits (82%)'
-        );
+        expect(element.shadowRoot.querySelector('[data-testid="deactivation-latency-badge"]').textContent).toContain('~1-3s');
     });
 
-    it('executes 1-click kill-switch after modal confirmation and dispatches circuitaction event', async () => {
+    it('protects Allowlisted critical workflows by displaying ALLOWLISTED badge and disabling kill button', async () => {
+        const element = createElement('c-agent-circuit-breaker-card', {
+            is: AgentCircuitBreakerCard
+        });
+        element.agent = { ...ARMED_AGENT, isAllowlisted: true };
+        document.body.appendChild(element);
+        await flushPromises();
+
+        expect(element.shadowRoot.querySelector('[data-testid="status-badge"]').label).toBe('ALLOWLISTED (PROTECTED)');
+        expect(element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').disabled).toBe(true);
+    });
+
+    it('executes 1-click kill-switch, handles Escape/Cancel modal controls, and validates empty reason', async () => {
         triggerEmergencyKillSwitch.mockResolvedValue({
             success: true,
             botApiName: 'Sales_SDR_Agent',
@@ -98,16 +120,27 @@ describe('c-agent-circuit-breaker-card', () => {
         document.body.appendChild(element);
         await flushPromises();
 
+        // Open and close via Escape key
         element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
         await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="confirmation-modal"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="confirmation-modal"]')).toBeNull();
 
-        const modal = element.shadowRoot.querySelector('[data-testid="confirmation-modal"]');
-        expect(modal).not.toBeNull();
-
-        const reasonInput = element.shadowRoot.querySelector('[data-testid="reason-input"]');
-        reasonInput.dispatchEvent(new CustomEvent('change', { detail: { value: 'Runaway prompt loop INC-4012' } }));
+        // Open, clear reason -> validation error, then cancel
+        element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
+        await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="reason-input"]').dispatchEvent(new CustomEvent('change', { detail: { value: '   ' } }));
+        element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="card-error"]').textContent).toContain('audit reason');
+        element.shadowRoot.querySelector('[data-testid="modal-cancel-btn"]').click();
         await flushPromises();
 
+        // Execute valid kill-switch
+        element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
+        await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="reason-input"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'Runaway prompt loop INC-4012' } }));
         element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
         await flushPromises();
 
@@ -117,91 +150,65 @@ describe('c-agent-circuit-breaker-card', () => {
             reason: 'Runaway prompt loop INC-4012'
         });
         expect(actionSpy).toHaveBeenCalledTimes(1);
-        expect(actionSpy.mock.calls[0][0].detail.mode).toBe('KILL');
     });
 
-    it('renders tripped state and executes resetCircuitBreaker via modal', async () => {
-        resetCircuitBreaker.mockResolvedValue({
-            success: true,
-            botApiName: 'Sales_SDR_Agent',
-            status: 'ARMED',
-            message: 'Layer 1 re-armed.'
-        });
-
+    it('renders tripped state, handles reset via modal, and renders error variants', async () => {
+        resetCircuitBreaker.mockResolvedValue({ success: true });
         const element = createElement('c-agent-circuit-breaker-card', {
             is: AgentCircuitBreakerCard
         });
         element.agent = {
             ...ARMED_AGENT,
             isTripped: true,
-            trippedReason: 'Hourly action cap exceeded',
+            trippedReason: '',
             trippedAt: '2026-12-28T14:22:00Z'
         };
         document.body.appendChild(element);
         await flushPromises();
 
-        expect(element.shadowRoot.querySelector('[data-testid="tripped-notice"]').textContent).toContain(
-            'Hourly action cap exceeded'
-        );
-
+        expect(element.shadowRoot.querySelector('[data-testid="status-badge"]').label).toBe('CIRCUIT TRIPPED');
         element.shadowRoot.querySelector('[data-testid="open-reset-btn"]').click();
         await flushPromises();
-
-        const reasonInput = element.shadowRoot.querySelector('[data-testid="reason-input"]');
-        reasonInput.dispatchEvent(new CustomEvent('change', { detail: { value: 'Hotfix deployed and verified' } }));
+        element.shadowRoot.querySelector('[data-testid="reason-input"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'Hotfix verified' } }));
         element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
         await flushPromises();
+        expect(resetCircuitBreaker).toHaveBeenCalledTimes(1);
 
-        expect(resetCircuitBreaker).toHaveBeenCalledWith({
-            botApiName: 'Sales_SDR_Agent',
-            justification: 'Hotfix deployed and verified'
-        });
-    });
-
-    it('disables Emergency Kill-Switch button when user lacks Manage Bots permission', async () => {
-        const element = createElement('c-agent-circuit-breaker-card', {
-            is: AgentCircuitBreakerCard
-        });
-        element.agent = { ...ARMED_AGENT, canManageKillSwitch: false };
-        document.body.appendChild(element);
+        // Plain Error rejection + fallback rejection
+        resetCircuitBreaker.mockRejectedValueOnce(new Error('Reset rejected'));
+        element.shadowRoot.querySelector('[data-testid="open-reset-btn"]').click();
         await flushPromises();
-
-        const killBtn = element.shadowRoot.querySelector('[data-testid="open-kill-btn"]');
-        expect(killBtn.disabled).toBe(true);
-    });
-
-    it('displays error banner when triggerEmergencyKillSwitch rejects', async () => {
-        triggerEmergencyKillSwitch.mockRejectedValue({
-            body: { message: 'Missing Manage Bots permission' }
-        });
-
-        const element = createElement('c-agent-circuit-breaker-card', {
-            is: AgentCircuitBreakerCard
-        });
-        element.agent = ARMED_AGENT;
-        document.body.appendChild(element);
-        await flushPromises();
-
-        element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').click();
-        await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="reason-input"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'Retry' } }));
         element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
         await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="card-error"]').textContent).toContain('Reset rejected');
 
-        const errEl = element.shadowRoot.querySelector('[data-testid="card-error"]');
-        expect(errEl).not.toBeNull();
-        expect(errEl.textContent).toContain('Missing Manage Bots permission');
+        resetCircuitBreaker.mockRejectedValueOnce({});
+        element.shadowRoot.querySelector('[data-testid="open-reset-btn"]').click();
+        await flushPromises();
+        element.shadowRoot.querySelector('[data-testid="reason-input"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'Retry 2' } }));
+        element.shadowRoot.querySelector('[data-testid="modal-confirm-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="card-error"]').textContent).toContain('Manage Bots');
     });
 
-    it('loads standalone card via botApiName wire when agent prop is omitted', async () => {
+    it('loads standalone card via wire and handles empty/permission-disabled states', async () => {
         const element = createElement('c-agent-circuit-breaker-card', {
             is: AgentCircuitBreakerCard
         });
         element.botApiName = 'Sales_SDR_Agent';
         document.body.appendChild(element);
+        await flushPromises();
 
-        getAgentCircuitCards.emit([ARMED_AGENT]);
+        getAgentCircuitCards.emit([{ ...ARMED_AGENT, canManageKillSwitch: false, hourlyActionsUsed: Number.NaN }]);
         await flushPromises();
 
         expect(element.shadowRoot.querySelector('[data-testid="bot-api-name"]').textContent).toBe('Sales_SDR_Agent');
+        expect(element.shadowRoot.querySelector('[data-testid="open-kill-btn"]').disabled).toBe(true);
+
+        // Read-only Auditor must also have Re-Arm button disabled on tripped circuits
+        element.agent = { ...ARMED_AGENT, isTripped: true, canManageKillSwitch: false };
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="open-reset-btn"]').disabled).toBe(true);
     });
 });

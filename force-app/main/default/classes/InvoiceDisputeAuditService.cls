@@ -13,6 +13,7 @@
 public with sharing class InvoiceDisputeAuditService {
 
     public static final Decimal SANDBOX_CONTRACT_CREDITS = 16.0;
+    public static final Decimal SANDBOX_VOICE_CONTRACT_CREDITS = 24.0;
     public static final Decimal PROD_STANDARD_CREDITS = 20.0;
     public static final Decimal DEFAULT_CONTRACT_USD_PER_CREDIT = 0.005;
 
@@ -25,6 +26,7 @@ public with sharing class InvoiceDisputeAuditService {
         @AuraEnabled public String orderFormReference { get; set; }
         @AuraEnabled public Decimal contractedUsdPerCredit { get; set; }
         @AuraEnabled public Decimal sandboxCreditsPerAction { get; set; }
+        @AuraEnabled public Decimal sandboxVoiceCreditsPerAction { get; set; }
         @AuraEnabled public Decimal productionCreditsPerAction { get; set; }
         @AuraEnabled public Boolean cxiBundledWithAgentforce { get; set; }
 
@@ -32,6 +34,7 @@ public with sharing class InvoiceDisputeAuditService {
             this.orderFormReference = 'OF-DEFAULT-2026';
             this.contractedUsdPerCredit = DEFAULT_CONTRACT_USD_PER_CREDIT;
             this.sandboxCreditsPerAction = SANDBOX_CONTRACT_CREDITS;
+            this.sandboxVoiceCreditsPerAction = SANDBOX_VOICE_CONTRACT_CREDITS;
             this.productionCreditsPerAction = PROD_STANDARD_CREDITS;
             this.cxiBundledWithAgentforce = true;
         }
@@ -125,6 +128,15 @@ public with sharing class InvoiceDisputeAuditService {
         }
 
         OrderFormContract safeContract = (contract == null) ? new OrderFormContract() : contract;
+        Decimal safeUsdPerCredit = (safeContract.contractedUsdPerCredit == null || safeContract.contractedUsdPerCredit <= 0)
+            ? DEFAULT_CONTRACT_USD_PER_CREDIT
+            : safeContract.contractedUsdPerCredit;
+        Decimal safeSandboxStd = (safeContract.sandboxCreditsPerAction == null || safeContract.sandboxCreditsPerAction <= 0)
+            ? SANDBOX_CONTRACT_CREDITS
+            : safeContract.sandboxCreditsPerAction;
+        Decimal safeSandboxVoice = (safeContract.sandboxVoiceCreditsPerAction == null || safeContract.sandboxVoiceCreditsPerAction <= 0)
+            ? SANDBOX_VOICE_CONTRACT_CREDITS
+            : safeContract.sandboxVoiceCreditsPerAction;
         Datetime detectedNow = Datetime.now();
 
         // Index correlation windows to detect CXI / Data 360 + Agentforce double billing
@@ -146,13 +158,16 @@ public with sharing class InvoiceDisputeAuditService {
             Decimal actions = (row.actionCount == null || row.actionCount <= 0) ? 1 : row.actionCount;
             Decimal billedCredits = row.creditsConsumed == null ? 0 : row.creditsConsumed;
             Decimal billedRate = (row.billedUnitPriceUsd == null || row.billedUnitPriceUsd <= 0)
-                ? safeContract.contractedUsdPerCredit
+                ? safeUsdPerCredit
                 : row.billedUnitPriceUsd;
 
+            // Track already-claimed credits on this row so mutually overlapping rules never double-count
+            Decimal claimedVarianceCredits = 0;
+
             // Check 1: Billing Regression / Order Form Unit-Price Overcharge (e.g., March-July 2026 pattern)
-            if (billedRate > (safeContract.contractedUsdPerCredit * 1.01)) {
-                Decimal overchargeUsd = (billedCredits * (billedRate - safeContract.contractedUsdPerCredit)).setScale(2);
-                Decimal equivalentExcessCredits = (overchargeUsd / safeContract.contractedUsdPerCredit).setScale(4);
+            if (billedRate > (safeUsdPerCredit * 1.01)) {
+                Decimal overchargeUsd = (billedCredits * (billedRate - safeUsdPerCredit)).setScale(2);
+                Decimal equivalentExcessCredits = (overchargeUsd / safeUsdPerCredit).setScale(4);
                 discrepancies.add(buildDiscrepancyRecord(
                     auditPeriod,
                     'DATA360_REGRESSION',
@@ -165,60 +180,69 @@ public with sharing class InvoiceDisputeAuditService {
                     overchargeUsd,
                     safeContract.orderFormReference,
                     'Unit rate regression detected: billed at USD ' + billedRate.setScale(6)
-                        + '/credit vs Order Form USD ' + safeContract.contractedUsdPerCredit.setScale(6)
+                        + '/credit vs Order Form USD ' + safeUsdPerCredit.setScale(6)
                         + '/credit on ' + row.eventDate + ' (' + billedCredits.setScale(0) + ' credits).',
                     detectedNow
                 ));
             }
 
-            // Check 2: Sandbox Billed at Production Credit Rate (20 credits instead of 16 credits)
+            // Check 2: Sandbox Billed at Production Credit Rate (aware of 24-credit Voice vs 16-credit Standard)
             if (String.isNotBlank(row.environmentType)
-                && row.environmentType.toUpperCase().contains('SANDBOX')
-                && (billedCredits / actions) > (safeContract.sandboxCreditsPerAction + 0.5)) {
-                Decimal expectedCredits = (actions * safeContract.sandboxCreditsPerAction).setScale(4);
-                Decimal varianceCredits = (billedCredits - expectedCredits).setScale(4);
-                Decimal disputedUsd = (varianceCredits * safeContract.contractedUsdPerCredit).setScale(2);
-                discrepancies.add(buildDiscrepancyRecord(
-                    auditPeriod,
-                    'SANDBOX_BILLED_AS_PROD',
-                    disputedUsd >= 500 ? 'HIGH' : 'MEDIUM',
-                    row.resourceApiName,
-                    row.departmentCostCenter,
-                    expectedCredits,
-                    billedCredits,
-                    varianceCredits,
-                    disputedUsd,
-                    safeContract.orderFormReference,
-                    'Sandbox environment metered at ' + (billedCredits / actions).setScale(2)
-                        + ' credits/action vs contractual ' + safeContract.sandboxCreditsPerAction
-                        + ' credits/action across ' + actions.setScale(0) + ' sandbox executions.',
-                    detectedNow
-                ));
+                && row.environmentType.toUpperCase().contains('SANDBOX')) {
+                Boolean isVoiceRow = String.isNotBlank(row.actionType) && row.actionType.toUpperCase().contains('VOICE');
+                Decimal expectedPerAction = isVoiceRow ? safeSandboxVoice : safeSandboxStd;
+                if ((billedCredits / actions) > (expectedPerAction + 0.5)) {
+                    Decimal expectedCredits = (actions * expectedPerAction).setScale(4);
+                    Decimal varianceCredits = Math.max(0, billedCredits - expectedCredits - claimedVarianceCredits).setScale(4);
+                    if (varianceCredits > 0) {
+                        claimedVarianceCredits += varianceCredits;
+                        Decimal disputedUsd = (varianceCredits * safeUsdPerCredit).setScale(2);
+                        discrepancies.add(buildDiscrepancyRecord(
+                            auditPeriod,
+                            'SANDBOX_BILLED_AS_PROD',
+                            disputedUsd >= 500 ? 'HIGH' : 'MEDIUM',
+                            row.resourceApiName,
+                            row.departmentCostCenter,
+                            expectedCredits,
+                            billedCredits,
+                            varianceCredits,
+                            disputedUsd,
+                            safeContract.orderFormReference,
+                            'Sandbox environment metered at ' + (billedCredits / actions).setScale(2)
+                                + ' credits/action vs contractual ' + expectedPerAction
+                                + ' credits/action across ' + actions.setScale(0) + ' sandbox executions.',
+                            detectedNow
+                        ));
+                    }
+                }
             }
 
-            // Check 3: Trigger/Flow 10x Cascade Overcharge
+            // Check 3: Trigger/Flow 10x Cascade Overcharge (net of any Sandbox variance already claimed)
             if (row.triggeredDownstreamFlow == true
                 && String.isNotBlank(row.actionType)
                 && row.actionType.toUpperCase().contains('SIMPLE')
                 && (billedCredits / actions) >= 18.0) {
                 Decimal expectedCredits = (actions * 2.0).setScale(4);
-                Decimal varianceCredits = (billedCredits - expectedCredits).setScale(4);
-                Decimal disputedUsd = (varianceCredits * safeContract.contractedUsdPerCredit).setScale(2);
-                discrepancies.add(buildDiscrepancyRecord(
-                    auditPeriod,
-                    'TRIGGER_10X_OVERCHARGE',
-                    disputedUsd >= 1000 ? 'CRITICAL' : 'HIGH',
-                    row.resourceApiName,
-                    row.departmentCostCenter,
-                    expectedCredits,
-                    billedCredits,
-                    varianceCredits,
-                    disputedUsd,
-                    safeContract.orderFormReference,
-                    'Simple topic action escalated 10x (' + (billedCredits / actions).setScale(1)
-                        + ' credits/action) due to unguarded downstream Flow/Apex trigger.',
-                    detectedNow
-                ));
+                Decimal varianceCredits = Math.max(0, billedCredits - expectedCredits - claimedVarianceCredits).setScale(4);
+                if (varianceCredits > 0) {
+                    claimedVarianceCredits += varianceCredits;
+                    Decimal disputedUsd = (varianceCredits * safeUsdPerCredit).setScale(2);
+                    discrepancies.add(buildDiscrepancyRecord(
+                        auditPeriod,
+                        'TRIGGER_10X_OVERCHARGE',
+                        disputedUsd >= 1000 ? 'CRITICAL' : 'HIGH',
+                        row.resourceApiName,
+                        row.departmentCostCenter,
+                        expectedCredits,
+                        billedCredits,
+                        varianceCredits,
+                        disputedUsd,
+                        safeContract.orderFormReference,
+                        'Simple topic action escalated 10x (' + (billedCredits / actions).setScale(1)
+                            + ' credits/action) due to unguarded downstream Flow/Apex trigger.',
+                        detectedNow
+                    ));
+                }
             }
         }
 
@@ -255,7 +279,7 @@ public with sharing class InvoiceDisputeAuditService {
                 }
 
                 if (hasCxiMeter && hasAgentforceMeter && duplicateCredits > 0) {
-                    Decimal disputedUsd = (duplicateCredits * safeContract.contractedUsdPerCredit).setScale(2);
+                    Decimal disputedUsd = (duplicateCredits * safeUsdPerCredit).setScale(2);
                     discrepancies.add(buildDiscrepancyRecord(
                         auditPeriod,
                         'CXI_DOUBLE_BILLING',
@@ -309,6 +333,9 @@ public with sharing class InvoiceDisputeAuditService {
         List<FinOps_Invoice_Discrepancy__c> readableRecords = new List<FinOps_Invoice_Discrepancy__c>();
         for (SObject sobj : readDecision.getRecords()) {
             readableRecords.add((FinOps_Invoice_Discrepancy__c) sobj);
+        }
+        if (readableRecords.isEmpty()) {
+            throw new IllegalArgumentException('No accessible FinOps_Invoice_Discrepancy__c records found for the requested Ids.');
         }
 
         Decimal totalDisputedUsd = 0;

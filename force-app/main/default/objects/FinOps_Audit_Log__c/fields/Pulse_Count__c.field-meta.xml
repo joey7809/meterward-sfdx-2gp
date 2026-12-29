@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Pulse_Count__c</fullName>
+    <defaultValue>1</defaultValue>
+    <description>Number of Layer 1 usage pulses rolled up into this compact audit log row (prevents 2 KB/record storage bloat while keeping CFO action counts exact).</description>
+    <externalId>false</externalId>
+    <label>Aggregated Pulse Count</label>
+    <precision>10</precision>
+    <required>false</required>
+    <scale>0</scale>
+    <trackTrending>false</trackTrending>
+    <type>Number</type>
+    <unique>false</unique>
+</CustomField>

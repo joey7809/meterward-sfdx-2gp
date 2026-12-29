@@ -1,4 +1,4 @@
-name: MeterWard (C29) - Security Review, SLDS 2 & Credit-Diff CI
+name: MeterWard FinOps Guard — Security Review, SLDS 2 & Credit-Diff CI
 
 on:
   pull_request:
@@ -153,7 +153,7 @@ jobs:
           script: |
             const fs = require('fs');
             const body = fs.readFileSync('pr-credit-diff-report.md', 'utf8');
-            const marker = '<!-- c29-finops-credit-diff -->';
+            const marker = '<!-- meterward-finops-credit-diff -->';
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -208,7 +208,7 @@ jobs:
           SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
         run: |
           echo "$SFDX_AUTH_URL" > /tmp/sfdx_auth.txt
-          sf org login sfdx-url --sfdx-url-file /tmp/sfdx_auth.txt --alias c29-ci-org --set-default
+          sf org login sfdx-url --sfdx-url-file /tmp/sfdx_auth.txt --alias MeterWard-ci-org --set-default
           rm -f /tmp/sfdx_auth.txt
 
       - name: Validate Deploy (PR) or Deploy & RunLocalTests (main)
@@ -216,14 +216,14 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             sf project deploy start \
               --source-dir force-app \
-              --target-org c29-ci-org \
+              --target-org MeterWard-ci-org \
               --test-level RunLocalTests \
               --dry-run \
               --wait 20
           else
             sf project deploy start \
               --source-dir force-app \
-              --target-org c29-ci-org \
+              --target-org MeterWard-ci-org \
               --test-level RunLocalTests \
               --wait 20
           fi

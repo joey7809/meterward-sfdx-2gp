@@ -10,10 +10,17 @@ public with sharing class DefaultSqlQueryGateway implements ISqlQueryGateway {
     private static final String ACTION_SF_SQL_QUERY = 'sfsqlquery';
     private static final String ACTION_COMPUTE_CONSUMPTION = 'computeConsumption';
 
-    private static final List<String> FORBIDDEN_SQL_TOKENS = new List<String>{
-        ';', '--', '/*', '*/', ' UNION ', ' DROP ', ' DELETE ',
-        ' INSERT ', ' UPDATE ', ' ALTER ', ' TRUNCATE ', ' MERGE ', ' EXEC '
+    private static final List<String> FORBIDDEN_SQL_SYMBOLS = new List<String>{
+        ';', '--', '/*', '*/'
     };
+
+    private static final Pattern FORBIDDEN_SQL_KEYWORD_PATTERN = Pattern.compile(
+        '(?i)\\b(UNION|JOIN|DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|MERGE|EXEC|EXECUTE|INTO|CALL|GRANT|REVOKE)\\b'
+    );
+
+    private static final Pattern COMMA_JOIN_PATTERN = Pattern.compile(
+        '(?i)\\bFROM\\s+TENANTENRICHEDUSAGEEVENT__DLL\\s*,'
+    );
 
     /**
      * @description Custom security exception raised when a SQL query violates the read-only DLO allowlist.
@@ -109,13 +116,22 @@ public with sharing class DefaultSqlQueryGateway implements ISqlQueryGateway {
         if (!normalized.startsWith(' SELECT ')) {
             throw new SqlSecurityException('Only read-only SELECT statements are permitted.');
         }
+        if (normalized.indexOf('SELECT', 8) != -1) {
+            throw new SqlSecurityException('Subqueries and nested SELECT statements are prohibited.');
+        }
         if (!normalized.contains(' FROM ' + ALLOWED_TELEMETRY_DLO.toUpperCase() + ' ')) {
             throw new SqlSecurityException('Queries must target ' + ALLOWED_TELEMETRY_DLO + ' exclusively.');
         }
-        for (String forbidden : FORBIDDEN_SQL_TOKENS) {
-            if (normalized.contains(forbidden)) {
-                throw new SqlSecurityException('Forbidden SQL token detected: ' + forbidden.trim());
+        for (String symbol : FORBIDDEN_SQL_SYMBOLS) {
+            if (normalized.contains(symbol)) {
+                throw new SqlSecurityException('Forbidden SQL token detected: ' + symbol);
             }
+        }
+        if (FORBIDDEN_SQL_KEYWORD_PATTERN.matcher(normalized).find()) {
+            throw new SqlSecurityException('Forbidden SQL keyword (JOIN/UNION/DML/DDL) detected.');
+        }
+        if (COMMA_JOIN_PATTERN.matcher(normalized).find()) {
+            throw new SqlSecurityException('Comma joins against secondary tables are prohibited.');
         }
     }
 

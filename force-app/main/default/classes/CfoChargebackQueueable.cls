@@ -76,6 +76,7 @@ public with sharing class CfoChargebackQueueable implements Queueable {
 
         Map<String, FinOps_Budget_Policy__mdt> policiesByBot = loadPoliciesByBot();
         Map<String, CostCenterRollup> rollups = new Map<String, CostCenterRollup>();
+        Set<String> budgetedBots = new Set<String>();
 
         // 1. Primary forensic source: TenantEnrichedUsageEvent__dll via 0-credit SQL gateway
         List<DigitalWalletTelemetryService.TelemetryUsageRow> dloRows =
@@ -92,7 +93,7 @@ public with sharing class CfoChargebackQueueable implements Queueable {
                         : 'CC-0000-UNASSIGNED');
 
                 String key = costCenter + '|' + botName;
-                CostCenterRollup agg = getOrInitRollup(rollups, key, costCenter, botName, policy);
+                CostCenterRollup agg = getOrInitRollup(rollups, budgetedBots, key, costCenter, botName, policy);
                 agg.totalActions += (row.actionCount == null ? 0 : row.actionCount);
                 Decimal credits = (row.creditsConsumed == null ? 0 : row.creditsConsumed);
                 Decimal unitPrice = (row.billedUnitPriceUsd == null || row.billedUnitPriceUsd <= 0)
@@ -102,38 +103,42 @@ public with sharing class CfoChargebackQueueable implements Queueable {
                 agg.totalCostUsd += (credits * unitPrice);
             }
         } else if (Schema.sObjectType.FinOps_Audit_Log__c.isAccessible()) {
-            // 2. Day-1 Fallback when Data 360 DLO is not yet mapped: aggregate FinOps_Audit_Log__c in USER_MODE
+            // 2. Day-1 Fallback when Data 360 DLO is not yet mapped: AggregateResult over executed events ONLY
             Datetime startDt = Datetime.newInstanceGmt(periodStart.year(), periodStart.month(), periodStart.day(), 0, 0, 0);
-            Datetime endDt = Datetime.newInstanceGmt(periodEnd.year(), periodEnd.month(), periodEnd.day(), 23, 59, 59);
+            Date nextMonthStart = periodStart.addMonths(1);
+            Datetime nextMonthStartDt = Datetime.newInstanceGmt(nextMonthStart.year(), nextMonthStart.month(), nextMonthStart.day(), 0, 0, 0);
 
-            List<FinOps_Audit_Log__c> auditLogs = [
-                SELECT Bot_Api_Name__c, Department_Cost_Center__c, Credits_Observed__c, Estimated_Cost_USD__c
+            for (AggregateResult ar : [
+                SELECT Bot_Api_Name__c botName,
+                       Department_Cost_Center__c costCenter,
+                       SUM(Pulse_Count__c) totalPulses,
+                       COUNT(Id) rowCount,
+                       SUM(Credits_Observed__c) totalCr,
+                       SUM(Estimated_Cost_USD__c) totalUsd
                 FROM FinOps_Audit_Log__c
                 WHERE Occurred_At__c >= :startDt
-                  AND Occurred_At__c <= :endDt
-                  AND Event_Type__c IN ('GUARDRAIL_ALLOW', 'GUARDRAIL_THROTTLE', 'GUARDRAIL_BLOCK')
+                  AND Occurred_At__c < :nextMonthStartDt
+                  AND Event_Type__c IN ('GUARDRAIL_ALLOW', 'GUARDRAIL_ALLOWLIST_BYPASS')
                 WITH USER_MODE
-                LIMIT 10000
-            ];
-
-            SObjectAccessDecision readDecision = Security.stripInaccessible(AccessType.READABLE, auditLogs);
-            for (SObject sobj : readDecision.getRecords()) {
-                FinOps_Audit_Log__c logRec = (FinOps_Audit_Log__c) sobj;
-                String botName = String.isBlank(logRec.Bot_Api_Name__c) ? 'GENERAL_PLATFORM' : logRec.Bot_Api_Name__c.trim();
+                GROUP BY Bot_Api_Name__c, Department_Cost_Center__c
+            ]) {
+                String rawBot = (String) ar.get('botName');
+                String rawCc = (String) ar.get('costCenter');
+                String botName = String.isBlank(rawBot) ? 'GENERAL_PLATFORM' : rawBot.trim();
                 FinOps_Budget_Policy__mdt policy = policiesByBot.get(botName.toLowerCase());
-                String costCenter = String.isNotBlank(logRec.Department_Cost_Center__c)
-                    ? logRec.Department_Cost_Center__c.trim()
+                String costCenter = String.isNotBlank(rawCc)
+                    ? rawCc.trim()
                     : (policy != null && String.isNotBlank(policy.Department_Cost_Center__c)
                         ? policy.Department_Cost_Center__c
                         : 'CC-0000-UNASSIGNED');
 
                 String key = costCenter + '|' + botName;
-                CostCenterRollup agg = getOrInitRollup(rollups, key, costCenter, botName, policy);
-                agg.totalActions += 1;
-                Decimal credits = logRec.Credits_Observed__c == null ? 0 : logRec.Credits_Observed__c;
-                Decimal costUsd = logRec.Estimated_Cost_USD__c == null
-                    ? (credits * PAYGO_USD_PER_CREDIT)
-                    : logRec.Estimated_Cost_USD__c;
+                CostCenterRollup agg = getOrInitRollup(rollups, budgetedBots, key, costCenter, botName, policy);
+                Decimal pulses = ar.get('totalPulses') == null ? 0 : (Decimal) ar.get('totalPulses');
+                Decimal rowCnt = ar.get('rowCount') == null ? 0 : Decimal.valueOf((Integer) ar.get('rowCount'));
+                Decimal credits = ar.get('totalCr') == null ? 0 : (Decimal) ar.get('totalCr');
+                Decimal costUsd = ar.get('totalUsd') == null ? (credits * PAYGO_USD_PER_CREDIT) : (Decimal) ar.get('totalUsd');
+                agg.totalActions += (pulses > 0 ? pulses : rowCnt);
                 agg.totalCredits += credits;
                 agg.totalCostUsd += costUsd;
             }
@@ -299,6 +304,7 @@ public with sharing class CfoChargebackQueueable implements Queueable {
 
     private static CostCenterRollup getOrInitRollup(
         Map<String, CostCenterRollup> rollups,
+        Set<String> budgetedBots,
         String key,
         String costCenter,
         String botName,
@@ -312,9 +318,14 @@ public with sharing class CfoChargebackQueueable implements Queueable {
         created.costCenter = costCenter;
         created.businessUnit = deriveBusinessUnit(costCenter);
         created.botApiName = botName;
-        created.monthlyBudgetUsd = (policy != null && policy.Monthly_Budget_USD__c != null)
-            ? policy.Monthly_Budget_USD__c
-            : 5000.00;
+        String botKey = botName.toLowerCase();
+        // Assign a policy's monthly budget once per bot to avoid double-counting budgets across split cost centers
+        if (policy != null && policy.Monthly_Budget_USD__c != null && !budgetedBots.contains(botKey)) {
+            created.monthlyBudgetUsd = policy.Monthly_Budget_USD__c;
+            budgetedBots.add(botKey);
+        } else {
+            created.monthlyBudgetUsd = 0.00;
+        }
         rollups.put(key, created);
         return created;
     }

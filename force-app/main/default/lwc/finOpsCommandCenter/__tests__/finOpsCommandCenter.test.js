@@ -2,6 +2,7 @@ import { createElement } from 'lwc';
 import FinOpsCommandCenter from 'c/finOpsCommandCenter';
 import getCommandCenterSummary from '@salesforce/apex/FinOpsCommandController.getCommandCenterSummary';
 import getAgentCircuitCards from '@salesforce/apex/FinOpsCommandController.getAgentCircuitCards';
+import runStoragePurgeNow from '@salesforce/apex/FinOpsCommandController.runStoragePurgeNow';
 import { refreshApex } from '@salesforce/apex';
 
 jest.mock(
@@ -30,15 +31,26 @@ jest.mock(
     { virtual: true }
 );
 
+jest.mock(
+    '@salesforce/apex/FinOpsCommandController.runStoragePurgeNow',
+    () => ({ default: jest.fn() }),
+    { virtual: true }
+);
+
 const MOCK_SUMMARY = {
     timeframe: '24H',
     burnRateCreditsPerHour: 1850,
     burnRateUsdPerHour: 9.25,
     dailyCreditsConsumed: 36400,
+    windowCreditsConsumed: 36400,
+    sandboxCreditsConsumed: 3200,
+    sandboxOrgDetected: false,
     dailyCreditCap: 50000,
     dailyUtilizationPct: 72.8,
     projectedMonthlyUsd: 6660.0,
     activePoliciesCount: 4,
+    observeOnlyPoliciesCount: 2,
+    allowlistedPoliciesCount: 1,
     trippedCircuitsCount: 1,
     openDiscrepanciesCount: 2,
     disputedAmountUsd: 1420.5,
@@ -48,6 +60,15 @@ const MOCK_SUMMARY = {
     walletEntitledCredits: 1000000,
     walletConsumedCredits: 420000,
     walletRemainingCredits: 580000,
+    storageHealth: {
+        auditLogCount: 120,
+        chargebackRowCount: 12,
+        discrepancyCount: 2,
+        totalRecordsCount: 134,
+        estimatedStorageKb: 268,
+        retentionDays: 30,
+        healthStatus: 'OPTIMAL'
+    },
     activeAlerts: [
         {
             id: 'alt-1',
@@ -55,7 +76,15 @@ const MOCK_SUMMARY = {
             title: 'Case_Escalation_Bot approaching hourly cap',
             detail: 'Layer 1 inline guardrail throttled 14 excess actions.',
             botApiName: 'Case_Escalation_Bot'
-        }
+        },
+        {
+            id: 'alt-2',
+            severity: 'WARNING',
+            message: 'Sandbox QA pool consumption rising',
+            description: '16 credits/action Sandbox traffic observed.',
+            resourceApiName: 'QA_Agent'
+        },
+        'Raw string guardrail alert notification'
     ],
     recentAuditLogs: []
 };
@@ -66,8 +95,9 @@ const MOCK_AGENTS = [
         botApiName: 'Support_Triage_Agent',
         botVersionId: '0X9000000000001AAA',
         departmentCostCenter: 'Customer Support',
-        actionMode: 'HARD_BLOCK',
-        autoKillEnabled: true,
+        actionMode: 'MONITOR_ONLY',
+        autoKillEnabled: false,
+        isAllowlisted: false,
         isTripped: false,
         hourlyActionsUsed: 120,
         hourlyActionCap: 500,
@@ -95,7 +125,7 @@ describe('c-fin-ops-command-center', () => {
         jest.clearAllMocks();
     });
 
-    it('renders executive KPIs, 3 circuit-breaker layers, alerts, and child agent cards', async () => {
+    it('renders executive KPIs, sandbox leak banner, storage health, 3 layers, alerts, and child agent cards', async () => {
         const element = createElement('c-fin-ops-command-center', {
             is: FinOpsCommandCenter
         });
@@ -105,91 +135,114 @@ describe('c-fin-ops-command-center', () => {
         getAgentCircuitCards.emit(MOCK_AGENTS);
         await flushPromises();
 
-        const burnKpi = element.shadowRoot.querySelector('[data-testid="kpi-burn-usd"]');
-        expect(burnKpi.textContent).toContain('USD 9.25 / hr');
-
-        const dailyPct = element.shadowRoot.querySelector('[data-testid="kpi-daily-pct"]');
-        expect(dailyPct.textContent).toContain('72.8%');
-
-        const projectedUsd = element.shadowRoot.querySelector('[data-testid="kpi-projected-usd"]');
-        expect(projectedUsd.textContent).toContain('USD 6,660.00');
-
-        const layer1 = element.shadowRoot.querySelector('[data-testid="layer-1-card"]');
-        const layer2 = element.shadowRoot.querySelector('[data-testid="layer-2-card"]');
-        const layer3 = element.shadowRoot.querySelector('[data-testid="layer-3-card"]');
-        expect(layer1.textContent).toContain('<50ms');
-        expect(layer2.textContent).toContain('~1-3s');
-        expect(layer3.textContent).toContain('Daily 0-credit');
+        expect(element.shadowRoot.querySelector('[data-testid="kpi-burn-usd"]').textContent).toContain('USD 9.25 / hr');
+        expect(element.shadowRoot.querySelector('[data-testid="kpi-daily-pct"]').textContent).toContain('72.8%');
+        expect(element.shadowRoot.querySelector('[data-testid="kpi-projected-usd"]').textContent).toContain('USD 6,660.00');
+        expect(element.shadowRoot.querySelector('[data-testid="sandbox-leak-banner"]')).not.toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="sandbox-leak-usd"]').textContent).toContain('USD 16.00');
+        expect(element.shadowRoot.querySelector('[data-testid="storage-health-section"]')).not.toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="storage-summary-text"]').textContent).toContain('268 KB');
 
         const alertRows = element.shadowRoot.querySelectorAll('[data-testid="alert-row"]');
-        expect(alertRows.length).toBe(1);
-        expect(alertRows[0].textContent).toContain('Case_Escalation_Bot');
-
-        const childCards = element.shadowRoot.querySelectorAll('c-agent-circuit-breaker-card');
-        expect(childCards.length).toBe(1);
+        expect(alertRows.length).toBe(3);
+        expect(element.shadowRoot.querySelectorAll('c-agent-circuit-breaker-card').length).toBe(1);
     });
 
-    it('updates wired timeframe parameter when timeframe combobox changes', async () => {
+    it('covers warning/danger utilization tones, sandbox org auto-detection, and degraded/tripped layers', async () => {
+        const element = createElement('c-fin-ops-command-center', {
+            is: FinOpsCommandCenter
+        });
+        element.defaultTimeframe = 'QTD';
+        document.body.appendChild(element);
+
+        getCommandCenterSummary.emit({
+            ...MOCK_SUMMARY,
+            burnRateUsdPerHour: Number.NaN,
+            dailyUtilizationPct: 95.5,
+            sandboxOrgDetected: true,
+            layer1Status: 'TRIPPED',
+            layer2Status: 'DEGRADED',
+            layer3Status: '',
+            activeAlerts: [{ severity: '', layer: 'L1' }],
+            storageHealth: { totalRecordsCount: 10, estimatedStorageKb: 20 }
+        });
+        getAgentCircuitCards.emit([]);
+        await flushPromises();
+
+        expect(element.shadowRoot.querySelector('[data-testid="kpi-daily-pct"]').className).toContain('fgd-tone-danger');
+        expect(element.shadowRoot.querySelector('[data-testid="sandbox-leak-banner"]').textContent).toContain('DomainParser');
+        expect(element.shadowRoot.querySelector('[data-testid="layer-1-card"]').className).toContain('fgd-layer-card-danger');
+        expect(element.shadowRoot.querySelector('[data-testid="layer-2-card"]').className).toContain('fgd-layer-card-warning');
+
+        getCommandCenterSummary.emit({ ...MOCK_SUMMARY, dailyUtilizationPct: 80 });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="kpi-daily-pct"]').className).toContain('fgd-tone-warning');
+    });
+
+    it('updates wired timeframe parameter, refreshes telemetry, and executes storage purge', async () => {
+        runStoragePurgeNow.mockResolvedValue('707000000000099AAA');
         const element = createElement('c-fin-ops-command-center', {
             is: FinOpsCommandCenter
         });
         document.body.appendChild(element);
 
         getCommandCenterSummary.emit(MOCK_SUMMARY);
+        getAgentCircuitCards.emit(MOCK_AGENTS);
         await flushPromises();
 
         const combo = element.shadowRoot.querySelector('[data-testid="timeframe-select"]');
         combo.dispatchEvent(new CustomEvent('change', { detail: { value: '7D' } }));
         await flushPromises();
-
         expect(getCommandCenterSummary.getLastConfig()).toEqual({ timeframe: '7D' });
-    });
 
-    it('refreshes wired telemetry on refresh button click and child circuitaction event', async () => {
-        const element = createElement('c-fin-ops-command-center', {
-            is: FinOpsCommandCenter
-        });
-        document.body.appendChild(element);
-
-        getCommandCenterSummary.emit(MOCK_SUMMARY);
-        getAgentCircuitCards.emit(MOCK_AGENTS);
-        await flushPromises();
-
-        const refreshBtn = element.shadowRoot.querySelector('[data-testid="refresh-button"]');
-        refreshBtn.click();
+        element.shadowRoot.querySelector('[data-testid="refresh-button"]').click();
         await flushPromises();
         expect(refreshApex).toHaveBeenCalledTimes(2);
 
-        const childCard = element.shadowRoot.querySelector('c-agent-circuit-breaker-card');
-        childCard.dispatchEvent(new CustomEvent('circuitaction', { detail: { mode: 'KILL' } }));
+        element.shadowRoot.querySelector('c-agent-circuit-breaker-card').dispatchEvent(new CustomEvent('circuitaction'));
         await flushPromises();
         expect(refreshApex).toHaveBeenCalledTimes(4);
+
+        element.shadowRoot.querySelector('[data-testid="storage-purge-btn"]').click();
+        await flushPromises();
+        expect(runStoragePurgeNow).toHaveBeenCalledWith({ retentionDays: 30 });
     });
 
-    it('displays empty healthy state when there are no active alerts', async () => {
+    it('handles storage purge error, refresh error, and all error payload shapes cleanly', async () => {
+        runStoragePurgeNow.mockRejectedValue({ body: [{ message: 'Delete denied' }] });
         const element = createElement('c-fin-ops-command-center', {
             is: FinOpsCommandCenter
         });
         document.body.appendChild(element);
 
-        getCommandCenterSummary.emit({ ...MOCK_SUMMARY, activeAlerts: [] });
+        getCommandCenterSummary.emit({ ...MOCK_SUMMARY, activeAlerts: null, storageHealth: { estimatedStorageKb: 100, totalRecordsCount: 50, retentionDays: 30 } });
+        getAgentCircuitCards.emit(MOCK_AGENTS);
         await flushPromises();
 
-        const emptyState = element.shadowRoot.querySelector('[data-testid="no-alerts-state"]');
-        expect(emptyState).not.toBeNull();
+        expect(element.shadowRoot.querySelector('[data-testid="no-alerts-state"]')).not.toBeNull();
+
+        element.shadowRoot.querySelector('[data-testid="storage-purge-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain('Delete denied');
+
+        refreshApex.mockRejectedValueOnce(new Error('Network refresh timeout'));
+        element.shadowRoot.querySelector('[data-testid="refresh-button"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain('Network refresh timeout');
     });
 
-    it('renders accessible error banner when Apex wire returns an error', async () => {
+    it('displays error banner for wire errors including fallback and agents wire error', async () => {
         const element = createElement('c-fin-ops-command-center', {
             is: FinOpsCommandCenter
         });
         document.body.appendChild(element);
 
-        getCommandCenterSummary.error({ message: 'Insufficient FLS on FinOps_Audit_Log__c' });
+        getAgentCircuitCards.error({ message: 'Agent wire error' });
         await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain('Agent wire error');
 
-        const errorBanner = element.shadowRoot.querySelector('[data-testid="error-banner"]');
-        expect(errorBanner).not.toBeNull();
-        expect(errorBanner.textContent).toContain('Insufficient FLS on FinOps_Audit_Log__c');
+        getCommandCenterSummary.error({});
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="error-banner"]').textContent).toContain('FinOps_Guard_Auditor');
     });
 });

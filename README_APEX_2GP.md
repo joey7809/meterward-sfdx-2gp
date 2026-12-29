@@ -1,8 +1,8 @@
-# C29 FinOps Guard Core — Salesforce 2GP On-Platform Apex Package (v2 Anti-Sherlocking)
+# MeterWard FinOps Guard Core — Salesforce 2GP On-Platform Apex Package (v2 Anti-Sherlocking)
 
 **100% On-Platform • Zero-Egress • Zero-ECA • Zero Data Kit Dependency • API v65.0**
 
-C29 FinOps Guard Core is a pure Platform Second-Generation Managed Package (2GP, namespace placeholder `fgd`) that delivers sub-50ms inline Agentforce credit guardrails, automated Layer 2 bot deactivation, zero-credit Data 360 / Digital Wallet forensic telemetry, monthly CFO chargeback modeling (Flex Credits vs Profile Pricing vs AELA), and tamper-evident invoice dispute auditing — without sending a single byte outside the customer's Salesforce org.
+MeterWard FinOps Guard Core is a pure Platform Second-Generation Managed Package (2GP, namespace placeholder `fgd`) that delivers sub-50ms inline Agentforce credit guardrails, automated Layer 2 bot deactivation, zero-credit Data 360 / Digital Wallet forensic telemetry, monthly CFO chargeback modeling (Flex Credits vs Profile Pricing vs AELA), and tamper-evident invoice dispute auditing — without sending a single byte outside the customer's Salesforce org.
 
 ---
 
@@ -89,25 +89,25 @@ Add the **Apex Action** `FinOps Guardrail: Check Agent Budget` (`FinOpsGuardrail
 
 ```bash
 # 1. Create a 2GP Developer Scratch Org with Platform Cache enabled
-sf org create scratch -f config/project-scratch-def.json -a c29-dev -d -y 30
+sf org create scratch -f config/project-scratch-def.json -a MeterWard-dev -d -y 30
 
 # 2. Deploy source metadata and Apex classes
 # Note: In unmanaged scratch/Dev Edition testing before AppExchange certification,
 # if Partner Cache is not enabled on the test org, temporarily switch allocatedPartnerCapacity=0
 # and allocatedTrialCapacity=3 inside cachePartitions/FinOpsGuard.cachePartition-meta.xml.
-sf project deploy start -o c29-dev
+sf project deploy start -o MeterWard-dev
 
 # 3. Assign the FinOps Guard Admin permission set
-sf org assign permset -n FinOps_Guard_Admin -o c29-dev
+sf org assign permset -n FinOps_Guard_Admin -o MeterWard-dev
 
 # 4. Run full Apex test suite with code coverage (>90% real coverage)
-sf apex run test -n FinOpsGuardrailServiceTest,AgentKillSwitchQueueableTest,DigitalWalletTelemetryServiceTest,CfoChargebackAndAuditTest -r human -c -o c29-dev
+sf apex run test -n FinOpsGuardrailServiceTest,AgentKillSwitchQueueableTest,DigitalWalletTelemetryServiceTest,CfoChargebackAndAuditTest -r human -c -o MeterWard-dev
 
 # 5. Run Salesforce Code Analyzer v5 (USD 0/month local & CI Security Review gate)
 sf code-analyzer run --rule-selector AppExchange --rule-selector Recommended:Security --rule-selector sfge --output-file code-analyzer-report.html
 
 # 6. Create 2GP Managed Package Version (requires Dev Hub + namespace 'fgd' linked)
-sf package version create -p "C29 FinOps Guard Core" -x -c --wait 20
+sf package version create -p "MeterWard FinOps Guard Core" -x -c --wait 20
 ```
 
 ---

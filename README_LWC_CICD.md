@@ -1,4 +1,4 @@
-# C29 v2 — SLDS 2 / Cosmos LWC Suite, Jest Tests, Security Review CI/CD & Pre-Deploy Credit-Diff Gate
+# MeterWard v2 — SLDS 2 / Cosmos LWC Suite, Jest Tests, Security Review CI/CD & Pre-Deploy Credit-Diff Gate
 
 **Architecture:** 100% On-Platform Salesforce 2GP (`fgd` namespace placeholder, API `v65.0`, Zero-Egress — zero external callouts, zero Named Credentials, zero Remote Site Settings) + Pure Node.js Pre-Deploy CI/CD FinOps Gate (Anti-Sherlocking Moat #1).
 

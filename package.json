@@ -1,8 +1,8 @@
 {
-  "name": "c29-finops-guard-lwc-cicd",
-  "version": "2.0.0",
+  "name": "meterward-sfdx-2gp",
+  "version": "2.1.0",
   "private": true,
-  "description": "C29 v2 Agentforce & Data 360 FinOps Guard - SLDS 2 / Cosmos LWC Suite, Jest Tests, Security Review CI/CD & Pre-Deploy Credit-Diff Gate (100% On-Platform Zero-Egress)",
+  "description": "MeterWard FinOps Guard — Salesforce Agentforce & Data 360 Native 2GP Firewall, Storage Retention Engine, SLDS 2 LWC Suite, 60s MIT Scanner & Pre-Deploy CI/CD Credit-Diff Gate (100% Zero-Egress)",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -11,10 +11,14 @@
     "test:unit": "sfdx-lwc-jest",
     "test:unit:coverage": "sfdx-lwc-jest --coverage",
     "test:unit:watch": "sfdx-lwc-jest --watch",
-    "lint": "node -e \"process.env.ESLINT_USE_FLAT_CONFIG='false';require('child_process').execSync('npx eslint force-app/main/default/lwc',{stdio:'inherit'})\"",
+    "test:cli": "node scripts/test-cli-tools.mjs",
+    "security:audit": "node scripts/static-security-audit.mjs",
+    "lint": "eslint force-app/main/default/lwc scripts",
     "lint:slds": "slds-linter lint force-app/main/default/lwc",
+    "lint:slds:fix": "slds-linter lint force-app/main/default/lwc --fix",
     "finops:diff": "node scripts/cicd-credit-diff.mjs --dir force-app",
-    "finops:diff:samples": "node scripts/cicd-credit-diff.mjs --dir samples --output SAMPLE_PR_CREDIT_DIFF_REPORT.md"
+    "finops:diff:samples": "node scripts/cicd-credit-diff.mjs --dir samples --output SAMPLE_PR_CREDIT_DIFF_REPORT.md",
+    "finops:scan:demo": "node scripts/sf-credit-leak-scanner.mjs --demo --no-delay --out SAMPLE_CREDIT_LEAK_REPORT.html"
   },
   "devDependencies": {
     "@lwc/eslint-plugin-lwc": "^3.0.1",

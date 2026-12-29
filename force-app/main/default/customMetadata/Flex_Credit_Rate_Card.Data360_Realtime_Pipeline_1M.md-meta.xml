@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomMetadata xmlns="http://soap.sforce.com/2006/04/metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+    <label>Data360 Realtime Pipeline 1M</label>
+    <protected>false</protected>
+    <values>
+        <field>Action_Type__c</field>
+        <value xsi:type="xsd:string">DATA360_REALTIME_PIPELINE_1M</value>
+    </values>
+    <values>
+        <field>Credits_Per_Unit__c</field>
+        <value xsi:type="xsd:double">250000.0000</value>
+    </values>
+    <values>
+        <field>Unit_Price_USD__c</field>
+        <value xsi:type="xsd:double">0.005000</value>
+    </values>
+    <values>
+        <field>Trigger_Multiplier__c</field>
+        <value xsi:type="xsd:double">1.00</value>
+    </values>
+    <values>
+        <field>Is_Sandbox_Rate__c</field>
+        <value xsi:type="xsd:boolean">false</value>
+    </values>
+    <values>
+        <field>Effective_Date__c</field>
+        <value xsi:type="xsd:date">2026-01-01</value>
+    </values>
+</CustomMetadata>

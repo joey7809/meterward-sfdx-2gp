@@ -29,6 +29,11 @@
                 <default>false</default>
                 <label>UI Command Center</label>
             </value>
+            <value>
+                <fullName>STORAGE_RETENTION_BATCH</fullName>
+                <default>false</default>
+                <label>Storage Retention Batch</label>
+            </value>
         </valueSetDefinition>
     </valueSet>
 </CustomField>

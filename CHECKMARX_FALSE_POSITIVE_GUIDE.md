@@ -1,6 +1,6 @@
 # AppExchange Security Review — Checkmarx & Code Analyzer v5 False-Positive & Architecture Evidence Guide
 
-**Package:** C29 FinOps Guard Core (2GP Pure Platform, Namespace `fgd`, API v65.0)
+**Package:** MeterWard FinOps Guard Core (2GP Pure Platform, Namespace `fgd`, API v65.0)
 **Target Gate:** AppExchange Security Review Approval on Attempt #1
 **Scanners Covered:** Checkmarx SAST (Partner Security Portal), Salesforce Code Analyzer v5 (`AppExchange`, `Recommended:Security`, `sfge`, PMD)
 
@@ -12,7 +12,7 @@ This 2GP managed package is **100% On-Platform** and enforces a strict **Zero-Eg
 
 | Security Domain | Verification Status | Evidence in Package |
 | :--- | :--- | :--- |
-| **External Callouts** | **ZERO** | Zero occurrences of `Http`, `HttpRequest`, `HttpResponse`, `WebServiceCallout`, `callout:`, or external URLs across all 13 production Apex classes. |
+| **External Callouts** | **ZERO** | Zero occurrences of `Http`, `HttpRequest`, `HttpResponse`, `WebServiceCallout`, `callout:`, or external URLs across all 15 production Apex classes (13 concrete `with sharing` classes + 2 interfaces). |
 | **Remote Site Settings / Named Credentials / ECA** | **ZERO** | No `remoteSiteSettings`, `namedCredentials`, `externalCredentials`, `connectedApps`, or `extlClntApp*` metadata exists in `force-app/`. |
 | **Sharing Model** | **100% `with sharing`** | Every non-test, non-interface Apex class explicitly declares `public with sharing class`. Zero instances of `without sharing` or omitted sharing keywords. |
 | **Object OWD Sharing** | **100% `Private`** | `FinOps_Audit_Log__c`, `FinOps_Chargeback_Snapshot__c`, and `FinOps_Invoice_Discrepancy__c` all deploy with `<sharingModel>Private</sharingModel>` and `<externalSharingModel>Private</externalSharingModel>`. |
@@ -36,6 +36,8 @@ This 2GP managed package is **100% On-Platform** and enforces a strict **Zero-Eg
 | `CfoChargebackQueueable.cls` | `with sharing` | Fallback SOQL uses `Schema.isAccessible()` + `WITH USER_MODE` + `Security.stripInaccessible(AccessType.READABLE, ...)`. Upsert uses `Schema.isCreateable() && isUpdateable()` + `Security.stripInaccessible(AccessType.UPSERTABLE, ...)` + concrete list cast + `Database.upsert(..., Focus_Export_Key__c, false, AccessLevel.USER_MODE)`. | `generateFocusCsv` neutralizes OWASP CSV Formula Injection (`=`, `+`, `-`, `@`, `\t`, `\r`) via leading `'` and applies RFC 4180 double-quote escaping. |
 | `InvoiceDisputeAuditService.cls` | `with sharing` | Discrepancy insert uses `Schema.isCreateable()` + `Security.stripInaccessible(AccessType.CREATABLE, ...)` + `AccessLevel.USER_MODE`. Packet generation query uses `WITH USER_MODE` + `Security.stripInaccessible(AccessType.READABLE, ...)`. | Computes SHA-256 tamper-evident `Evidence_Hash__c` and combined packet digest via native `Crypto.generateDigest('SHA-256', ...)`. |
 | `FinOpsCommandController.cls` | `with sharing` | Every SOQL uses `Schema.isAccessible()` + `WITH USER_MODE` + `Security.stripInaccessible(AccessType.READABLE, ...)`. Every mutation checks `FinOps_Guard_Emergency_Kill` or object `isCreateable()/isUpdateable()`. | All exceptions caught and rethrown via `buildSafeAuraException` with generic user-safe messages (zero raw stack traces or internal schema leaked to client LWC). |
+| `FinOpsStorageRetentionBatch.cls` | `with sharing` | Selective `CreatedDate` query with `WITH USER_MODE`; `Database.delete(..., false, AccessLevel.USER_MODE)` + `Database.emptyRecycleBin(...)` guarded by `Schema.isDeletable()`. | Prevents unbounded Salesforce Data Storage growth (2 KB/record) by purging expired `INFO`/`WARN` telemetry while preserving `CRITICAL` audit logs for 365 days; writes a single `STORAGE_PURGE_COMPLETED` summary row. |
+| `FinOpsStorageRetentionScheduler.cls` | `with sharing` | Enforces `FinOps_Guard_Emergency_Kill` and `Schema.isDeletable()` prior to scheduling or triggering immediate purge batch. | Provides 1-click nightly scheduling (`scheduleNightly(30)`) and admin-only manual purge execution. |
 
 ---
 
@@ -81,7 +83,7 @@ If Checkmarx SAST or Salesforce Graph Engine (SFGE) flags any of the following i
 - **Flagged Rule:** `ApexCRUDViolation` / `Unchecked Event Publish`
 - **File & Lines:** `FinOpsGuardrailService.cls` (`checkBudgetBulk`, `tripCircuitManually`)
 - **Why It Is Intentional & Safe:**
-  1. `EventBus.publish(...)` natively enforces Salesforce platform event publishing permissions for the running user (`allowCreate` on `FinOps_Usage_Pulse__e` and `FinOps_Circuit_Trip__e` is explicitly scoped in `FinOps_Guard_Admin`).
+  1. `EventBus.publish(...)` natively enforces Salesforce platform event publishing permissions for the running user (`allowCreate` on `FinOps_Usage_Pulse__e` and `FinOps_Circuit_Trip__e` is explicitly scoped in `FinOps_Guard_Admin` and `FinOps_Guard_Runtime_User`), and `FinOpsGuardrailService.publishEventsSafely` verifies `isCreateable()` before publishing.
   2. `tripCircuitManually` additionally gates execution behind `FeatureManagement.checkPermission('FinOps_Guard_Emergency_Kill')`.
   3. Both events use `PublishImmediately` specifically so runaway-loop telemetry and emergency circuit-trip signals survive caller Apex/Flow transaction rollbacks.
 
@@ -99,12 +101,12 @@ If Checkmarx SAST or Salesforce Graph Engine (SFGE) flags any of the following i
 
 1. Run Code Analyzer v5 with zero High/Critical violations:
    ```bash
-   sf code-analyzer run --rule-selector AppExchange --rule-selector Recommended:Security --rule-selector sfge --output-file c29-code-analyzer-v5.html
+   sf code-analyzer run --rule-selector AppExchange --rule-selector Recommended:Security --rule-selector sfge --output-file MeterWard-code-analyzer-v5.html
    ```
 2. Verify zero external endpoints exist in metadata:
    ```bash
    # Expected output: 0 files
    find force-app -type f \( -name "*.remoteSite-meta.xml" -o -name "*.namedCredential-meta.xml" -o -name "*.extlClntApp*" -o -name "*.connectedApp-meta.xml" \)
    ```
-3. Verify Apex test suite passes at >90% org-wide coverage with zero skipped tests (`FinOpsGuardrailServiceTest`, `AgentKillSwitchQueueableTest`, `DigitalWalletTelemetryServiceTest`, `CfoChargebackAndAuditTest`).
-4. Attach `c29-code-analyzer-v5.html` and this `CHECKMARX_FALSE_POSITIVE_GUIDE.md` directly to the AppExchange Partner Security Review submission case.
+3. Verify Apex test suite passes at >90% org-wide coverage with zero skipped tests (`FinOpsGuardrailServiceTest`, `AgentKillSwitchQueueableTest`, `DigitalWalletTelemetryServiceTest`, `CfoChargebackAndAuditTest`, `FinOpsStorageRetentionTest`).
+4. Attach `MeterWard-code-analyzer-v5.html` and this `CHECKMARX_FALSE_POSITIVE_GUIDE.md` directly to the AppExchange Partner Security Review submission case.

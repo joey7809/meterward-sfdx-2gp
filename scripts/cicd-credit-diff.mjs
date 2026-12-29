@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pre-Deploy CI/CD Credit-Diff Estimator (C29 v2 Anti-Sherlocking Moat #1)
+ * Pre-Deploy CI/CD Credit-Diff Estimator (MeterWard v2 Anti-Sherlocking Moat #1)
  * ------------------------------------------------------------------------
  * 100% Local Zero-Egress Static Analyzer for Salesforce Agentforce & Data 360 PRs.
  * Zero external npm dependencies (pure Node.js >= 20 ESM).
@@ -93,11 +93,24 @@ function collectFilesRecursively(targetDir) {
     return results.sort();
 }
 
+function validateGitRef(baseRef) {
+    if (
+        !baseRef ||
+        baseRef.startsWith('-') ||
+        !/^[a-zA-Z0-9._/^~@{}-]{1,128}$/.test(baseRef)
+    ) {
+        throw new Error(
+            `Invalid --git-diff base ref "${baseRef}". Must not start with '-' and may contain only safe Git ref characters.`
+        );
+    }
+}
+
 function collectGitDiffFiles(baseRef, cwd) {
+    validateGitRef(baseRef);
     try {
         const output = execFileSync(
             'git',
-            ['diff', '--name-only', '--diff-filter=ACMR', `${baseRef}...HEAD`],
+            ['diff', '--name-only', '--diff-filter=ACMR', `${baseRef}...HEAD`, '--'],
             { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
         );
         return output
@@ -110,6 +123,13 @@ function collectGitDiffFiles(baseRef, cwd) {
     } catch (err) {
         throw new Error(`Unable to compute git diff against "${baseRef}": ${err.message}`);
     }
+}
+
+function escapeMdCell(value) {
+    return String(value ?? '')
+        .replace(/`/g, "'")
+        .replace(/\|/g, '\\|')
+        .replace(/[\r\n]+/g, ' ');
 }
 
 function findLineNumber(content, regex) {
@@ -125,19 +145,21 @@ function findLineNumber(content, regex) {
 function stripCommentsAndDescriptions(content, kind) {
     if (kind === 'ApexClass' || kind === 'ApexTrigger') {
         return content
-            .replace(/\/\*[\s\S]*?\*\//g, ' ')
-            .replace(/\/\/[^\r\n]*/g, ' ');
+            .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\r\n]/g, ' '))
+            .replace(/\/\/[^\r\n]*/g, (m) => ' '.repeat(m.length));
     }
-    // Strip XML comments and <description> metadata prose so comments/descriptions cannot spoof guardrail checks
+    // Strip XML comments and <description> metadata prose while preserving line numbers
     return content
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/<description>[\s\S]*?<\/description>/gi, ' ');
+        .replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\r\n]/g, ' '))
+        .replace(/<description>[\s\S]*?<\/description>/gi, (m) => m.replace(/[^\r\n]/g, ' '));
 }
 
 function hasGuardrailWrapper(content, kind) {
     const executable = stripCommentsAndDescriptions(content, kind);
     if (kind === 'ApexClass' || kind === 'ApexTrigger') {
-        return /\bFinOpsGuardrailService\s*\.\s*(checkBudget|evaluateGuardrail)\s*\(/i.test(executable);
+        return /\bFinOpsGuardrailService\s*\.\s*(checkBudget|checkBudgetBulk|evaluateGuardrail)\s*\(/i.test(
+            executable
+        );
     }
     if (kind === 'Flow') {
         return (
@@ -160,10 +182,29 @@ function isTestApexClass(content, filePath) {
     return /@isTest\b/i.test(content) || base.endsWith('test.cls');
 }
 
-function isFinOpsFrameworkFile(content, relPath) {
+const CORE_FRAMEWORK_FILES = new Set([
+    'agentkillswitchqueueable.cls',
+    'botactivationresult.cls',
+    'cfochargebackqueueable.cls',
+    'connectapibotactivationgateway.cls',
+    'defaultsqlquerygateway.cls',
+    'digitalwallettelemetryservice.cls',
+    'finopscircuittriptrigger.trigger',
+    'finopscircuittriptriggerhandler.cls',
+    'finopscommandcontroller.cls',
+    'finopsguardrailservice.cls',
+    'finopsstorageretentionbatch.cls',
+    'finopsstorageretentionscheduler.cls',
+    'finopsusagepulsetrigger.trigger',
+    'finopsusagepulsetriggerhandler.cls',
+    'ibotactivationgateway.cls',
+    'invoicedisputeauditservice.cls',
+    'isqlquerygateway.cls'
+]);
+
+function isFinOpsFrameworkFile(relPath) {
     const base = path.basename(relPath).toLowerCase();
-    if (/@finops-guardrail-exempt\b/i.test(content)) return true;
-    return /^(finops|agentkillswitch|digitalwallettelemetry|cfochargeback|invoicedisputeaudit|botactivation|connectapibotactivation|ibotactivation|isqlquery|defaultsqlquery)/i.test(base);
+    return CORE_FRAMEWORK_FILES.has(base);
 }
 
 function analyzeApexClass(content, relPath, options) {
@@ -180,7 +221,7 @@ function analyzeApexClass(content, relPath, options) {
             severity: 'PASS'
         };
     }
-    if (isFinOpsFrameworkFile(content, relPath)) {
+    if (isFinOpsFrameworkFile(relPath)) {
         return {
             file: relPath,
             kind: 'ApexClass (FinOps Core)',
@@ -194,10 +235,11 @@ function analyzeApexClass(content, relPath, options) {
     }
 
     const monthlyVol = options.monthlyVolume;
+    const executable = stripCommentsAndDescriptions(content, 'ApexClass');
     const hasGuardrail = hasGuardrailWrapper(content, 'ApexClass');
-    const isInvocable = /@InvocableMethod\b/i.test(content);
-    const isQueueable = /implements\s+[^{]*\bQueueable\b/i.test(content);
-    const isPureInterface = /^\s*(global|public)\s+interface\s+/im.test(content);
+    const isInvocable = /@InvocableMethod\b/i.test(executable);
+    const isQueueable = /implements\s+[^{]*\bQueueable\b/i.test(executable);
+    const isPureInterface = /^\s*(global|public)\s+interface\s+/im.test(executable);
     if (isPureInterface) {
         return {
             file: relPath,
@@ -210,17 +252,24 @@ function analyzeApexClass(content, relPath, options) {
             severity: 'PASS'
         };
     }
-    const strippedZeroCredit = content.replace(/createStandardAction\s*\(\s*['"]computeConsumption['"]\s*\)/gi, '');
-    const usesLlmOrAgent = /(ConnectApi\.EinsteinLLM|generateMessagesForPromptTemplate|AiAgentRuntime|Invocable\.Action\.createCustomAction|createStandardAction\s*\(\s*['"](generatePromptResponse|createAiAgent|runAgent))/i.test(strippedZeroCredit);
-    const hasDml = /\b(insert|update|upsert|delete)\s+[a-zA-Z_]|Database\.(insert|update|upsert|delete)\s*\(/i.test(content);
-    const hasEnqueueJob = /System\.enqueueJob\s*\(/i.test(content);
-    const hasEventPublish = /EventBus\.publish\s*\(/i.test(content);
-    const hasLoop = /\b(for|while)\s*\(/i.test(content);
+    const strippedZeroCredit = executable.replace(
+        /createStandardAction\s*\(\s*['"]computeConsumption['"]\s*\)/gi,
+        ''
+    );
+    const usesLlmOrAgent = /(ConnectApi\.EinsteinLLM|generateMessagesForPromptTemplate|AiAgentRuntime|Invocable\.Action\.createCustomAction|createStandardAction\s*\(\s*['"](generatePromptResponse|createAiAgent|runAgent))/i.test(
+        strippedZeroCredit
+    );
+    const hasDml = /\b(insert|update|upsert|delete)\s+[a-zA-Z_]|Database\.(insert|update|upsert|delete)\s*\(/i.test(
+        executable
+    );
+    const hasEnqueueJob = /System\.enqueueJob\s*\(/i.test(executable);
+    const hasEventPublish = /EventBus\.publish\s*\(/i.test(executable);
+    const hasLoop = /\b(for|while)\s*\(/i.test(executable);
 
     // RULE-01: 10x Trigger/Flow Trap on @InvocableMethod Agent Actions
-    if (isInvocable && (hasDml || hasEventPublish || /Flow\.Interview/i.test(content))) {
+    if (isInvocable && (hasDml || hasEventPublish || /Flow\.Interview/i.test(executable))) {
         const loc = findLineNumber(
-            content,
+            executable,
             /\b(insert|update|upsert|delete)\s+[a-zA-Z_]|Database\.(insert|update|upsert|delete)|EventBus\.publish|Flow\.Interview/i
         );
         const deltaCredits = monthlyVol * RATE_CARD.TRIGGER_TRAP_DELTA_CREDITS;
@@ -237,8 +286,8 @@ function analyzeApexClass(content, relPath, options) {
             monthlyDeltaCredits: deltaCredits,
             monthlyDeltaUsd: deltaCredits * RATE_CARD.USD_PER_CREDIT,
             remediation:
-                `Gate DML/cascade behind FinOpsGuardrailService.checkBudget('Your_Bot_Api_Name', requests.size()) ` +
-                `and aggregate writes asynchronously via FinOps_Usage_Pulse__e or batch bulkification.`
+                `Gate DML/cascade behind FinOpsGuardrailService.checkBudget(req) using GuardrailRequest (botApiName, actionUnits = requests.size()) ` +
+                `and aggregate writes asynchronously via bulkified handlers.`
         });
     }
 
@@ -250,7 +299,7 @@ function analyzeApexClass(content, relPath, options) {
 
     if (asyncChainingRisk) {
         const loc = findLineNumber(
-            content,
+            executable,
             /System\.enqueueJob|EventBus\.publish|ConnectApi\.EinsteinLLM|generateMessagesForPromptTemplate/i
         );
         const runawayCredits =
@@ -269,7 +318,7 @@ function analyzeApexClass(content, relPath, options) {
             monthlyDeltaCredits: runawayCredits,
             monthlyDeltaUsd: runawayCredits * RATE_CARD.USD_PER_CREDIT,
             remediation:
-                `Enforce a max recursion depth counter AND invoke FinOpsGuardrailService.checkBudget(botApiName, batchSize) ` +
+                `Enforce a max recursion depth counter AND invoke FinOpsGuardrailService.checkBudget(req) (GuardrailRequest with botApiName & actionUnits) ` +
                 `at the start of execute(QueueableContext) so Layer 1 halts runaway chains in <50ms at 0 extra Flex Credits.`
         });
     }
@@ -277,7 +326,7 @@ function analyzeApexClass(content, relPath, options) {
     // RULE-04: Missing FinOpsGuardrailService.checkBudget() wrapper
     const isCreditBearingApex = isInvocable || usesLlmOrAgent || (isQueueable && (hasDml || hasEnqueueJob));
     if (isCreditBearingApex && !hasGuardrail) {
-        const loc = findLineNumber(content, /@InvocableMethod|implements\s+[^{]*Queueable|ConnectApi\.EinsteinLLM/i);
+        const loc = findLineNumber(executable, /@InvocableMethod|implements\s+[^{]*Queueable|ConnectApi\.EinsteinLLM/i);
         const unguardedCredits = Math.round(monthlyVol * 0.5) * RATE_CARD.TRIGGER_TRAP_ACTION_CREDITS;
         findings.push({
             ruleId: 'RULE-04-MISSING-FINOPS-GUARDRAIL',
@@ -291,7 +340,7 @@ function analyzeApexClass(content, relPath, options) {
             monthlyDeltaCredits: unguardedCredits,
             monthlyDeltaUsd: unguardedCredits * RATE_CARD.USD_PER_CREDIT,
             remediation:
-                `Add at method entry: FinOpsGuardrailService.GuardrailRequest req = new FinOpsGuardrailService.GuardrailRequest(); req.botApiName = 'Bot_Api_Name'; req.actionCount = requests.size(); FinOpsGuardrailService.GuardrailResult res = FinOpsGuardrailService.checkBudget(req); if (!res.allowed) { return blockedResponse; }`
+                `Add at method entry: FinOpsGuardrailService.GuardrailRequest req = new FinOpsGuardrailService.GuardrailRequest(); req.botApiName = 'Bot_Api_Name'; req.actionUnits = requests.size(); FinOpsGuardrailService.GuardrailDecision decision = FinOpsGuardrailService.checkBudget(req); if (!decision.allowed) { return blockedResponse; }`
         });
     }
 
@@ -300,18 +349,32 @@ function analyzeApexClass(content, relPath, options) {
 
 function analyzeApexTrigger(content, relPath, options) {
     const findings = [];
-    if (isFinOpsFrameworkFile(content, relPath)) { return { file: relPath, kind: 'ApexTrigger (FinOps Core)', guardrailProtected: true, findings: [], monthlyDeltaCredits: 0, monthlyDeltaUsd: 0, sandboxTestRunCredits: 0, severity: 'PASS' }; }
+    if (isFinOpsFrameworkFile(relPath)) {
+        return {
+            file: relPath,
+            kind: 'ApexTrigger (FinOps Core)',
+            guardrailProtected: true,
+            findings: [],
+            monthlyDeltaCredits: 0,
+            monthlyDeltaUsd: 0,
+            sandboxTestRunCredits: 0,
+            severity: 'PASS'
+        };
+    }
     const monthlyVol = options.monthlyVolume;
+    const executable = stripCommentsAndDescriptions(content, 'ApexTrigger');
     const hasGuardrail = hasGuardrailWrapper(content, 'ApexTrigger');
     const triggersAiOrAsync =
         /(ConnectApi\.EinsteinLLM|generateMessagesForPromptTemplate|System\.enqueueJob|@future|EventBus\.publish|Invocable\.Action)/i.test(
-            content
+            executable
         );
-    const hasLoopCall = /\bfor\s*\([\s\S]*?\{[\s\S]*?(System\.enqueueJob|EventBus\.publish|ConnectApi)/i.test(content);
+    const hasLoopCall = /\bfor\s*\([\s\S]*?\{[\s\S]*?(System\.enqueueJob|EventBus\.publish|ConnectApi)/i.test(
+        executable
+    );
 
     if (triggersAiOrAsync) {
         const loc = findLineNumber(
-            content,
+            executable,
             /System\.enqueueJob|EventBus\.publish|ConnectApi\.EinsteinLLM|Invocable\.Action/i
         );
         const deltaCredits = monthlyVol * RATE_CARD.TRIGGER_TRAP_DELTA_CREDITS;
@@ -327,12 +390,12 @@ function analyzeApexTrigger(content, relPath, options) {
             monthlyDeltaCredits: deltaCredits,
             monthlyDeltaUsd: deltaCredits * RATE_CARD.USD_PER_CREDIT,
             remediation:
-                `Guard trigger handler with static recursion prevention AND FinOpsGuardrailService.checkBudget() before enqueueing AI work.`
+                `Guard trigger handler with static recursion prevention AND FinOpsGuardrailService.checkBudget(req) before enqueueing AI work.`
         });
     }
 
     if (hasLoopCall) {
-        const loc = findLineNumber(content, /for\s*\(/i);
+        const loc = findLineNumber(executable, /for\s*\(/i);
         const runawayCredits = monthlyVol * RATE_CARD.PROMPT_ACTION_CREDITS * 5;
         findings.push({
             ruleId: 'RULE-02-ASYNC-RECURSION-LOOP',
@@ -343,12 +406,12 @@ function analyzeApexTrigger(content, relPath, options) {
             detail: `Trigger dispatches async jobs or AI calls inside a record iteration loop, risking bulk amplification and runaway spend.`,
             monthlyDeltaCredits: runawayCredits,
             monthlyDeltaUsd: runawayCredits * RATE_CARD.USD_PER_CREDIT,
-            remediation: `Bulkify into a single post-loop dispatch protected by FinOpsGuardrailService.checkBudget().`
+            remediation: `Bulkify into a single post-loop dispatch protected by FinOpsGuardrailService.checkBudget(req).`
         });
     }
 
     if (triggersAiOrAsync && !hasGuardrail) {
-        const loc = findLineNumber(content, /trigger\s+\w+/i);
+        const loc = findLineNumber(executable, /trigger\s+\w+/i);
         findings.push({
             ruleId: 'RULE-04-MISSING-FINOPS-GUARDRAIL',
             severity: 'BLOCK',
@@ -358,7 +421,7 @@ function analyzeApexTrigger(content, relPath, options) {
             detail: `AI/Async-connected trigger has no Layer 1 inline budget check.`,
             monthlyDeltaCredits: Math.round(monthlyVol * 0.25) * RATE_CARD.TRIGGER_TRAP_ACTION_CREDITS,
             monthlyDeltaUsd: Math.round(monthlyVol * 0.25) * RATE_CARD.TRIGGER_TRAP_ACTION_CREDITS * RATE_CARD.USD_PER_CREDIT,
-            remediation: `Route trigger logic through a Handler class invoking FinOpsGuardrailService.checkBudget() prior to AI/async execution.`
+            remediation: `Route trigger logic through a Handler class invoking FinOpsGuardrailService.checkBudget(req) prior to AI/async execution.`
         });
     }
 
@@ -608,17 +671,21 @@ function analyzeDataStream(content, relPath) {
 }
 
 function summarizeFileResult(file, kind, guardrailProtected, findings, monthlyInvocations) {
+    // Deduplicate overlapping risk rules per file using max exposure rather than double-counting
     let monthlyDeltaCredits = 0;
     let severity = 'PASS';
     for (const f of findings) {
-        monthlyDeltaCredits += f.monthlyDeltaCredits;
+        if (f.monthlyDeltaCredits > monthlyDeltaCredits) {
+            monthlyDeltaCredits = f.monthlyDeltaCredits;
+        }
         if (SEVERITY_RANK[f.severity] > SEVERITY_RANK[severity]) {
             severity = f.severity;
         }
     }
     const monthlyDeltaUsd = monthlyDeltaCredits * RATE_CARD.USD_PER_CREDIT;
-    // Sandbox test run estimate (1,000 QA executions @ 16 Flex Credits/action — completely invisible in Digital Wallet!)
-    const sandboxTestRunCredits = monthlyInvocations > 0 ? 1000 * RATE_CARD.SANDBOX_ACTION_CREDITS : 0;
+    // Sandbox test run projection applies only to flagged files with unmitigated credit risk (0 on PASS)
+    const sandboxTestRunCredits =
+        severity !== 'PASS' && monthlyInvocations > 0 ? 1000 * RATE_CARD.SANDBOX_ACTION_CREDITS : 0;
 
     return {
         file,
@@ -703,7 +770,7 @@ function renderMarkdownReport(summary, results, options) {
     };
 
     const lines = [];
-    lines.push('<!-- c29-finops-credit-diff -->');
+    lines.push('<!-- meterward-finops-credit-diff -->');
     lines.push(`# Pre-Deploy CI/CD FinOps Credit-Diff Report — ${badgeMap[summary.verdict]}`);
     lines.push('');
     lines.push(
@@ -742,7 +809,7 @@ function renderMarkdownReport(summary, results, options) {
         const creditStr = r.monthlyDeltaCredits > 0 ? `+${formatNumber(r.monthlyDeltaCredits)}` : '0';
         const usdStr = r.monthlyDeltaUsd > 0 ? `+${formatUsd(r.monthlyDeltaUsd)}` : 'USD 0.00';
         lines.push(
-            `| \`${r.file}\` | ${r.kind} | \`${guardIcon}\` | ${creditStr} | ${usdStr} | **${r.severity}** |`
+            `| \`${escapeMdCell(r.file)}\` | ${escapeMdCell(r.kind)} | \`${guardIcon}\` | ${creditStr} | ${usdStr} | **${r.severity}** |`
         );
     }
 
@@ -758,9 +825,9 @@ function renderMarkdownReport(summary, results, options) {
         lines.push('');
         allFindings.forEach((f, idx) => {
             lines.push(`### ${idx + 1}. [${f.severity}] \`${f.ruleId}\` — ${f.title}`);
-            lines.push(`- **File:** \`${f.file}\` (Line ${f.line}, ${f.kind})`);
+            lines.push(`- **File:** \`${escapeMdCell(f.file)}\` (Line ${f.line}, ${escapeMdCell(f.kind)})`);
             if (f.excerpt) {
-                lines.push(`- **Matched Code/XML:** \`${f.excerpt.replace(/`/g, "'")}\``);
+                lines.push(`- **Matched Code/XML:** \`${escapeMdCell(f.excerpt)}\``);
             }
             lines.push(
                 `- **Estimated Delta:** +${formatNumber(f.monthlyDeltaCredits)} Flex Credits/month (**+${formatUsd(f.monthlyDeltaUsd)}/month**)`
@@ -773,7 +840,7 @@ function renderMarkdownReport(summary, results, options) {
 
     lines.push('---');
     lines.push(
-        '_Generated locally by **C29 FinOps Guard Pre-Deploy CI/CD Credit-Diff Estimator** (Zero-Egress Static Analysis — 0 bytes sent to external APIs)._'
+        '_Generated locally by **MeterWard FinOps Guard Pre-Deploy CI/CD Credit-Diff Estimator** (Zero-Egress Static Analysis — 0 bytes sent to external APIs)._'
     );
     return lines.join('\n');
 }
@@ -792,26 +859,42 @@ function parseCliArgs(argv) {
         help: false
     };
 
+    function requireValue(argvList, index, flagName) {
+        const nextVal = argvList[index + 1];
+        if (!nextVal || nextVal.startsWith('-')) {
+            throw new Error(`Missing or invalid value for ${flagName}.`);
+        }
+        return nextVal;
+    }
+
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i];
         if (arg === '--help' || arg === '-h') {
             options.help = true;
-        } else if (arg === '--dir' && argv[i + 1]) {
-            options.dirs.push(argv[++i]);
-        } else if (arg === '--files' && argv[i + 1]) {
-            options.files.push(...argv[++i].split(',').map((s) => s.trim()).filter(Boolean));
-        } else if (arg === '--git-diff' && argv[i + 1]) {
-            options.gitDiff = argv[++i];
-        } else if (arg === '--output' && argv[i + 1]) {
-            options.output = argv[++i];
-        } else if (arg === '--json' && argv[i + 1]) {
-            options.jsonOutput = argv[++i];
-        } else if (arg === '--monthly-volume' && argv[i + 1]) {
-            options.monthlyVolume = Math.max(100, Number(argv[++i]) || 25000);
-        } else if (arg === '--block-usd' && argv[i + 1]) {
-            options.blockUsd = Math.max(1, Number(argv[++i]) || 1500);
-        } else if (arg === '--warn-usd' && argv[i + 1]) {
-            options.warnUsd = Math.max(1, Number(argv[++i]) || 250);
+        } else if (arg === '--dir') {
+            options.dirs.push(requireValue(argv, i, '--dir'));
+            i += 1;
+        } else if (arg === '--files') {
+            options.files.push(...requireValue(argv, i, '--files').split(',').map((s) => s.trim()).filter(Boolean));
+            i += 1;
+        } else if (arg === '--git-diff') {
+            options.gitDiff = requireValue(argv, i, '--git-diff');
+            i += 1;
+        } else if (arg === '--output') {
+            options.output = requireValue(argv, i, '--output');
+            i += 1;
+        } else if (arg === '--json') {
+            options.jsonOutput = requireValue(argv, i, '--json');
+            i += 1;
+        } else if (arg === '--monthly-volume') {
+            options.monthlyVolume = Math.max(100, Number(requireValue(argv, i, '--monthly-volume')) || 25000);
+            i += 1;
+        } else if (arg === '--block-usd') {
+            options.blockUsd = Math.max(1, Number(requireValue(argv, i, '--block-usd')) || 1500);
+            i += 1;
+        } else if (arg === '--warn-usd') {
+            options.warnUsd = Math.max(1, Number(requireValue(argv, i, '--warn-usd')) || 250);
+            i += 1;
         } else if (arg === '--strict') {
             options.strict = true;
         } else if (!arg.startsWith('-')) {
@@ -820,6 +903,8 @@ function parseCliArgs(argv) {
             } else {
                 options.files.push(arg);
             }
+        } else {
+            throw new Error(`Unknown CLI argument: ${arg}`);
         }
     }
     return options;
@@ -827,7 +912,7 @@ function parseCliArgs(argv) {
 
 function printUsage() {
     console.log(`
-C29 Pre-Deploy CI/CD Credit-Diff Estimator (Zero-Egress Pure Node.js CLI)
+MeterWard Pre-Deploy CI/CD Credit-Diff Estimator (Zero-Egress Pure Node.js CLI)
 Usage:
   node scripts/cicd-credit-diff.mjs --dir samples --output SAMPLE_PR_CREDIT_DIFF_REPORT.md
   node scripts/cicd-credit-diff.mjs --files samples/trigger-trap-action.cls,samples/safe-wrapped-action.cls

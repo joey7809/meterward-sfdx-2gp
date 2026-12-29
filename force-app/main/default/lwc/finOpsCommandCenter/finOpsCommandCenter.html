@@ -13,11 +13,11 @@
                         ></lightning-icon>
                         <div>
                             <h1 class="slds-text-heading_medium fgd-title">
-                                Agentforce &amp; Data 360 FinOps Command Center
+                                MeterWard FinOps Command Center
                             </h1>
                             <p class="slds-text-body_small fgd-subtitle">
                                 100% On-Platform 2GP Firewall &bull; Zero-Egress (0 External Callouts) &bull;
-                                3-Layer Circuit Breaker
+                                3-Layer Circuit Breaker &bull; {postureSummaryText}
                             </p>
                         </div>
                     </div>
@@ -84,6 +84,27 @@
         </template>
 
         <template lwc:if={summary}>
+            <!-- Sandbox-to-Production 16-Credit Leak Banner -->
+            <template lwc:if={hasSandboxLeak}>
+                <div
+                    class="fgd-sandbox-banner slds-p-around_small slds-m-bottom_medium"
+                    role="status"
+                    data-testid="sandbox-leak-banner"
+                >
+                    <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
+                        <div class="slds-col slds-size_1-of-1 slds-medium-size_9-of-12">
+                            <strong>Sandbox-to-Production Flex Credit Leak Active (16 cr / action):</strong>
+                            <span class="slds-m-left_xx-small">{sandboxLeakMessage}</span>
+                        </div>
+                        <div class="slds-col slds-size_1-of-1 slds-medium-size_3-of-12 slds-text-align_right">
+                            <span class="fgd-tone-warning" data-testid="sandbox-leak-usd">
+                                {formattedSandboxLeakUsd}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            </template>
+
             <!-- Executive KPI Grid -->
             <div
                 class="slds-grid slds-wrap slds-gutters_small slds-m-bottom_medium"
@@ -190,6 +211,49 @@
                     </template>
                 </div>
             </section>
+
+            <!-- Salesforce Data Storage Footprint & Auto-Retention Strip -->
+            <template lwc:if={hasStorageHealth}>
+                <section
+                    class="fgd-section-card slds-p-around_medium slds-m-bottom_medium"
+                    aria-label="Salesforce Data Storage Health and Retention"
+                    data-testid="storage-health-section"
+                >
+                    <div class="slds-grid slds-wrap slds-grid_align-spread slds-grid_vertical-align-center">
+                        <div class="slds-col slds-size_1-of-1 slds-medium-size_8-of-12">
+                            <div class="slds-grid slds-grid_vertical-align-center">
+                                <lightning-icon
+                                    icon-name="utility:database"
+                                    size="x-small"
+                                    alternative-text="Storage Health"
+                                    class="slds-m-right_x-small"
+                                ></lightning-icon>
+                                <strong class="fgd-section-title">Salesforce Data Storage Health (2 KB/record protected)</strong>
+                                <lightning-badge
+                                    label={storageStatusLabel}
+                                    class="slds-m-left_x-small"
+                                    data-testid="storage-status-badge"
+                                ></lightning-badge>
+                            </div>
+                            <p class="slds-text-body_small fgd-muted slds-m-top_xx-small" data-testid="storage-summary-text">
+                                {storageSummaryText}
+                            </p>
+                        </div>
+                        <div class="slds-col slds-size_1-of-1 slds-medium-size_4-of-12 slds-text-align_right">
+                            <template lwc:if={canRunStoragePurge}>
+                                <lightning-button
+                                    label="Run Storage Purge"
+                                    icon-name="utility:delete"
+                                    variant="neutral"
+                                    onclick={handleRunStoragePurge}
+                                    disabled={isPurging}
+                                    data-testid="storage-purge-btn"
+                                ></lightning-button>
+                            </template>
+                        </div>
+                    </div>
+                </section>
+            </template>
 
             <!-- Active Alerts Panel -->
             <section

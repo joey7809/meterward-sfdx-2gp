@@ -67,8 +67,17 @@ public with sharing class AgentKillSwitchQueueable implements Queueable {
         Id runningUserId = UserInfo.getUserId();
         Boolean hasManageBots = this.gateway.hasManageBotsPermission(runningUserId);
 
+        // Bulk-resolve missing BotVersion Ids before the loop (zero SOQL inside loop)
+        Set<String> botsNeedingVersionLookup = new Set<String>();
+        for (KillSwitchRequest r : this.requests) {
+            if (r != null && String.isNotBlank(r.botApiName) && tryParseSalesforceId(r.botVersionId) == null) {
+                botsNeedingVersionLookup.add(r.botApiName.trim());
+            }
+        }
+        Map<String, Id> resolvedBotVersions = FinOpsGuardrailService.resolveActiveBotVersions(botsNeedingVersionLookup);
+
         List<FinOps_Audit_Log__c> auditLogsToInsert = new List<FinOps_Audit_Log__c>();
-        KillSwitchRequest lastDeactivatedRequest = null;
+        KillSwitchRequest lastTrippedRequest = null;
 
         for (KillSwitchRequest req : this.requests) {
             if (req == null) {
@@ -77,6 +86,11 @@ public with sharing class AgentKillSwitchQueueable implements Queueable {
             Datetime eventTime = req.trippedAt == null ? Datetime.now() : req.trippedAt;
             String botName = String.isBlank(req.botApiName) ? 'UNSPECIFIED_BOT' : req.botApiName.left(80);
             Id parsedVersionId = tryParseSalesforceId(req.botVersionId);
+            if (parsedVersionId == null && resolvedBotVersions.containsKey(botName.toLowerCase())) {
+                parsedVersionId = resolvedBotVersions.get(botName.toLowerCase());
+                req.botVersionId = String.valueOf(parsedVersionId);
+            }
+            lastTrippedRequest = req;
 
             if (req.autoKillRequested != true) {
                 auditLogsToInsert.add(buildAuditLog(
@@ -122,7 +136,6 @@ public with sharing class AgentKillSwitchQueueable implements Queueable {
 
             BotActivationResult activationOutcome = this.gateway.deactivateBotVersion(parsedVersionId, botName);
             if (activationOutcome != null && activationOutcome.success == true) {
-                lastDeactivatedRequest = req;
                 auditLogsToInsert.add(buildAuditLog(
                     req,
                     botName,
@@ -159,9 +172,9 @@ public with sharing class AgentKillSwitchQueueable implements Queueable {
             Database.insert(logDecision.getRecords(), false, AccessLevel.USER_MODE);
         }
 
-        // Persist fallback Hierarchy Custom Setting state for resilience against cache eviction
-        if (lastDeactivatedRequest != null) {
-            persistCircuitStateSnapshot(lastDeactivatedRequest);
+        // Persist fallback Hierarchy Custom Setting state for resilience against cache eviction on any trip
+        if (lastTrippedRequest != null) {
+            persistCircuitStateSnapshot(lastTrippedRequest);
         }
     }
 

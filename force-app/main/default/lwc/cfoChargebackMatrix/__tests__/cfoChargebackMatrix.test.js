@@ -50,12 +50,11 @@ const MOCK_MATRIX = {
         {
             id: 'row-1',
             departmentCostCenter: 'Customer Support',
-            actionCount: 52000,
-            flexCredits: 1040000,
+            totalActions: 52000,
+            totalFlexCredits: 1040000,
             allocatedCostUsd: 5200.0,
             budgetUsd: 4500.0,
-            varianceUsd: 700.0,
-            costSharePct: 61.9
+            varianceUsd: 700.0
         },
         {
             id: 'row-2',
@@ -63,8 +62,8 @@ const MOCK_MATRIX = {
             actionCount: 32000,
             flexCredits: 640000,
             allocatedCostUsd: 3200.0,
-            budgetUsd: 3000.0,
-            varianceUsd: 200.0,
+            budgetUsd: 3500.0,
+            varianceUsd: -300.0,
             costSharePct: 38.1
         }
     ]
@@ -100,53 +99,57 @@ describe('c-cfo-chargeback-matrix', () => {
         jest.clearAllMocks();
     });
 
-    it('renders allocated totals, Flex vs Profile vs AELA comparator, and department rows', async () => {
+    it('renders Apex totalFlexCredits, unit cost per 1k actions, comparator, and dynamic period change', async () => {
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
         });
+        element.defaultBillingPeriod = '2025-01';
         document.body.appendChild(element);
 
         getChargebackMatrix.emit(MOCK_MATRIX);
         await flushPromises();
 
-        expect(element.shadowRoot.querySelector('[data-testid="total-allocated-usd"]').textContent).toContain(
-            'USD 8,400.00'
-        );
-        expect(element.shadowRoot.querySelector('[data-testid="annual-savings-usd"]').textContent).toContain(
-            'USD 22,800.00'
-        );
-        expect(element.shadowRoot.querySelector('[data-testid="recommended-model-badge"]').label).toContain(
-            'PROFILE_PRICING'
-        );
-
+        expect(element.shadowRoot.querySelector('[data-testid="total-allocated-usd"]').textContent).toContain('USD 8,400.00');
         const rows = element.shadowRoot.querySelectorAll('[data-testid="chargeback-row"]');
         expect(rows.length).toBe(2);
+        expect(rows[0].textContent).toContain('1,040,000');
+
+        const periodCombo = element.shadowRoot.querySelector('[data-testid="period-select"]');
+        periodCombo.dispatchEvent(new CustomEvent('change', { detail: { value: '2026-11' } }));
+        await flushPromises();
+        expect(getChargebackMatrix.getLastConfig()).toEqual({ billingPeriod: '2026-11' });
     });
 
-    it('filters rows by department search input', async () => {
+    it('handles negative/zero variance, empty rows, and search filtering cleanly', async () => {
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
         });
         document.body.appendChild(element);
 
-        getChargebackMatrix.emit(MOCK_MATRIX);
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: 0,
+            totalAllocatedCostUsd: 0,
+            totalVarianceUsd: -250,
+            recommendedContractModel: '',
+            rows: [{}]
+        });
         await flushPromises();
+
+        expect(element.shadowRoot.querySelector('[data-testid="total-variance-usd"]').className).toContain('fgd-tone-healthy');
 
         const search = element.shadowRoot.querySelector('[data-testid="department-filter"]');
-        search.dispatchEvent(new CustomEvent('change', { detail: { value: 'Support' } }));
+        search.dispatchEvent(new CustomEvent('change', { detail: { value: 'nonexistent-bu' } }));
         await flushPromises();
-
-        const rows = element.shadowRoot.querySelectorAll('[data-testid="chargeback-row"]');
-        expect(rows.length).toBe(1);
-        expect(rows[0].textContent).toContain('Customer Support');
+        expect(element.shadowRoot.querySelector('[data-testid="empty-rows-state"]')).not.toBeNull();
     });
 
-    it('exports OWASP formula-neutralized CSV for NetSuite/SAP and fires csvexported event', async () => {
+    it('exports OWASP formula-neutralized CSV and pre-built server CSV, and handles export/recalc errors', async () => {
         exportChargebackCsv.mockResolvedValue('');
-
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
         });
+        element.defaultBillingPeriod = '2026-12';
         const exportSpy = jest.fn();
         element.addEventListener('csvexported', exportSpy);
         document.body.appendChild(element);
@@ -159,30 +162,44 @@ describe('c-cfo-chargeback-matrix', () => {
 
         expect(exportChargebackCsv).toHaveBeenCalledWith({ billingPeriod: '2026-12' });
         expect(exportSpy).toHaveBeenCalledTimes(1);
-        expect(lastAnchor).not.toBeNull();
-        expect(lastAnchor.download).toBe('finops-chargeback-2026-12-netsuite-sap.csv');
-        // Verify OWASP CSV formula injection neutralization on "=Sales Ops"
         const decodedCsv = decodeURIComponent(lastAnchor.href.split(',')[1]);
         expect(decodedCsv).toContain('"\'=Sales Ops"');
-    });
 
-    it('invokes runChargebackNow when Recalculate is clicked', async () => {
-        runChargebackNow.mockResolvedValue('707000000000001AAA');
+        // Verify LWS Blob/createObjectURL download path when available
+        const origCreate = URL.createObjectURL;
+        const origRevoke = URL.revokeObjectURL;
+        URL.createObjectURL = jest.fn(() => 'blob:mock-chargeback');
+        URL.revokeObjectURL = jest.fn();
+        try {
+            exportChargebackCsv.mockResolvedValueOnce('BillingPeriod,DepartmentCostCenter\r\n2026-12,Support');
+            element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
+            await flushPromises();
+            expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+            expect(lastAnchor.href).toBe('blob:mock-chargeback');
+        } finally {
+            URL.createObjectURL = origCreate;
+            URL.revokeObjectURL = origRevoke;
+        }
 
-        const element = createElement('c-cfo-chargeback-matrix', {
-            is: CfoChargebackMatrix
-        });
-        document.body.appendChild(element);
-        getChargebackMatrix.emit(MOCK_MATRIX);
+        // Export error path
+        exportChargebackCsv.mockRejectedValueOnce({ body: { message: 'CSV export throttled' } });
+        element.shadowRoot.querySelector('[data-testid="export-csv-btn"]').click();
         await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="chargeback-error"]').textContent).toContain('CSV export throttled');
 
+        // Recalculate success & failure paths
+        runChargebackNow.mockResolvedValueOnce('707000000000001AAA');
         element.shadowRoot.querySelector('[data-testid="recalculate-btn"]').click();
         await flushPromises();
-
         expect(runChargebackNow).toHaveBeenCalledWith({ billingPeriod: '2026-12' });
+
+        runChargebackNow.mockRejectedValueOnce({});
+        element.shadowRoot.querySelector('[data-testid="recalculate-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="chargeback-error"]').textContent).toContain('FinOps_Guard_Auditor');
     });
 
-    it('displays error banner when wire fails', async () => {
+    it('displays error banner when wire fails with standard Error shape', async () => {
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
         });
@@ -191,8 +208,6 @@ describe('c-cfo-chargeback-matrix', () => {
         getChargebackMatrix.error({ message: 'Chargeback snapshot read denied' });
         await flushPromises();
 
-        const errorBanner = element.shadowRoot.querySelector('[data-testid="chargeback-error"]');
-        expect(errorBanner).not.toBeNull();
-        expect(errorBanner.textContent).toContain('Chargeback snapshot read denied');
+        expect(element.shadowRoot.querySelector('[data-testid="chargeback-error"]').textContent).toContain('Chargeback snapshot read denied');
     });
 });

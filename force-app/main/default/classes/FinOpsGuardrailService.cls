@@ -30,6 +30,9 @@ public with sharing class FinOpsGuardrailService {
     private static Map<String, CounterState> testInMemoryCache = new Map<String, CounterState>();
     @TestVisible
     private static Boolean testEmergencyKillPermissionOverride;
+    @TestVisible
+    private static Boolean testSandboxOverride;
+    private static Boolean cachedIsSandbox;
 
     /**
      * @description Input contract for both Apex SDK callers and Flow/Agentforce Subflow Wrappers.
@@ -100,6 +103,12 @@ public with sharing class FinOpsGuardrailService {
         @InvocableVariable(label='Correlation Id' description='Correlation identifier logged on Platform Events and Audit Logs.')
         @AuraEnabled public String correlationId { get; set; }
 
+        @InvocableVariable(label='Allowlisted Critical Workflow' description='True if workflow bypassed hard stop due to FinOps Allowlist protection.')
+        @AuraEnabled public Boolean isAllowlisted { get; set; }
+
+        @InvocableVariable(label='Environment Type' description='Auto-detected Salesforce runtime environment (PRODUCTION or SANDBOX).')
+        @AuraEnabled public String environmentType { get; set; }
+
         public GuardrailDecision() {
             this.allowed = true;
             this.decision = 'ALLOWED';
@@ -108,6 +117,8 @@ public with sharing class FinOpsGuardrailService {
             this.remainingDailyCredits = 0;
             this.remainingHourlyActions = 0;
             this.circuitTripped = false;
+            this.isAllowlisted = false;
+            this.environmentType = 'PRODUCTION';
             this.latencyMs = 0;
         }
     }
@@ -184,6 +195,8 @@ public with sharing class FinOpsGuardrailService {
         Datetime nowUtc = Datetime.now();
         String dayBucket = nowUtc.formatGmt('yyyyMMdd');
         String hourBucket = nowUtc.formatGmt('yyyyMMddHH');
+        Boolean sandboxMode = isSandboxOrg();
+        String runtimeEnv = sandboxMode ? 'SANDBOX' : 'PRODUCTION';
 
         // Local working map avoids repeated Platform Cache round-trips in bulk transactions.
         Map<String, CounterState> workingCounters = new Map<String, CounterState>();
@@ -215,11 +228,14 @@ public with sharing class FinOpsGuardrailService {
 
             FinOps_Budget_Policy__mdt policy = policiesByBot.get(botName.toLowerCase());
             Decimal units = (req.actionUnits == null || req.actionUnits <= 0) ? 1 : req.actionUnits;
+            Integer unitActions = Math.max(1, units.intValue());
             Boolean hasTriggerCascade = req.triggersFlowOrApex == true;
-            CreditEstimate estimate = calculateCreditEstimate(req.actionType, units, hasTriggerCascade, ratesByType);
+            String effectiveActionType = resolveEffectiveActionType(req.actionType, sandboxMode);
+            CreditEstimate estimate = calculateCreditEstimate(effectiveActionType, units, hasTriggerCascade, ratesByType);
 
             decision.estimatedCredits = estimate.credits;
             decision.estimatedCostUsd = estimate.costUsd;
+            decision.environmentType = runtimeEnv;
 
             // Load counter from working map -> Platform Cache -> Custom Setting fallback
             CounterState state = workingCounters.get(botName);
@@ -250,41 +266,58 @@ public with sharing class FinOpsGuardrailService {
                     decision.fallbackMessage = 'Automated assistance is paused by FinOps budget protection.';
                 } else {
                     state.dailyCredits += estimate.credits;
-                    state.hourlyActions += 1;
+                    state.hourlyActions += unitActions;
                     dirtyBots.add(botName);
                     decision.allowed = true;
                     decision.decision = 'ALLOWED';
                     decision.reason = 'No active FinOps_Budget_Policy__mdt found for ' + botName + '; telemetry logged.';
                 }
                 decision.latencyMs = System.currentTimeMillis() - startedAt;
-                pulsesToPublish.add(buildUsagePulse(botName, req.actionType, estimate, null, corrId, decision.decision, decision.latencyMs, nowUtc));
+                pulsesToPublish.add(buildUsagePulse(botName, effectiveActionType, decision.allowed ? estimate : zeroEstimate(), null, corrId, decision.decision, decision.latencyMs, nowUtc, runtimeEnv));
                 decisions.add(decision);
                 continue;
             }
 
             Decimal dailyCap = policy.Daily_Credit_Cap__c == null ? 0 : policy.Daily_Credit_Cap__c;
             Decimal hourlyCap = policy.Hourly_Action_Cap__c == null ? 0 : policy.Hourly_Action_Cap__c;
-            String actionMode = String.isBlank(policy.Action_Mode__c) ? 'HARD_STOP' : policy.Action_Mode__c;
+            Boolean isAllowlisted = (policy.Is_Allowlisted__c == true);
+            decision.isAllowlisted = isAllowlisted;
+            // Safe-by-default operational & legal posture: blank Action_Mode__c defaults strictly to MONITOR_ONLY (Observe & Alert)
+            String actionMode = String.isBlank(policy.Action_Mode__c) ? 'MONITOR_ONLY' : policy.Action_Mode__c;
 
             // Already tripped in cache or fallback setting
             if (state.isTripped == true || globalFallbackTripped) {
                 decision.circuitTripped = true;
-                decision.allowed = (actionMode == 'MONITOR_ONLY');
-                decision.decision = decision.allowed ? 'MONITOR_WARNING' : 'BLOCKED';
-                decision.reason = String.isNotBlank(state.trippedReason)
-                    ? state.trippedReason
-                    : 'Circuit breaker is currently tripped for ' + botName + '.';
-                decision.fallbackMessage = 'This AI assistant has reached its configured safety threshold. Routing to standard support.';
+                if (isAllowlisted) {
+                    state.dailyCredits += estimate.credits;
+                    state.hourlyActions += unitActions;
+                    dirtyBots.add(botName);
+                    decision.allowed = true;
+                    decision.decision = 'ALLOWLIST_BYPASS';
+                    decision.reason = 'Allowlisted critical workflow bypassed tripped circuit for ' + botName + '.';
+                } else {
+                    decision.allowed = (actionMode == 'MONITOR_ONLY');
+                    if (decision.allowed) {
+                        state.dailyCredits += estimate.credits;
+                        state.hourlyActions += unitActions;
+                        dirtyBots.add(botName);
+                    }
+                    decision.decision = decision.allowed ? 'MONITOR_WARNING' : 'BLOCKED';
+                    decision.reason = String.isNotBlank(state.trippedReason)
+                        ? state.trippedReason
+                        : 'Circuit breaker is currently tripped for ' + botName + '.';
+                    decision.fallbackMessage = 'This AI assistant has reached its configured safety threshold. Routing to standard support.';
+                }
                 decision.remainingDailyCredits = Math.max(0, dailyCap - state.dailyCredits);
                 decision.remainingHourlyActions = Math.max(0, hourlyCap - state.hourlyActions);
                 decision.latencyMs = System.currentTimeMillis() - startedAt;
-                pulsesToPublish.add(buildUsagePulse(botName, req.actionType, estimate, policy.Department_Cost_Center__c, corrId, decision.decision, decision.latencyMs, nowUtc));
+                pulsesToPublish.add(buildUsagePulse(botName, effectiveActionType, decision.allowed ? estimate : zeroEstimate(), policy.Department_Cost_Center__c, corrId, decision.decision, decision.latencyMs, nowUtc, runtimeEnv));
                 decisions.add(decision);
                 continue;
             }
 
             Decimal projectedDailyCredits = state.dailyCredits + estimate.credits;
-            Integer projectedHourlyActions = state.hourlyActions + 1;
+            Integer projectedHourlyActions = state.hourlyActions + unitActions;
             Boolean dailyBreached = (dailyCap > 0 && projectedDailyCredits > dailyCap);
             Boolean hourlyBreached = (hourlyCap > 0 && projectedHourlyActions > hourlyCap);
 
@@ -293,7 +326,14 @@ public with sharing class FinOpsGuardrailService {
                     ? ('Daily Flex Credit cap exceeded (' + projectedDailyCredits.setScale(2) + ' / ' + dailyCap.setScale(0) + ' credits).')
                     : ('Hourly Action cap exceeded (' + projectedHourlyActions + ' / ' + hourlyCap.setScale(0) + ' actions).');
 
-                if (actionMode == 'MONITOR_ONLY') {
+                if (isAllowlisted) {
+                    state.dailyCredits = projectedDailyCredits;
+                    state.hourlyActions = projectedHourlyActions;
+                    dirtyBots.add(botName);
+                    decision.allowed = true;
+                    decision.decision = 'ALLOWLIST_BYPASS';
+                    decision.reason = 'Allowlisted critical workflow permitted despite breach: ' + breachReason;
+                } else if (actionMode == 'MONITOR_ONLY') {
                     state.dailyCredits = projectedDailyCredits;
                     state.hourlyActions = projectedHourlyActions;
                     dirtyBots.add(botName);
@@ -352,13 +392,14 @@ public with sharing class FinOpsGuardrailService {
 
             pulsesToPublish.add(buildUsagePulse(
                 botName,
-                req.actionType,
-                estimate,
+                effectiveActionType,
+                decision.allowed ? estimate : zeroEstimate(),
                 policy.Department_Cost_Center__c,
                 corrId,
                 decision.decision,
                 decision.latencyMs,
-                nowUtc
+                nowUtc,
+                runtimeEnv
             ));
             decisions.add(decision);
         }
@@ -368,12 +409,12 @@ public with sharing class FinOpsGuardrailService {
             writeCounterState(dirtyBot, workingCounters.get(dirtyBot), partition);
         }
 
-        // Single bulk EventBus.publish calls outside the loop (PublishImmediately prevents rollback loss)
+        // Single bulk EventBus.publish calls outside the loop with SaveResult inspection
         if (!pulsesToPublish.isEmpty()) {
-            EventBus.publish(pulsesToPublish);
+            publishEventsSafely(pulsesToPublish);
         }
         if (!tripsToPublish.isEmpty()) {
-            EventBus.publish(tripsToPublish);
+            publishEventsSafely(tripsToPublish);
         }
 
         return decisions;
@@ -398,8 +439,8 @@ public with sharing class FinOpsGuardrailService {
     }
 
     /**
-     * @description Trips Layer 1 circuit immediately in cache and publishes FinOps_Circuit_Trip__e
-     *              for manual 1-click emergency kill from Command Center.
+     * @description Trips Layer 1 circuit immediately in cache (preserving accumulated daily/hourly counters)
+     *              and publishes FinOps_Circuit_Trip__e for manual 1-click emergency kill from Command Center.
      * @param botApiName   Target Bot API Name.
      * @param botVersionId Optional BotVersion Id for Layer 2 ConnectApi deactivation.
      * @param reason       Operator justification.
@@ -412,33 +453,53 @@ public with sharing class FinOpsGuardrailService {
         String sanitizedBot = String.isBlank(botApiName) ? 'GLOBAL_ORG_CIRCUIT' : botApiName.trim();
         String corrId = generateCorrelationId(sanitizedBot);
         Datetime nowUtc = Datetime.now();
+        String dayBucket = nowUtc.formatGmt('yyyyMMdd');
+        String hourBucket = nowUtc.formatGmt('yyyyMMddHH');
         String safeReason = String.isBlank(reason) ? 'Manual Emergency Kill Switch engaged.' : reason.trim().left(255);
 
-        CounterState state = new CounterState(nowUtc.formatGmt('yyyyMMdd'), nowUtc.formatGmt('yyyyMMddHH'));
+        Cache.OrgPartition partition = resolveCachePartition();
+        CacheReadResult existing = readCounterState(
+            sanitizedBot,
+            dayBucket,
+            hourBucket,
+            partition,
+            FinOps_Circuit_State__c.getOrgDefaults()
+        );
+        CounterState state = (existing != null && existing.state != null)
+            ? existing.state
+            : new CounterState(dayBucket, hourBucket);
         state.isTripped = true;
         state.trippedReason = safeReason;
         state.trippedAt = nowUtc;
-        writeCounterState(sanitizedBot, state, resolveCachePartition());
+        writeCounterState(sanitizedBot, state, partition);
+
+        String resolvedVersionId = botVersionId;
+        if (String.isBlank(resolvedVersionId) && sanitizedBot != 'GLOBAL_ORG_CIRCUIT') {
+            Map<String, Id> activeVersions = resolveActiveBotVersions(new Set<String>{ sanitizedBot });
+            if (activeVersions.containsKey(sanitizedBot.toLowerCase())) {
+                resolvedVersionId = String.valueOf(activeVersions.get(sanitizedBot.toLowerCase()));
+            }
+        }
 
         FinOps_Circuit_Trip__e tripEvent = new FinOps_Circuit_Trip__e(
             Bot_Api_Name__c = sanitizedBot,
-            Bot_Version_Id__c = botVersionId,
+            Bot_Version_Id__c = resolvedVersionId,
             Policy_Developer_Name__c = 'MANUAL_OVERRIDE',
             Trip_Reason__c = safeReason,
             Action_Mode__c = 'HARD_STOP_AND_KILL',
             Auto_Kill_Requested__c = true,
-            Observed_Credits__c = 0,
+            Observed_Credits__c = state.dailyCredits == null ? 0 : state.dailyCredits,
             Credit_Cap__c = 0,
             Correlation_Id__c = corrId,
             Triggered_By_User_Id__c = UserInfo.getUserId(),
             Tripped_At__c = nowUtc
         );
-        EventBus.publish(tripEvent);
+        publishEventsSafely(new List<SObject>{ tripEvent });
         return corrId;
     }
 
     /**
-     * @description Resets Layer 1 cache and fallback Custom Setting circuit state with full CRUD/FLS enforcement.
+     * @description Resets Layer 1 cache and bot-scoped fallback Custom Setting circuit state with full CRUD/FLS enforcement.
      * @param botApiName    Target Bot API Name.
      * @param justification Operator audit justification.
      * @return Correlation Id of the audit log entry.
@@ -457,9 +518,14 @@ public with sharing class FinOpsGuardrailService {
         freshState.trippedAt = null;
         writeCounterState(sanitizedBot, freshState, resolveCachePartition());
 
-        // Reset Hierarchy Custom Setting fallback safely with explicit CRUD/FLS enforcement
+        // Reset Hierarchy Custom Setting fallback ONLY when it belongs to this bot (or global) so resetting Bot B never un-trips Bot A
         FinOps_Circuit_State__c orgDefault = FinOps_Circuit_State__c.getOrgDefaults();
         Boolean isNewSetting = (orgDefault == null || orgDefault.Id == null);
+        Boolean settingBelongsToBot = isNewSetting
+            || sanitizedBot == 'GLOBAL_ORG_CIRCUIT'
+            || String.isBlank(orgDefault.Active_Bot_Api_Name__c)
+            || orgDefault.Active_Bot_Api_Name__c.equalsIgnoreCase(sanitizedBot);
+
         if (isNewSetting && Schema.sObjectType.FinOps_Circuit_State__c.isCreateable()) {
             FinOps_Circuit_State__c freshSetting = new FinOps_Circuit_State__c(
                 SetupOwnerId = UserInfo.getOrganizationId(),
@@ -475,7 +541,7 @@ public with sharing class FinOpsGuardrailService {
                 new List<FinOps_Circuit_State__c>{ freshSetting }
             );
             Database.insert(settingDecision.getRecords(), false, AccessLevel.USER_MODE);
-        } else if (!isNewSetting && Schema.sObjectType.FinOps_Circuit_State__c.isUpdateable()) {
+        } else if (!isNewSetting && settingBelongsToBot && Schema.sObjectType.FinOps_Circuit_State__c.isUpdateable()) {
             orgDefault.Is_Tripped__c = false;
             orgDefault.Tripped_Reason__c = null;
             orgDefault.Tripped_At__c = null;
@@ -512,6 +578,109 @@ public with sharing class FinOpsGuardrailService {
         }
 
         return corrId;
+    }
+
+    /**
+     * @description Zero-SOQL detection of Salesforce Sandbox orgs using DomainParser.
+     *              Enables automatic 16-credit/action Sandbox-to-Prod leak metering on Layer 1.
+     * @return True when executing inside a Sandbox org.
+     */
+    public static Boolean isSandboxOrg() {
+        if (Test.isRunningTest() && testSandboxOverride != null) {
+            return testSandboxOverride;
+        }
+        if (cachedIsSandbox != null) {
+            return cachedIsSandbox;
+        }
+        try {
+            Domain parsed = System.DomainParser.parse(URL.getOrgDomainUrl());
+            cachedIsSandbox = String.isNotBlank(parsed.getSandboxName());
+        } catch (Exception ex) {
+            cachedIsSandbox = false;
+        }
+        return cachedIsSandbox;
+    }
+
+    /**
+     * @description Checks whether a specific bot is allowlisted as a mission-critical workflow.
+     * @param botApiName Target Bot API Name.
+     * @return True if policy marks Is_Allowlisted__c = true.
+     */
+    public static Boolean isBotAllowlisted(String botApiName) {
+        if (String.isBlank(botApiName)) {
+            return false;
+        }
+        FinOps_Budget_Policy__mdt policy = loadPoliciesByBot().get(botApiName.trim().toLowerCase());
+        return policy != null && policy.Is_Allowlisted__c == true;
+    }
+
+    private static String resolveEffectiveActionType(String rawActionType, Boolean sandboxMode) {
+        String normalized = String.isBlank(rawActionType) ? 'STANDARD_ACTION' : rawActionType.trim().toUpperCase();
+        if (!sandboxMode) {
+            return normalized;
+        }
+        if (normalized == 'STANDARD_ACTION') {
+            return 'SANDBOX_ACTION';
+        }
+        if (normalized == 'VOICE_TURN') {
+            return 'SANDBOX_VOICE_TURN';
+        }
+        return normalized;
+    }
+
+    /**
+     * @description Bulk-resolves active BotVersion Ids by BotDefinition DeveloperName (lowercase keyed).
+     *              Safely guards against orgs where Einstein Bots / Agentforce metadata is disabled.
+     * @param botApiNames Set of Bot API names.
+     * @return Map of lowercase botApiName -> active BotVersion Id.
+     */
+    public static Map<String, Id> resolveActiveBotVersions(Set<String> botApiNames) {
+        Map<String, Id> resolved = new Map<String, Id>();
+        if (botApiNames == null || botApiNames.isEmpty()) {
+            return resolved;
+        }
+        Map<String, Schema.SObjectType> gd = Schema.getGlobalDescribe();
+        if (gd == null || !gd.containsKey('botversion')) {
+            return resolved;
+        }
+        try {
+            Map<String, Object> binds = new Map<String, Object>{ 'targetNames' => botApiNames };
+            List<SObject> rows = Database.queryWithBinds(
+                'SELECT Id, BotDefinition.DeveloperName FROM BotVersion ' +
+                'WHERE Status = \'Active\' AND BotDefinition.DeveloperName IN :targetNames LIMIT 200',
+                binds,
+                AccessLevel.USER_MODE
+            );
+            for (SObject row : rows) {
+                SObject def = row.getSObject('BotDefinition');
+                if (def != null && def.get('DeveloperName') != null) {
+                    String devName = String.valueOf(def.get('DeveloperName')).trim().toLowerCase();
+                    resolved.put(devName, (Id) row.get('Id'));
+                }
+            }
+        } catch (Exception ex) {
+            System.debug(LoggingLevel.WARN, 'FinOpsGuardrailService: BotVersion dynamic lookup skipped -> ' + ex.getMessage());
+        }
+        return resolved;
+    }
+
+    private static CreditEstimate zeroEstimate() {
+        CreditEstimate z = new CreditEstimate();
+        z.credits = 0;
+        z.costUsd = 0;
+        return z;
+    }
+
+    private static void publishEventsSafely(List<SObject> eventsToPublish) {
+        if (eventsToPublish == null || eventsToPublish.isEmpty()) {
+            return;
+        }
+        List<Database.SaveResult> results = EventBus.publish(eventsToPublish);
+        for (Database.SaveResult sr : results) {
+            if (!sr.isSuccess()) {
+                System.debug(LoggingLevel.ERROR, 'FinOpsGuardrailService: EventBus.publish failed -> ' + sr.getErrors());
+            }
+        }
     }
 
     /**
@@ -561,7 +730,7 @@ public with sharing class FinOpsGuardrailService {
 
         Decimal baseCredits = (card != null && card.Credits_Per_Unit__c != null)
             ? card.Credits_Per_Unit__c
-            : DEFAULT_CREDITS_PER_ACTION;
+            : (key == 'sandbox_action' ? 16.0 : (key == 'sandbox_voice_turn' ? 24.0 : (key == 'voice_turn' ? 30.0 : DEFAULT_CREDITS_PER_ACTION)));
         Decimal usdPerCredit = (card != null && card.Unit_Price_USD__c != null)
             ? card.Unit_Price_USD__c
             : DEFAULT_USD_PER_CREDIT;
@@ -704,7 +873,8 @@ public with sharing class FinOpsGuardrailService {
         String corrId,
         String decisionLabel,
         Long latencyMs,
-        Datetime occurredAt
+        Datetime occurredAt,
+        String environmentType
     ) {
         return new FinOps_Usage_Pulse__e(
             Bot_Api_Name__c = botName.left(80),
@@ -714,6 +884,7 @@ public with sharing class FinOpsGuardrailService {
             Department_Cost_Center__c = String.isBlank(costCenter) ? 'UNASSIGNED' : costCenter.left(80),
             Correlation_Id__c = corrId,
             Guard_Decision__c = decisionLabel,
+            Environment_Type__c = String.isBlank(environmentType) ? 'PRODUCTION' : environmentType.left(24),
             Execution_Latency_Ms__c = latencyMs,
             Initiating_User_Id__c = UserInfo.getUserId(),
             Occurred_At__c = occurredAt

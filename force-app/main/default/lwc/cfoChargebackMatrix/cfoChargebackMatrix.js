@@ -5,12 +5,26 @@ import getChargebackMatrix from '@salesforce/apex/FinOpsCommandController.getCha
 import exportChargebackCsv from '@salesforce/apex/FinOpsCommandController.exportChargebackCsv';
 import runChargebackNow from '@salesforce/apex/FinOpsCommandController.runChargebackNow';
 
-const DEFAULT_PERIODS = [
-    { label: '2026-12 (Current)', value: '2026-12' },
-    { label: '2026-11', value: '2026-11' },
-    { label: '2026-10', value: '2026-10' },
-    { label: '2026-09', value: '2026-09' }
-];
+function getCurrentUtcPeriod() {
+    const now = new Date();
+    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function buildRecentPeriodOptions(anchorPeriod) {
+    const now = new Date();
+    const options = [];
+    const seen = new Set();
+    for (let offset = 0; offset < 6; offset += 1) {
+        const dt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
+        const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+        options.push({ label: offset === 0 ? `${ym} (Current)` : ym, value: ym });
+        seen.add(ym);
+    }
+    if (anchorPeriod && !seen.has(anchorPeriod)) {
+        options.unshift({ label: `${anchorPeriod} (Selected)`, value: anchorPeriod });
+    }
+    return options;
+}
 
 function formatNumber(val, decimals = 0) {
     const num = Number(val);
@@ -44,9 +58,9 @@ function extractError(error) {
 }
 
 export default class CfoChargebackMatrix extends LightningElement {
-    @api defaultBillingPeriod = '2026-12';
+    @api defaultBillingPeriod = '';
 
-    selectedBillingPeriod = '2026-12';
+    selectedBillingPeriod = getCurrentUtcPeriod();
     searchTerm = '';
     matrix;
     errorMessage = '';
@@ -55,8 +69,8 @@ export default class CfoChargebackMatrix extends LightningElement {
     wiredMatrixResult;
 
     connectedCallback() {
-        if (this.defaultBillingPeriod) {
-            this.selectedBillingPeriod = this.defaultBillingPeriod;
+        if (this.defaultBillingPeriod && /^\d{4}-\d{2}$/.test(this.defaultBillingPeriod.trim())) {
+            this.selectedBillingPeriod = this.defaultBillingPeriod.trim();
         }
     }
 
@@ -76,7 +90,14 @@ export default class CfoChargebackMatrix extends LightningElement {
     }
 
     get periodOptions() {
-        return DEFAULT_PERIODS;
+        return buildRecentPeriodOptions(this.selectedBillingPeriod);
+    }
+
+    get formattedUnitCostPer1kActions() {
+        const actions = Number(this.matrix?.totalActions || 0);
+        const cost = Number(this.matrix?.totalAllocatedCostUsd || 0);
+        if (actions <= 0) return 'USD 0.00 / 1k';
+        return `${formatUsd((cost / actions) * 1000)} / 1k`;
     }
 
     get isBusy() {
@@ -134,22 +155,25 @@ export default class CfoChargebackMatrix extends LightningElement {
 
     get pricingModels() {
         const rec = String(this.matrix?.recommendedContractModel || '').toUpperCase();
+        const flexAnnual = rec.includes('COMMIT') && this.matrix?.flexCommitAnnualUsd !== undefined
+            ? this.matrix.flexCommitAnnualUsd
+            : this.matrix?.flexPayGoAnnualUsd;
         const models = [
             {
                 id: 'flex',
                 testId: 'model-flex',
                 keyMatch: 'FLEX',
-                name: 'Flex Credits Pay-As-You-Go',
-                annualUsd: this.matrix?.flexPayGoAnnualUsd,
-                notes: 'USD 500 per 100k credits (USD 0.005/credit). Optimal for variable or low-mid volume with C29 hard caps.'
+                name: rec.includes('COMMIT') ? 'Flex Credits Commit Pack (-10%)' : 'Flex Credits Pay-As-You-Go',
+                annualUsd: flexAnnual,
+                notes: 'USD 500 per 100k credits (USD 0.005/credit). Optimal for variable or low-mid volume with MeterWard hard caps.'
             },
             {
                 id: 'profile',
                 testId: 'model-profile',
                 keyMatch: 'PROFILE',
-                name: 'Data 360 Profile Pricing',
+                name: 'Per-Seat Profile Pricing (UE+)',
                 annualUsd: this.matrix?.profilePricingAnnualUsd,
-                notes: 'Flat per-profile predictable tier for steady high-volume unified profile workloads.'
+                notes: 'Flat annual per-seat Agentforce licensing tier for steady high-volume internal workloads.'
             },
             {
                 id: 'aela',
@@ -182,7 +206,7 @@ export default class CfoChargebackMatrix extends LightningElement {
             const department =
                 row.departmentCostCenter || row.departmentName || row.costCenter || `Department ${index + 1}`;
             const actions = Number(row.actionCount ?? row.totalActions ?? 0);
-            const credits = Number(row.flexCredits ?? row.totalCredits ?? 0);
+            const credits = Number(row.totalFlexCredits ?? row.flexCredits ?? row.totalCredits ?? 0);
             const costUsd = Number(row.allocatedCostUsd ?? row.usdCost ?? 0);
             const budgetUsd = Number(row.budgetUsd ?? 0);
             const varianceUsd = Number(row.varianceUsd ?? costUsd - budgetUsd);
@@ -223,7 +247,11 @@ export default class CfoChargebackMatrix extends LightningElement {
     }
 
     handlePeriodChange(event) {
-        this.selectedBillingPeriod = event.detail.value;
+        const nextPeriod = event.detail.value;
+        if (!nextPeriod || nextPeriod === this.selectedBillingPeriod) {
+            return;
+        }
+        this.selectedBillingPeriod = nextPeriod;
         this.isLoading = true;
     }
 
@@ -241,8 +269,8 @@ export default class CfoChargebackMatrix extends LightningElement {
             }
             this.dispatchEvent(
                 new ShowToastEvent({
-                    title: 'Chargeback Snapshot Queued',
-                    message: `Recalculated department allocations for period ${this.selectedBillingPeriod}.`,
+                    title: 'Chargeback Job Queued',
+                    message: `Asynchronous chargeback allocation queued for ${this.selectedBillingPeriod}. Refresh shortly for updated rows.`,
                     variant: 'success'
                 })
             );
@@ -295,6 +323,17 @@ export default class CfoChargebackMatrix extends LightningElement {
 
     triggerFileDownload(filename, content, mimeType) {
         const anchor = document.createElement('a');
+        if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            const blob = new Blob([content], { type: `${mimeType};charset=utf-8;` });
+            const objectUrl = URL.createObjectURL(blob);
+            anchor.href = objectUrl;
+            anchor.download = filename;
+            anchor.click();
+            if (typeof URL.revokeObjectURL === 'function') {
+                setTimeout(() => URL.revokeObjectURL(objectUrl), 100);
+            }
+            return;
+        }
         anchor.href = `data:${mimeType};charset=utf-8,${encodeURIComponent(content)}`;
         anchor.download = filename;
         anchor.click();

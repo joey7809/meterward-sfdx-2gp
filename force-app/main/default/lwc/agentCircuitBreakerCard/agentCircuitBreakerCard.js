@@ -1,4 +1,5 @@
 import { LightningElement, api, wire } from 'lwc';
+import { refreshApex } from '@salesforce/apex';
 import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import getAgentCircuitCards from '@salesforce/apex/FinOpsCommandController.getAgentCircuitCards';
 import triggerEmergencyKillSwitch from '@salesforce/apex/FinOpsCommandController.triggerEmergencyKillSwitch';
@@ -21,6 +22,7 @@ export default class AgentCircuitBreakerCard extends LightningElement {
     @api botApiName;
 
     loadedAgent;
+    wiredCardsResult;
     isModalOpen = false;
     modalMode = 'KILL'; // 'KILL' | 'RESET'
     actionReason = '';
@@ -28,7 +30,9 @@ export default class AgentCircuitBreakerCard extends LightningElement {
     errorMessage = '';
 
     @wire(getAgentCircuitCards)
-    wiredCards({ data }) {
+    wiredCards(result) {
+        this.wiredCardsResult = result;
+        const { data } = result;
         if (!this.agent && this.botApiName && Array.isArray(data)) {
             this.loadedAgent = data.find((item) => item.botApiName === this.botApiName);
         }
@@ -50,11 +54,20 @@ export default class AgentCircuitBreakerCard extends LightningElement {
     }
 
     get actionModeLabel() {
-        return this.effectiveAgent?.actionMode || 'HARD_BLOCK';
+        return this.effectiveAgent?.actionMode || 'MONITOR_ONLY';
     }
 
     get statusBadgeLabel() {
-        return this.effectiveAgent?.isTripped ? 'CIRCUIT TRIPPED' : 'ARMED & PROTECTED';
+        if (this.effectiveAgent?.isAllowlisted) {
+            return 'ALLOWLISTED (PROTECTED)';
+        }
+        if (this.effectiveAgent?.isTripped) {
+            return 'CIRCUIT TRIPPED';
+        }
+        if (this.actionModeLabel === 'MONITOR_ONLY') {
+            return 'OBSERVE-ONLY';
+        }
+        return 'ARMED & PROTECTED';
     }
 
     get statusBadgeClass() {
@@ -104,6 +117,12 @@ export default class AgentCircuitBreakerCard extends LightningElement {
     }
 
     get killButtonDisabled() {
+        if (this.isSubmitting) return true;
+        if (this.effectiveAgent?.isAllowlisted === true) return true;
+        return this.effectiveAgent?.canManageKillSwitch === false;
+    }
+
+    get resetButtonDisabled() {
         if (this.isSubmitting) return true;
         return this.effectiveAgent?.canManageKillSwitch === false;
     }
@@ -200,6 +219,9 @@ export default class AgentCircuitBreakerCard extends LightningElement {
             }
 
             this.isModalOpen = false;
+            if (!this.agent && this.wiredCardsResult) {
+                await refreshApex(this.wiredCardsResult);
+            }
             this.dispatchEvent(
                 new ShowToastEvent({
                     title: this.modalMode === 'KILL' ? 'Kill-Switch Executed' : 'Circuit Breaker Re-Armed',

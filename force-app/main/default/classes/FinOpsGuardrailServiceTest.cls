@@ -11,6 +11,7 @@ private class FinOpsGuardrailServiceTest {
         FinOpsGuardrailService.testInMemoryCache.clear();
         FinOpsGuardrailService.forceCacheFallbackInTest = false;
         FinOpsGuardrailService.testEmergencyKillPermissionOverride = null;
+        FinOpsGuardrailService.testSandboxOverride = false;
 
         FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>{
             'service_bot' => FinOpsTestDataFactory.buildPolicy(
@@ -214,6 +215,58 @@ private class FinOpsGuardrailServiceTest {
             Assert.isNotNull(resetCorr);
             FinOpsGuardrailService.CacheReadResult afterReset = FinOpsGuardrailService.inspectCounterState('Service_Bot');
             Assert.isFalse(afterReset.state.isTripped, 'Circuit must be armed after admin reset.');
+        }
+    }
+
+    @IsTest
+    static void testSafeObserveOnlyDefaultAllowlistAndSandboxAutoDetection() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('sbx1', 'FinOps_Guard_Admin');
+
+        System.runAs(adminUser) {
+            seedInMemoryPoliciesAndRates();
+
+            // 1. Blank Action_Mode__c must default strictly to MONITOR_ONLY (Observe & Alert)
+            FinOps_Budget_Policy__mdt blankModePolicy = FinOpsTestDataFactory.buildPolicy(
+                'Default_Safe_Bot', 'Default_Safe_Bot', 'CC-3100-OPS', 10, 1, null, false
+            );
+            FinOpsGuardrailService.testPoliciesByBot.put('default_safe_bot', blankModePolicy);
+
+            FinOpsGuardrailService.GuardrailRequest safeReq = new FinOpsGuardrailService.GuardrailRequest();
+            safeReq.botApiName = 'Default_Safe_Bot';
+            safeReq.actionType = 'STANDARD_ACTION';
+            FinOpsGuardrailService.GuardrailDecision safeDec = FinOpsGuardrailService.checkBudget(safeReq);
+            Assert.isTrue(safeDec.allowed, 'Blank Action_Mode__c must default safely to MONITOR_ONLY.');
+            Assert.areEqual('MONITOR_WARNING', safeDec.decision);
+
+            // 2. Allowlisted critical workflow bypasses HARD_STOP cleanly
+            FinOps_Budget_Policy__mdt allowlistPolicy = FinOpsTestDataFactory.buildPolicy(
+                'Checkout_Critical_Bot', 'Checkout_Critical_Bot', 'CC-1000-REV', 10, 1, 'HARD_STOP_AND_KILL', true
+            );
+            allowlistPolicy.Is_Allowlisted__c = true;
+            FinOpsGuardrailService.testPoliciesByBot.put('checkout_critical_bot', allowlistPolicy);
+
+            FinOpsGuardrailService.GuardrailRequest critReq = new FinOpsGuardrailService.GuardrailRequest();
+            critReq.botApiName = 'Checkout_Critical_Bot';
+            critReq.actionType = 'STANDARD_ACTION';
+            FinOpsGuardrailService.GuardrailDecision critDec = FinOpsGuardrailService.checkBudget(critReq);
+            Assert.isTrue(critDec.allowed, 'Allowlisted workflow must bypass hard stops.');
+            Assert.areEqual('ALLOWLIST_BYPASS', critDec.decision);
+            Assert.isTrue(critDec.isAllowlisted);
+
+            // 3. Zero-SOQL Sandbox auto-detection applies 16 credits (Standard) and 24 credits (Voice)
+            FinOpsGuardrailService.testSandboxOverride = true;
+            FinOpsGuardrailService.GuardrailRequest sbxStd = new FinOpsGuardrailService.GuardrailRequest();
+            sbxStd.botApiName = 'Default_Safe_Bot';
+            sbxStd.actionType = 'STANDARD_ACTION';
+            FinOpsGuardrailService.GuardrailDecision sbxStdDec = FinOpsGuardrailService.checkBudget(sbxStd);
+            Assert.areEqual('SANDBOX', sbxStdDec.environmentType);
+            Assert.areEqual(16, sbxStdDec.estimatedCredits, 'Sandbox standard action must meter at 16 credits.');
+
+            FinOpsGuardrailService.GuardrailRequest sbxVoice = new FinOpsGuardrailService.GuardrailRequest();
+            sbxVoice.botApiName = 'Default_Safe_Bot';
+            sbxVoice.actionType = 'VOICE_TURN';
+            FinOpsGuardrailService.GuardrailDecision sbxVoiceDec = FinOpsGuardrailService.checkBudget(sbxVoice);
+            Assert.areEqual(24, sbxVoiceDec.estimatedCredits, 'Sandbox voice action must meter at 24 credits.');
         }
     }
 }

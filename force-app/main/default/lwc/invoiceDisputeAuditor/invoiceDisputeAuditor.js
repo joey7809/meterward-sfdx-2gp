@@ -3,18 +3,33 @@ import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import getInvoiceDiscrepancies from '@salesforce/apex/FinOpsCommandController.getInvoiceDiscrepancies';
 import generateDisputeEvidencePacket from '@salesforce/apex/FinOpsCommandController.generateDisputeEvidencePacket';
 
-const PERIOD_OPTIONS = [
-    { label: '2026-12 (Current)', value: '2026-12' },
-    { label: '2026-11', value: '2026-11' },
-    { label: '2026-10', value: '2026-10' },
-    { label: '2026-09', value: '2026-09' }
-];
+function getCurrentUtcPeriod() {
+    const now = new Date();
+    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function buildRecentPeriodOptions(anchorPeriod) {
+    const now = new Date();
+    const options = [];
+    const seen = new Set();
+    for (let offset = 0; offset < 6; offset += 1) {
+        const dt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
+        const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+        options.push({ label: offset === 0 ? `${ym} (Current)` : ym, value: ym });
+        seen.add(ym);
+    }
+    if (anchorPeriod && !seen.has(anchorPeriod)) {
+        options.unshift({ label: `${anchorPeriod} (Selected)`, value: anchorPeriod });
+    }
+    return options;
+}
 
 const SEVERITY_OPTIONS = [
     { label: 'All Severities', value: 'ALL' },
     { label: 'Critical', value: 'CRITICAL' },
     { label: 'High', value: 'HIGH' },
-    { label: 'Medium', value: 'MEDIUM' }
+    { label: 'Medium', value: 'MEDIUM' },
+    { label: 'Low', value: 'LOW' }
 ];
 
 function formatNumber(val, decimals = 0) {
@@ -51,9 +66,9 @@ function extractError(error) {
 }
 
 export default class InvoiceDisputeAuditor extends LightningElement {
-    @api defaultInvoicePeriod = '2026-12';
+    @api defaultInvoicePeriod = '';
 
-    selectedInvoicePeriod = '2026-12';
+    selectedInvoicePeriod = getCurrentUtcPeriod();
     selectedSeverity = 'ALL';
     orderFormRef = '';
     discrepancies = [];
@@ -64,8 +79,8 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     isGenerating = false;
 
     connectedCallback() {
-        if (this.defaultInvoicePeriod) {
-            this.selectedInvoicePeriod = this.defaultInvoicePeriod;
+        if (this.defaultInvoicePeriod && /^\d{4}-\d{2}$/.test(this.defaultInvoicePeriod.trim())) {
+            this.selectedInvoicePeriod = this.defaultInvoicePeriod.trim();
         }
     }
 
@@ -93,7 +108,7 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     }
 
     get periodOptions() {
-        return PERIOD_OPTIONS;
+        return buildRecentPeriodOptions(this.selectedInvoicePeriod);
     }
 
     get severityOptions() {
@@ -195,7 +210,12 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     }
 
     handlePeriodChange(event) {
-        this.selectedInvoicePeriod = event.detail.value;
+        const nextPeriod = event.detail.value;
+        if (!nextPeriod || nextPeriod === this.selectedInvoicePeriod) {
+            return;
+        }
+        this.selectedInvoicePeriod = nextPeriod;
+        this.orderFormRef = '';
         this.generatedPacket = undefined;
         this.isLoading = true;
     }
@@ -234,9 +254,10 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     }
 
     async handleGeneratePacket() {
-        const ids = Array.from(this.selectedIds);
+        const visibleIds = new Set(this.filteredDiscrepancies.map((item) => item.id));
+        const ids = Array.from(this.selectedIds).filter((id) => visibleIds.has(id));
         if (ids.length === 0) {
-            this.errorMessage = 'Select at least one discrepancy to generate a Forensic Dispute Packet.';
+            this.errorMessage = 'Select at least one visible discrepancy to generate a Forensic Dispute Packet.';
             return;
         }
 
@@ -277,6 +298,17 @@ export default class InvoiceDisputeAuditor extends LightningElement {
 
     triggerFileDownload(filename, content, mimeType) {
         const anchor = document.createElement('a');
+        if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            const blob = new Blob([content], { type: `${mimeType};charset=utf-8;` });
+            const objectUrl = URL.createObjectURL(blob);
+            anchor.href = objectUrl;
+            anchor.download = filename;
+            anchor.click();
+            if (typeof URL.revokeObjectURL === 'function') {
+                setTimeout(() => URL.revokeObjectURL(objectUrl), 100);
+            }
+            return;
+        }
         anchor.href = `data:${mimeType};charset=utf-8,${encodeURIComponent(content)}`;
         anchor.download = filename;
         anchor.click();

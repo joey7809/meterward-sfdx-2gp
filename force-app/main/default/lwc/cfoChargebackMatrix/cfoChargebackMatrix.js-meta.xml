@@ -14,9 +14,8 @@
             <property
                 name="defaultBillingPeriod"
                 type="String"
-                default="2026-12"
                 label="Default Billing Period (YYYY-MM)"
-                description="Initial billing period loaded in the CFO Chargeback Matrix."
+                description="Optional initial billing period (defaults dynamically to current UTC month when blank)."
             />
         </targetConfig>
     </targetConfigs>

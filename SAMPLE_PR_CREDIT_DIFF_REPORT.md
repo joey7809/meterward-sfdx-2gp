@@ -1,4 +1,4 @@
-<!-- c29-finops-credit-diff -->
+<!-- meterward-finops-credit-diff -->
 # Pre-Deploy CI/CD FinOps Credit-Diff Report — [BLOCK] Deployment Halted - High Flex Credit Burn Risk
 
 > **Verdict:** `BLOCK` | **CI Exit Code:** `1` | **Baseline Volume:** 25,000 invocations/month | **Rate Card:** USD 500 / 100,000 Flex Credits (USD 0.005/credit)
@@ -7,10 +7,10 @@
 
 | Metric | Projected Value | Notes |
 | :--- | ---: | :--- |
-| **Estimated Monthly Delta (Flex Credits)** | **+8,542,650 credits/mo** | Incremental risk over guarded baseline |
-| **Estimated Monthly Cost Delta (USD)** | **+USD 42,713.25/mo** | Block threshold: USD 1,500.00/mo |
-| **Annualized Unmitigated Exposure** | **+USD 512,559.00/yr** | Overages billed in arrears (no native SF hard stop) |
-| **Sandbox QA Run Projection (1,000 tests)** | **64,000 credits (USD 320.00)** | 16 credits/action — invisible in Salesforce Digital Wallet |
+| **Estimated Monthly Delta (Flex Credits)** | **+7,017,650 credits/mo** | Incremental risk over guarded baseline |
+| **Estimated Monthly Cost Delta (USD)** | **+USD 35,088.25/mo** | Block threshold: USD 1,500.00/mo |
+| **Annualized Unmitigated Exposure** | **+USD 421,059.00/yr** | Overages billed in arrears (no native SF hard stop) |
+| **Sandbox QA Run Projection (1,000 tests)** | **48,000 credits (USD 240.00)** | 16 credits/action — invisible in Salesforce Digital Wallet |
 | **Findings Breakdown** | **8 BLOCK / 1 WARN** | 5 Salesforce metadata files scanned |
 
 ## File-by-File Credit-Diff Matrix
@@ -18,10 +18,10 @@
 | Metadata File | Type | Inline Guardrail (`<50ms`) | Monthly Delta Credits | Monthly Delta USD | Status |
 | :--- | :--- | :---: | ---: | ---: | :---: |
 | `samples/aggressive-datastream.dataStream-meta.xml` | DataStream | `MISSING` | +517,650 | +USD 2,588.25 | **BLOCK** |
-| `samples/bad-runaway-flow.flow-meta.xml` | Flow | `MISSING` | +5,700,000 | +USD 28,500.00 | **BLOCK** |
-| `samples/prompt-loop-template.promptTemplate-meta.xml` | PromptTemplate | `MISSING` | +375,000 | +USD 1,875.00 | **BLOCK** |
+| `samples/bad-runaway-flow.flow-meta.xml` | Flow | `MISSING` | +5,000,000 | +USD 25,000.00 | **BLOCK** |
+| `samples/prompt-loop-template.promptTemplate-meta.xml` | PromptTemplate | `MISSING` | +250,000 | +USD 1,250.00 | **BLOCK** |
 | `samples/safe-wrapped-action.cls` | ApexClass | `PROTECTED` | 0 | USD 0.00 | **PASS** |
-| `samples/trigger-trap-action.cls` | ApexClass | `MISSING` | +1,950,000 | +USD 9,750.00 | **BLOCK** |
+| `samples/trigger-trap-action.cls` | ApexClass | `MISSING` | +1,250,000 | +USD 6,250.00 | **BLOCK** |
 
 ## Detailed Findings & Remediation
 
@@ -72,21 +72,21 @@
 - **Matched Code/XML:** `update casesToUpdate;`
 - **Estimated Delta:** +450,000 Flex Credits/month (**+USD 2,250.00/month**)
 - **Root Cause:** Invocable Agentforce action executes DML/EventBus directly, escalating metering from simple action (2 Flex Credits / USD 0.01) to cascading Flow/Trigger automation (20 Flex Credits / USD 0.10 per invocation = 10x burn).
-- **Recommended Fix:** Gate DML/cascade behind FinOpsGuardrailService.checkBudget('Your_Bot_Api_Name', requests.size()) and aggregate writes asynchronously via FinOps_Usage_Pulse__e or batch bulkification.
+- **Recommended Fix:** Gate DML/cascade behind FinOpsGuardrailService.checkBudget(req) using GuardrailRequest (botApiName, actionUnits = requests.size()) and aggregate writes asynchronously via bulkified handlers.
 
 ### 8. [BLOCK] `RULE-02-ASYNC-RECURSION-LOOP` — Unbounded Async Fan-Out / Queueable Chaining Risk
 - **File:** `samples/trigger-trap-action.cls` (Line 26, ApexClass)
 - **Matched Code/XML:** `System.enqueueJob(new CaseAiEnrichmentQueueable(req.caseId));`
 - **Estimated Delta:** +1,250,000 Flex Credits/month (**+USD 6,250.00/month**)
 - **Root Cause:** Async execution (System.enqueueJob) can spawn runaway execution cascades outside Digital Wallet's hours-long alerting latency, burning thousands of Flex Credits before human intervention.
-- **Recommended Fix:** Enforce a max recursion depth counter AND invoke FinOpsGuardrailService.checkBudget(botApiName, batchSize) at the start of execute(QueueableContext) so Layer 1 halts runaway chains in <50ms at 0 extra Flex Credits.
+- **Recommended Fix:** Enforce a max recursion depth counter AND invoke FinOpsGuardrailService.checkBudget(req) (GuardrailRequest with botApiName & actionUnits) at the start of execute(QueueableContext) so Layer 1 halts runaway chains in <50ms at 0 extra Flex Credits.
 
 ### 9. [BLOCK] `RULE-04-MISSING-FINOPS-GUARDRAIL` — Missing Inline FinOpsGuardrailService.checkBudget() Wrapper
 - **File:** `samples/trigger-trap-action.cls` (Line 13, ApexClass)
 - **Matched Code/XML:** `@InvocableMethod(`
 - **Estimated Delta:** +250,000 Flex Credits/month (**+USD 1,250.00/month**)
 - **Root Cause:** Credit-consuming Apex entry point lacks Layer 1 inline guardrail protection. Without checkBudget(), Salesforce Digital Wallet will NOT stop execution at 100% and will bill overages in arrears.
-- **Recommended Fix:** Add at method entry: FinOpsGuardrailService.GuardrailRequest req = new FinOpsGuardrailService.GuardrailRequest(); req.botApiName = 'Bot_Api_Name'; req.actionCount = requests.size(); FinOpsGuardrailService.GuardrailResult res = FinOpsGuardrailService.checkBudget(req); if (!res.allowed) { return blockedResponse; }
+- **Recommended Fix:** Add at method entry: FinOpsGuardrailService.GuardrailRequest req = new FinOpsGuardrailService.GuardrailRequest(); req.botApiName = 'Bot_Api_Name'; req.actionUnits = requests.size(); FinOpsGuardrailService.GuardrailDecision decision = FinOpsGuardrailService.checkBudget(req); if (!decision.allowed) { return blockedResponse; }
 
 ---
-_Generated locally by **C29 FinOps Guard Pre-Deploy CI/CD Credit-Diff Estimator** (Zero-Egress Static Analysis — 0 bytes sent to external APIs)._
+_Generated locally by **MeterWard FinOps Guard Pre-Deploy CI/CD Credit-Diff Estimator** (Zero-Egress Static Analysis — 0 bytes sent to external APIs)._

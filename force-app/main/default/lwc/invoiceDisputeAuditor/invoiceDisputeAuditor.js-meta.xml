@@ -14,9 +14,8 @@
             <property
                 name="defaultInvoicePeriod"
                 type="String"
-                default="2026-12"
                 label="Default Invoice Period (YYYY-MM)"
-                description="Initial invoice reconciliation period loaded by the auditor."
+                description="Optional initial invoice period (defaults dynamically to current UTC month when blank)."
             />
         </targetConfig>
     </targetConfigs>

@@ -10,6 +10,7 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
         public String botApiName;
         public String costCenter;
         public String decision;
+        public String environmentType;
         public Integer eventCount = 0;
         public Decimal totalCredits = 0;
         public Decimal totalCostUsd = 0;
@@ -36,7 +37,8 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
             String botName = String.isBlank(pulse.Bot_Api_Name__c) ? 'UNSPECIFIED_BOT' : pulse.Bot_Api_Name__c.trim();
             String costCenter = String.isBlank(pulse.Department_Cost_Center__c) ? 'UNASSIGNED' : pulse.Department_Cost_Center__c.trim();
             String decision = String.isBlank(pulse.Guard_Decision__c) ? 'ALLOWED' : pulse.Guard_Decision__c.trim();
-            String bucketKey = botName + '|' + costCenter + '|' + decision;
+            String envType = String.isBlank(pulse.Environment_Type__c) ? 'PRODUCTION' : pulse.Environment_Type__c.trim().toUpperCase();
+            String bucketKey = botName + '|' + costCenter + '|' + decision + '|' + envType;
 
             PulseAggregate agg = buckets.get(bucketKey);
             if (agg == null) {
@@ -44,6 +46,7 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
                 agg.botApiName = botName;
                 agg.costCenter = costCenter;
                 agg.decision = decision;
+                agg.environmentType = envType;
                 buckets.put(bucketKey, agg);
             }
             agg.eventCount += 1;
@@ -70,6 +73,8 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
                 Estimated_Cost_USD__c = agg.totalCostUsd.setScale(4),
                 Department_Cost_Center__c = agg.costCenter.left(80),
                 Execution_Layer__c = 'LAYER_1_INLINE_CACHE',
+                Environment_Type__c = agg.environmentType.left(24),
+                Pulse_Count__c = agg.eventCount,
                 Latency_Ms__c = agg.maxLatencyMs,
                 Correlation_Id__c = agg.lastCorrelationId,
                 Actor_User_Id__c = agg.lastActorUserId,
@@ -90,6 +95,9 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
         if (decision == 'THROTTLED') {
             return 'GUARDRAIL_THROTTLE';
         }
+        if (decision == 'ALLOWLIST_BYPASS') {
+            return 'GUARDRAIL_ALLOWLIST_BYPASS';
+        }
         return 'GUARDRAIL_ALLOW';
     }
 
@@ -97,7 +105,7 @@ public with sharing class FinOpsUsagePulseTriggerHandler {
         if (decision == 'BLOCKED') {
             return 'CRITICAL';
         }
-        if (decision == 'THROTTLED' || decision == 'MONITOR_WARNING') {
+        if (decision == 'THROTTLED' || decision == 'MONITOR_WARNING' || decision == 'ALLOWLIST_BYPASS') {
             return 'WARNING';
         }
         return 'INFO';

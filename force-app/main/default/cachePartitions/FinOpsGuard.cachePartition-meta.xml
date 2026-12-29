@@ -4,8 +4,8 @@
     <isDefaultPartition>false</isDefaultPartition>
     <masterLabel>FinOps Guard Circuit Cache</masterLabel>
     <platformCachePartitionTypes>
-        <allocatedCapacity>3</allocatedCapacity>
-        <allocatedPartnerCapacity>3</allocatedPartnerCapacity>
+        <allocatedCapacity>0</allocatedCapacity>
+        <allocatedPartnerCapacity>0</allocatedPartnerCapacity>
         <allocatedPurchasedCapacity>0</allocatedPurchasedCapacity>
         <allocatedTrialCapacity>0</allocatedTrialCapacity>
         <cacheType>Organization</cacheType>

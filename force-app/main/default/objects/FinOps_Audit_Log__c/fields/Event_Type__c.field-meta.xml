@@ -25,6 +25,16 @@
                 <label>Guardrail Block</label>
             </value>
             <value>
+                <fullName>GUARDRAIL_ALLOWLIST_BYPASS</fullName>
+                <default>false</default>
+                <label>Guardrail Allowlist Bypass</label>
+            </value>
+            <value>
+                <fullName>STORAGE_PURGE_COMPLETED</fullName>
+                <default>false</default>
+                <label>Storage Purge Completed</label>
+            </value>
+            <value>
                 <fullName>CIRCUIT_TRIPPED</fullName>
                 <default>false</default>
                 <label>Circuit Tripped</label>

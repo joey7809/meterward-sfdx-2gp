@@ -32,9 +32,9 @@ public with sharing class SafeCaseLookupAgentAction {
         // LAYER 1 INLINE CIRCUIT BREAKER (<50ms, 0 extra Flex Credits)
         FinOpsGuardrailService.GuardrailRequest guardReq = new FinOpsGuardrailService.GuardrailRequest();
         guardReq.botApiName = 'Support_Triage_Agent';
-        guardReq.actionCount = requests.size();
-        guardReq.estimatedCredits = requests.size() * 2;
-        FinOpsGuardrailService.GuardrailResult decision = FinOpsGuardrailService.checkBudget(guardReq);
+        guardReq.actionType = 'SIMPLE_TOPIC_FLOW';
+        guardReq.actionUnits = requests.size();
+        FinOpsGuardrailService.GuardrailDecision decision = FinOpsGuardrailService.checkBudget(guardReq);
         if (!decision.allowed) {
             for (LookupRequest ignored : requests) {
                 LookupResponse blocked = new LookupResponse();

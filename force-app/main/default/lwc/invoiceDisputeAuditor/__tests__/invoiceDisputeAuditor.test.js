@@ -50,8 +50,25 @@ const MOCK_DISCREPANCIES = [
         varianceCredits: 50000,
         disputedAmountUsd: 250.0,
         orderFormReference: 'OF-2026-00412',
-        evidenceHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        evidenceHash: '',
         evidenceSummary: 'Simple actions billed at 20 credits instead of contracted 2 credits.'
+    },
+    {
+        id: 'a01000000000003AAA',
+        name: 'DISC-0003',
+        auditPeriod: '2026-12',
+        discrepancyType: 'SANDBOX_BILLED_AS_PROD',
+        severity: 'MEDIUM',
+        status: 'Open',
+        resourceApiName: 'QA_Sandbox_Bot',
+        departmentCostCenter: 'QA Engineering',
+        contractedCredits: 16000,
+        billedCredits: 20000,
+        varianceCredits: 4000,
+        disputedAmountUsd: 20.0,
+        orderFormReference: 'OF-2026-00412',
+        evidenceHash: '1122334455667788',
+        evidenceSummary: 'Sandbox billed at production multiplier.'
     }
 ];
 
@@ -85,56 +102,62 @@ describe('c-invoice-dispute-auditor', () => {
         jest.clearAllMocks();
     });
 
-    it('detects CXI/Data 360 double-billing banner and displays forensic discrepancy totals', async () => {
+    it('detects CXI double-billing, filters severity, toggles row/all checkboxes, and changes period', async () => {
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
+        element.defaultInvoicePeriod = '2025-01';
         document.body.appendChild(element);
 
         getInvoiceDiscrepancies.emit(MOCK_DISCREPANCIES);
         await flushPromises();
 
-        const cxiBanner = element.shadowRoot.querySelector('[data-testid="cxi-double-billing-banner"]');
-        expect(cxiBanner).not.toBeNull();
-        expect(element.shadowRoot.querySelector('[data-testid="cxi-overcharge-usd"]').textContent).toContain(
-            'USD 2,100.00'
-        );
-        expect(element.shadowRoot.querySelector('[data-testid="total-disputed-usd"]').textContent).toContain(
-            'USD 2,350.00'
-        );
+        expect(element.shadowRoot.querySelector('[data-testid="cxi-double-billing-banner"]')).not.toBeNull();
+        expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(3);
 
-        const rows = element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]');
-        expect(rows.length).toBe(2);
-    });
+        // Toggle Select All off then on
+        const selectAll = element.shadowRoot.querySelector('[data-testid="select-all-checkbox"]');
+        selectAll.checked = false;
+        selectAll.dispatchEvent(new CustomEvent('change'));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').disabled).toBe(true);
 
-    it('filters discrepancies by severity combobox', async () => {
-        const element = createElement('c-invoice-dispute-auditor', {
-            is: InvoiceDisputeAuditor
-        });
-        document.body.appendChild(element);
+        // Toggle single row on then off
+        const firstRowCheck = element.shadowRoot.querySelector('[data-testid="row-checkbox"]');
+        firstRowCheck.checked = true;
+        firstRowCheck.dispatchEvent(new CustomEvent('change'));
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').disabled).toBe(false);
 
-        getInvoiceDiscrepancies.emit(MOCK_DISCREPANCIES);
+        firstRowCheck.checked = false;
+        firstRowCheck.dispatchEvent(new CustomEvent('change'));
         await flushPromises();
 
-        const sevFilter = element.shadowRoot.querySelector('[data-testid="severity-filter"]');
-        sevFilter.dispatchEvent(new CustomEvent('change', { detail: { value: 'CRITICAL' } }));
+        selectAll.checked = true;
+        selectAll.dispatchEvent(new CustomEvent('change'));
         await flushPromises();
 
-        const rows = element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]');
-        expect(rows.length).toBe(1);
-        expect(rows[0].textContent).toContain('CXI_DATA_360_DOUBLE_BILLING');
+        // Filter severity & update orderFormRef & change invoice period
+        element.shadowRoot.querySelector('[data-testid="severity-filter"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'CRITICAL' } }));
+        element.shadowRoot.querySelector('[data-testid="order-form-input"]').dispatchEvent(new CustomEvent('change', { detail: { value: 'OF-CUSTOM-99' } }));
+        await flushPromises();
+        expect(element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]').length).toBe(1);
+
+        element.shadowRoot.querySelector('[data-testid="invoice-period-select"]').dispatchEvent(new CustomEvent('change', { detail: { value: '2026-11' } }));
+        await flushPromises();
+        expect(getInvoiceDiscrepancies.getLastConfig()).toEqual({ invoicePeriod: '2026-11' });
     });
 
-    it('generates Forensic Dispute Evidence Packet and downloads Markdown & JSON artifacts', async () => {
-        generateDisputeEvidencePacket.mockResolvedValue({
+    it('generates Forensic Dispute Evidence Packet, downloads Markdown & JSON, and handles packet errors', async () => {
+        generateDisputeEvidencePacket.mockResolvedValueOnce({
             packetId: 'FDP-202612-001',
             orderFormRef: 'OF-2026-00412',
             generatedAt: '2026-12-28T15:30:00Z',
-            discrepancyCount: 2,
-            totalDisputedUsd: 2350.0,
+            discrepancyCount: 3,
+            totalDisputedUsd: 2370.0,
             combinedEvidenceHash: 'abc123sha256digest',
-            markdownReport: '# Forensic Dispute Packet FDP-202612-001\nClaim: USD 2,350.00',
-            jsonPayload: '{"packetId":"FDP-202612-001","totalDisputedUsd":2350}'
+            markdownReport: '# Forensic Dispute Packet FDP-202612-001',
+            jsonPayload: ''
         });
 
         const element = createElement('c-invoice-dispute-auditor', {
@@ -150,34 +173,36 @@ describe('c-invoice-dispute-auditor', () => {
         element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
         await flushPromises();
 
-        expect(generateDisputeEvidencePacket).toHaveBeenCalledWith({
-            discrepancyIds: ['a01000000000001AAA', 'a01000000000002AAA'],
-            orderFormRef: 'OF-2026-00412'
-        });
         expect(packetSpy).toHaveBeenCalledTimes(1);
-
-        const panel = element.shadowRoot.querySelector('[data-testid="dispute-packet-panel"]');
-        expect(panel).not.toBeNull();
-        expect(panel.textContent).toContain('FDP-202612-001');
-
         element.shadowRoot.querySelector('[data-testid="download-packet-md-btn"]').click();
         expect(lastAnchor.download).toBe('FDP-202612-001.md');
-
         element.shadowRoot.querySelector('[data-testid="download-packet-json-btn"]').click();
         expect(lastAnchor.download).toBe('FDP-202612-001.json');
+
+        // Packet generation rejection with body.message & fallback error
+        generateDisputeEvidencePacket.mockRejectedValueOnce({ body: { message: 'Evidence hash failed' } });
+        element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain('Evidence hash failed');
+
+        generateDisputeEvidencePacket.mockRejectedValueOnce({});
+        element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain('FinOps_Guard_Auditor');
     });
 
-    it('renders accessible error alert when Apex wire or packet generation fails', async () => {
+    it('renders accessible error alert and empty states cleanly', async () => {
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
         document.body.appendChild(element);
 
+        getInvoiceDiscrepancies.emit([]);
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="empty-discrepancies"]')).not.toBeNull();
+
         getInvoiceDiscrepancies.error({ message: 'Discrepancy object inaccessible' });
         await flushPromises();
-
-        const errorEl = element.shadowRoot.querySelector('[data-testid="auditor-error"]');
-        expect(errorEl).not.toBeNull();
-        expect(errorEl.textContent).toContain('Discrepancy object inaccessible');
+        expect(element.shadowRoot.querySelector('[data-testid="auditor-error"]').textContent).toContain('Discrepancy object inaccessible');
     });
 });

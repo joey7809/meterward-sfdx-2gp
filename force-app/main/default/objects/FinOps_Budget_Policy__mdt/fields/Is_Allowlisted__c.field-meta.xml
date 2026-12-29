@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Is_Allowlisted__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description>When checked, mission-critical workflows bypass automatic hard stops and log ALLOWLIST_BYPASS warnings instead.</description>
+    <fieldManageability>SubscriberControlled</fieldManageability>
+    <label>Allowlisted Critical Workflow</label>
+    <type>Checkbox</type>
+</CustomField>
