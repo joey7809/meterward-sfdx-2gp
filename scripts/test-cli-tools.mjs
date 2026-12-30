@@ -1037,6 +1037,246 @@ try {
         const omitDDs = JSON.parse(fs.readFileSync(omitDDsJson, 'utf8'));
         assert.equal(omitDDs.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED', 'diff valid optional omission (DataStream) must stay VERIFIED');
         assert.equal(omitDDs.summary.netMonthlyDeltaUsd > 0, true, 'diff valid optional omission (DataStream) must compute positive USD');
+
+        // MW-17 REV-0008 regression: alias conflict propagation across ALL 3 modes (scanner, diff --dir, diff --before-dir/--after-dir)
+        // Covers equal aliases, conflicting aliases, null+value in BOTH key orders, true omission, and expired/future dates
+        // across MARGINAL_OVERAGE, PREPAID_UNUSED, AELA_FLAT, and HYBRID!
+        const aliasMatrix = [
+            // Expiry aliases: equal expired -> EXPIRED; equal future -> VERIFIED; conflicting/null+val (both orders) -> INCOMPLETE & NEVER ACTIVE!
+            {
+                tag: 'exp-eq-past',
+                card: { ...nullParityBase, expiresAt: '2026-12-10', validUntil: '2026-12-10' },
+                expectStatus: 'EXPIRED_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectValidity: 'EXPIRED',
+                expectScanCash: 725,
+                expectDiffCash: 25000
+            },
+            {
+                tag: 'exp-eq-future',
+                card: { ...nullParityBase, expiresAt: '2027-12-31', validUntil: '2027-12-31' },
+                expectStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+                expectValidity: 'ACTIVE',
+                expectScanCash: 725,
+                expectDiffCash: 25000
+            },
+            {
+                tag: 'exp-conflict-past-ab',
+                card: { ...nullParityBase, expiresAt: '2026-12-10', validUntil: '2026-12-20' },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectValidity: 'CONFLICTING_EXPIRY_ALIASES',
+                expectScanCash: 725,
+                expectDiffCash: 25000
+            },
+            {
+                tag: 'exp-conflict-past-ba',
+                card: { ...nullParityBase, validUntil: '2026-12-20', expiresAt: '2026-12-10' },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectValidity: 'CONFLICTING_EXPIRY_ALIASES',
+                expectScanCash: 725,
+                expectDiffCash: 25000
+            },
+            {
+                tag: 'exp-null-plus-val-ab',
+                card: { ...nullParityBase, expiresAt: null, validUntil: '2026-12-10' },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectValidity: 'CONFLICTING_EXPIRY_ALIASES',
+                expectScanCash: 725,
+                expectDiffCash: 25000
+            },
+            {
+                tag: 'exp-null-plus-val-ba',
+                card: { ...nullParityBase, validUntil: '2026-12-10', expiresAt: null },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectValidity: 'CONFLICTING_EXPIRY_ALIASES',
+                expectScanCash: 725,
+                expectDiffCash: 25000
+            },
+            // Factor aliases under MARGINAL_OVERAGE, PREPAID_UNUSED, AELA_FLAT, HYBRID
+            {
+                tag: 'fac-overage-eq',
+                card: { ...nullParityBase, commitmentBasis: 'MARGINAL_OVERAGE', marginalCashFactor: 1, MARGINAL_CASH_FACTOR: 1 },
+                expectStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+                expectFactor: 1,
+                expectScanCash: 725,
+                expectDiffCash: 25000
+            },
+            {
+                tag: 'fac-overage-conflict-ab',
+                card: { ...nullParityBase, commitmentBasis: 'MARGINAL_OVERAGE', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-overage-conflict-ba',
+                card: { ...nullParityBase, commitmentBasis: 'MARGINAL_OVERAGE', MARGINAL_CASH_FACTOR: 1, marginalCashFactor: 0 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-overage-null-plus-val-ab',
+                card: { ...nullParityBase, commitmentBasis: 'MARGINAL_OVERAGE', marginalCashFactor: null, MARGINAL_CASH_FACTOR: 1 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-overage-null-plus-val-ba',
+                card: { ...nullParityBase, commitmentBasis: 'MARGINAL_OVERAGE', MARGINAL_CASH_FACTOR: 1, marginalCashFactor: null },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-prepaid-omit',
+                card: { ...nullParityBase, commitmentBasis: 'PREPAID_UNUSED' },
+                expectStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+                expectFactor: 0,
+                expectScanCash: 0,
+                expectDiffCash: 0
+            },
+            {
+                tag: 'fac-prepaid-conflict-ab',
+                card: { ...nullParityBase, commitmentBasis: 'PREPAID_UNUSED', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-prepaid-conflict-ba',
+                card: { ...nullParityBase, commitmentBasis: 'PREPAID_UNUSED', MARGINAL_CASH_FACTOR: 1, marginalCashFactor: 0 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-aela-omit',
+                card: { ...nullParityBase, commitmentBasis: 'AELA_FLAT' },
+                expectStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+                expectFactor: 0,
+                expectScanCash: 0,
+                expectDiffCash: 0
+            },
+            {
+                tag: 'fac-aela-conflict-ab',
+                card: { ...nullParityBase, commitmentBasis: 'AELA_FLAT', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-aela-conflict-ba',
+                card: { ...nullParityBase, commitmentBasis: 'AELA_FLAT', MARGINAL_CASH_FACTOR: 1, marginalCashFactor: 0 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'fac-hybrid-eq',
+                card: { ...nullParityBase, commitmentBasis: 'HYBRID', marginalCashFactor: 0.2, MARGINAL_CASH_FACTOR: 0.2 },
+                expectStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+                expectFactor: 0.2,
+                expectScanCash: 145,
+                expectDiffCash: 5000
+            },
+            {
+                tag: 'fac-hybrid-conflict',
+                card: { ...nullParityBase, commitmentBasis: 'HYBRID', marginalCashFactor: 0.2, MARGINAL_CASH_FACTOR: 0.8 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectFactor: null,
+                expectScanCash: null,
+                expectDiffCash: null
+            },
+            // Numeric alias null+value conflict in both orders
+            {
+                tag: 'std-null-plus-val-ab',
+                card: { ...nullParityBase, standardActionCredits: null, STANDARD_ACTION_CREDITS: 20 },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectScanCredits: null,
+                expectScanCash: null,
+                expectDiffCredits: null,
+                expectDiffCash: null
+            },
+            {
+                tag: 'std-null-plus-val-ba',
+                card: { ...nullParityBase, STANDARD_ACTION_CREDITS: 20, standardActionCredits: null },
+                expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK',
+                expectScanCredits: null,
+                expectScanCash: null,
+                expectDiffCredits: null,
+                expectDiffCash: null
+            }
+        ];
+
+        for (const ac of aliasMatrix) {
+            const acFile = path.join(tmpBase, `rc-alias-${ac.tag}.json`);
+            fs.writeFileSync(acFile, JSON.stringify(ac.card), 'utf8');
+
+            // 1. Scanner
+            const sJson = path.join(tmpBase, `alias-scan-${ac.tag}.json`);
+            execFileSync(
+                process.execPath,
+                [SCANNER, '--project-dir', hybridDir, '--rate-card', acFile, '--no-delay', '--out', path.join(tmpBase, `alias-scan-${ac.tag}.html`), '--json', sJson],
+                { encoding: 'utf8' }
+            );
+            const sRep = JSON.parse(fs.readFileSync(sJson, 'utf8'));
+            assert.equal(sRep.rateCardStatus, ac.expectStatus, `scanner alias(${ac.tag}) status`);
+            if (ac.expectValidity !== undefined) {
+                assert.equal(sRep.rateCard.validityStatus, ac.expectValidity, `scanner alias(${ac.tag}) validityStatus`);
+            }
+            if (ac.expectFactor !== undefined) {
+                assert.equal(sRep.rateCard.marginalCashFactor, ac.expectFactor, `scanner alias(${ac.tag}) factor`);
+            }
+            if (ac.expectScanCredits !== undefined) {
+                assert.equal(sRep.estimatedMonthlyCredits, ac.expectScanCredits, `scanner alias(${ac.tag}) credits`);
+            }
+            assert.equal(sRep.estimatedMonthlyMarginalCashUsd, ac.expectScanCash, `scanner alias(${ac.tag}) cash`);
+
+            // 2. Credit-diff --dir
+            const dSnapJson = path.join(tmpBase, `alias-diff-snap-${ac.tag}.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', hybridDir, '--rate-card', acFile, '--json', dSnapJson], { encoding: 'utf8' });
+            const dSnap = JSON.parse(fs.readFileSync(dSnapJson, 'utf8'));
+            assert.equal(dSnap.summary.rateCardStatus, ac.expectStatus, `diff --dir alias(${ac.tag}) status`);
+            if (ac.expectValidity !== undefined) {
+                assert.equal(dSnap.summary.rateCardValidityStatus, ac.expectValidity, `diff --dir alias(${ac.tag}) validityStatus`);
+            }
+            if (ac.expectFactor !== undefined) {
+                assert.equal(dSnap.summary.marginalCashFactor, ac.expectFactor, `diff --dir alias(${ac.tag}) factor`);
+            }
+            if (ac.expectDiffCredits !== undefined) {
+                assert.equal(dSnap.summary.netMonthlyDeltaCredits, ac.expectDiffCredits, `diff --dir alias(${ac.tag}) credits`);
+            }
+            assert.equal(dSnap.summary.netMonthlyMarginalCashDeltaUsd, ac.expectDiffCash, `diff --dir alias(${ac.tag}) cash`);
+
+            // 3. Credit-diff --before-dir (empty) --after-dir (hybridDir)
+            const dPairJson = path.join(tmpBase, `alias-diff-pair-${ac.tag}.json`);
+            spawnSync(
+                process.execPath,
+                [CREDIT_DIFF, '--before-dir', emptyAfterDir, '--after-dir', hybridDir, '--rate-card', acFile, '--json', dPairJson],
+                { encoding: 'utf8' }
+            );
+            const dPair = JSON.parse(fs.readFileSync(dPairJson, 'utf8'));
+            assert.equal(dPair.summary.rateCardStatus, ac.expectStatus, `diff pair alias(${ac.tag}) status`);
+            if (ac.expectValidity !== undefined) {
+                assert.equal(dPair.summary.rateCardValidityStatus, ac.expectValidity, `diff pair alias(${ac.tag}) validityStatus`);
+            }
+            if (ac.expectFactor !== undefined) {
+                assert.equal(dPair.summary.marginalCashFactor, ac.expectFactor, `diff pair alias(${ac.tag}) factor`);
+            }
+            if (ac.expectDiffCredits !== undefined) {
+                assert.equal(dPair.summary.netMonthlyDeltaCredits, ac.expectDiffCredits, `diff pair alias(${ac.tag}) credits`);
+            }
+            assert.equal(dPair.summary.netMonthlyMarginalCashDeltaUsd, ac.expectDiffCash, `diff pair alias(${ac.tag}) cash`);
+        }
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

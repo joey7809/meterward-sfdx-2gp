@@ -94,23 +94,48 @@ function toStrictJsonNumber(rawValue) {
 function resolveRateCardField(raw, ...keys) {
   let found = false;
   let firstVal;
+  const presentKeys = [];
+  let conflict = false;
   for (const key of keys) {
     if (Object.prototype.hasOwnProperty.call(raw, key)) {
+      presentKeys.push(key);
+      const candidate = raw[key];
       if (!found) {
         found = true;
-        firstVal = raw[key];
-      } else if (raw[key] === null || typeof raw[key] !== typeof firstVal || raw[key] !== firstVal) {
-        return { present: true, value: null };
+        firstVal = candidate;
+      } else {
+        const bothStrings = typeof candidate === 'string' && typeof firstVal === 'string';
+        const sameVal = bothStrings
+          ? candidate.trim() === firstVal.trim()
+          : typeof candidate === typeof firstVal && candidate === firstVal;
+        if (!sameVal) {
+          conflict = true;
+        }
       }
     }
   }
-  return { present: found, value: firstVal };
+  return { present: found, value: conflict ? undefined : firstVal, conflict, keys: presentKeys };
 }
 
-function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
+function resolveMarginalCashFactor(commitmentBasis, marginalField, missingFields, commitmentConflict = false) {
+  const field =
+    marginalField && typeof marginalField === 'object' && Object.prototype.hasOwnProperty.call(marginalField, 'present')
+      ? marginalField
+      : { present: marginalField !== undefined, value: marginalField, conflict: false, keys: [] };
+  if (field.conflict) {
+    missingFields.push(`marginalCashFactor (conflicting alias values: ${field.keys.join(', ')})`);
+    return null;
+  }
+  if (commitmentConflict) {
+    return null;
+  }
   const upper = String(commitmentBasis || '').trim().toUpperCase();
-  const isMissingFactor =
-    rawFactor === undefined || rawFactor === null || (typeof rawFactor === 'string' && rawFactor.trim() === '');
+  const rawFactor = field.value;
+  if (field.present && (rawFactor === null || (typeof rawFactor === 'string' && rawFactor.trim() === ''))) {
+    missingFields.push('marginalCashFactor (explicit null/empty invalid; omit key or supply a valid JSON number)');
+    return null;
+  }
+  const isMissingFactor = !field.present;
   if (!upper) return 1.0;
   if (!VALID_COMMITMENT_BASIS.has(upper)) {
     missingFields.push(
@@ -330,10 +355,12 @@ function loadRateCard(rateCardPath) {
   }
 
   const todayUtc = new Date().toISOString().slice(0, 10);
-  const effDateVal = resolveRateCardField(raw, 'effectiveDate', 'EFFECTIVE_DATE').value;
-  const rawEffDate = typeof effDateVal === 'string' ? effDateVal.trim() : '';
+  const effDateField = resolveRateCardField(raw, 'effectiveDate', 'EFFECTIVE_DATE');
+  const rawEffDate = !effDateField.conflict && typeof effDateField.value === 'string' ? effDateField.value.trim() : '';
   const validEffDate = parseStrictIsoDate(rawEffDate);
-  if (!validEffDate) {
+  if (effDateField.conflict) {
+    missingFields.push(`effectiveDate (conflicting alias values: ${effDateField.keys.join(', ')})`);
+  } else if (!validEffDate) {
     missingFields.push(
       rawEffDate
         ? `effectiveDate (invalid calendar date "${rawEffDate}")`
@@ -341,20 +368,30 @@ function loadRateCard(rateCardPath) {
     );
   }
 
-  const rawExpires = resolveRateCardField(raw, 'expiresAt', 'validUntil', 'expirationDate', 'EXPIRES_AT').value;
+  const expField = resolveRateCardField(raw, 'expiresAt', 'validUntil', 'expirationDate', 'EXPIRES_AT');
   let validExpiresAt = null;
   let validityStatus = 'ACTIVE';
-  if (rawExpires !== undefined && rawExpires !== null && String(rawExpires).trim() !== '') {
-    validExpiresAt = parseStrictIsoDate(String(rawExpires).trim());
-    if (!validExpiresAt) {
-      missingFields.push(`expiresAt (invalid calendar date "${String(rawExpires).trim()}")`);
-    } else if (validEffDate && validExpiresAt < validEffDate) {
-      missingFields.push(`expiresAt (${validExpiresAt} precedes effectiveDate ${validEffDate})`);
-    } else if (validExpiresAt < todayUtc) {
-      validityStatus = 'EXPIRED';
+  if (expField.conflict) {
+    missingFields.push(`expiresAt (conflicting alias values: ${expField.keys.join(', ')})`);
+    validityStatus = 'CONFLICTING_EXPIRY_ALIASES';
+  } else if (expField.present && expField.value !== null) {
+    if (typeof expField.value !== 'string' || !expField.value.trim()) {
+      missingFields.push('expiresAt (invalid type or empty string; omit key or supply YYYY-MM-DD)');
+      validityStatus = 'INVALID_EXPIRY';
+    } else {
+      validExpiresAt = parseStrictIsoDate(expField.value.trim());
+      if (!validExpiresAt) {
+        missingFields.push(`expiresAt (invalid calendar date "${expField.value.trim()}")`);
+        validityStatus = 'INVALID_EXPIRY';
+      } else if (validEffDate && validExpiresAt < validEffDate) {
+        missingFields.push(`expiresAt (${validExpiresAt} precedes effectiveDate ${validEffDate})`);
+        validityStatus = 'INVALID_EXPIRY';
+      } else if (validExpiresAt < todayUtc) {
+        validityStatus = 'EXPIRED';
+      }
     }
   }
-  if (validEffDate && validEffDate > todayUtc && validityStatus !== 'EXPIRED') {
+  if (validEffDate && validEffDate > todayUtc && validityStatus === 'ACTIVE') {
     validityStatus = 'FUTURE_NOT_YET_EFFECTIVE';
   }
 
@@ -396,20 +433,31 @@ function loadRateCard(rateCardPath) {
       }
     }
   }
-  const data360ModelVal = resolveRateCardField(raw, 'data360TierModel', 'DATA_360_TIER_MODEL').value;
-  if (typeof data360ModelVal !== 'string' || !data360ModelVal.trim()) {
+  const data360ModelField = resolveRateCardField(raw, 'data360TierModel', 'DATA_360_TIER_MODEL');
+  const data360ModelVal = !data360ModelField.conflict ? data360ModelField.value : undefined;
+  if (data360ModelField.conflict) {
+    missingFields.push(`data360TierModel (conflicting alias values: ${data360ModelField.keys.join(', ')})`);
+  } else if (typeof data360ModelVal !== 'string' || !data360ModelVal.trim()) {
     missingFields.push('data360TierModel');
   }
-  const commitmentVal = resolveRateCardField(raw, 'commitmentBasis', 'COMMITMENT_BASIS').value;
+  const commitmentField = resolveRateCardField(raw, 'commitmentBasis', 'COMMITMENT_BASIS');
+  const commitmentVal = !commitmentField.conflict ? commitmentField.value : undefined;
   const commitmentBasis =
     typeof commitmentVal === 'string' && commitmentVal.trim()
       ? commitmentVal.trim().toUpperCase()
       : '';
-  if (!commitmentBasis) {
+  if (commitmentField.conflict) {
+    missingFields.push(`commitmentBasis (conflicting alias values: ${commitmentField.keys.join(', ')})`);
+  } else if (!commitmentBasis) {
     missingFields.push('commitmentBasis');
   }
-  const marginalVal = resolveRateCardField(raw, 'marginalCashFactor', 'MARGINAL_CASH_FACTOR').value;
-  const marginalCashFactor = resolveMarginalCashFactor(commitmentBasis, marginalVal, missingFields);
+  const marginalField = resolveRateCardField(raw, 'marginalCashFactor', 'MARGINAL_CASH_FACTOR');
+  const marginalCashFactor = resolveMarginalCashFactor(
+    commitmentBasis,
+    marginalField,
+    missingFields,
+    commitmentField.conflict
+  );
 
   const packSizeCredits = hasPackPricing ? parsedPackSize : DEFAULT_RATE_CARD.packSizeCredits;
   const packPriceUsd = hasPackPricing ? parsedPackPrice : DEFAULT_RATE_CARD.packPriceUsd;

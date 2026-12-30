@@ -247,7 +247,11 @@ function main() {
             },
             null_std: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', standardActionCredits: null },
             null_prompt: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', promptActionCredits: null },
-            null_ds_mult: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', data360TierMultiplier: null }
+            null_ds_mult: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', data360TierMultiplier: null },
+            conflict_exp_past: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', expiresAt: '2026-12-10', validUntil: '2026-12-20' },
+            conflict_fac_overage: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
+            conflict_fac_prepaid: { ...baseCard, commitmentBasis: 'PREPAID_UNUSED', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
+            conflict_fac_aela: { ...baseCard, commitmentBasis: 'AELA_FLAT', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 }
         };
         for (const [rcName, rcObj] of Object.entries(rateCardCases)) {
             const rcPath = path.join(dirs.rcDir, `${rcName}.json`);
