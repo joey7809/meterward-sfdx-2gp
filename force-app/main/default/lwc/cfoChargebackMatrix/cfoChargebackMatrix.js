@@ -179,7 +179,11 @@ export default class CfoChargebackMatrix extends LightningElement {
     get formattedEstimatedFallbackSummary() {
         const stats = this.actionCoverageStats;
         if (stats.hasUnverifiedLegacyRows && !stats.hasEstimatedFallbackRows) {
-            return `${formatUsd(stats.unverifiedLegacyCostUsd)} originates from pre-upgrade snapshots with blank Allocation_Source__c (UNVERIFIED_LEGACY — recalculate chargeback to separate confirmed DLO telemetry from pre-execution estimates; measured unit cost is N/A).`;
+            const unitCostScopeNote =
+                stats.measuredRowCount > 0
+                    ? 'unit cost for the legacy portion is N/A and excluded from the measured DLO unit cost'
+                    : 'measured unit cost is N/A';
+            return `${formatUsd(stats.unverifiedLegacyCostUsd)} originates from pre-upgrade snapshots with blank Allocation_Source__c (UNVERIFIED_LEGACY — recalculate chargeback to separate confirmed DLO telemetry from pre-execution estimates; ${unitCostScopeNote}).`;
         }
         const estUsd =
             stats.hasEstimatedFallbackRows
@@ -191,7 +195,10 @@ export default class CfoChargebackMatrix extends LightningElement {
                 : Number(this.matrix?.totalEstimatedAttempts || 0);
         const attemptPhrase =
             attempts > 0 ? ` across ${formatNumber(attempts, 0)} pre-execution guardrail decision attempt(s)` : '';
-        return `${formatUsd(estUsd)} estimated${attemptPhrase} without confirmed Data 360 DLO telemetry (origin: ESTIMATED_DECISION_ATTEMPT — NOT confirmed billed executions; measured unit cost excludes unconfirmed attempts).`;
+        const legacyAddendum = stats.hasUnverifiedLegacyRows
+            ? ` An additional ${formatUsd(stats.unverifiedLegacyCostUsd)} originates from UNVERIFIED_LEGACY snapshots (recalculate required; unit cost for legacy rows is N/A).`
+            : '';
+        return `${formatUsd(estUsd)} estimated${attemptPhrase} without confirmed Data 360 DLO telemetry (origin: ESTIMATED_DECISION_ATTEMPT — NOT confirmed billed executions; measured unit cost excludes unconfirmed attempts).${legacyAddendum}`;
     }
 
     get actionCoverageStats() {

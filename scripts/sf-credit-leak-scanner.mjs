@@ -2155,6 +2155,7 @@ function analyzeInventory(inv, rateCard) {
   const hasCustomerWorkloads = (inv.customerWorkloadFiles || 0) > 0;
 
   const hasInvalidQuantities = Boolean(rateCard.hasInvalidQuantities);
+  const roundClean = (n) => (n === null || n === undefined ? null : Math.round(n * 1e6) / 1e6);
   const hasValidMarginalFactor =
     !hasInvalidQuantities &&
     typeof rateCard.marginalCashFactor === 'number' &&
@@ -2195,11 +2196,11 @@ function analyzeInventory(inv, rateCard) {
     botPts = Math.min(25, (unwrappedCount > 0 ? 11 + unwrappedCount * 4 : 8) + partialCount * 4);
     const estMonthlyCredits = hasInvalidQuantities
       ? null
-      : Math.round((unwrappedCount * 2_400 + partialCount * 1_200) * rateCard.standardActionCredits);
-    const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * rateCard.usdPerCredit : null;
+      : roundClean((unwrappedCount * 2_400 + partialCount * 1_200) * rateCard.standardActionCredits);
+    const estConsumptionUsd = estMonthlyCredits !== null ? roundClean(estMonthlyCredits * rateCard.usdPerCredit) : null;
     const estMarginalCashUsd =
-      estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
-    const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.8 : null;
+      estConsumptionUsd !== null && marginalFactor !== null ? roundClean(estConsumptionUsd * marginalFactor) : null;
+    const p95RunawayUsd = estMarginalCashUsd !== null ? roundClean(estMarginalCashUsd * 3.8) : null;
     findings.push({
       id: 'FIN-001',
       severity: unwrappedCount > 0 ? 'P0 CRITICAL' : 'P1 HIGH',
@@ -2323,11 +2324,11 @@ function analyzeInventory(inv, rateCard) {
     appliedRateCardParams.add('marginalCashFactor');
     const estMonthlyCredits = hasInvalidQuantities
       ? null
-      : Math.round(promptTrapCount * 7_250 * promptRate + stdTrapCount * 7_250 * rateCard.standardActionCredits);
-    const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * rateCard.usdPerCredit : null;
+      : roundClean(promptTrapCount * 7_250 * promptRate + stdTrapCount * 7_250 * rateCard.standardActionCredits);
+    const estConsumptionUsd = estMonthlyCredits !== null ? roundClean(estMonthlyCredits * rateCard.usdPerCredit) : null;
     const estMarginalCashUsd =
-      estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
-    const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 4.5 : null;
+      estConsumptionUsd !== null && marginalFactor !== null ? roundClean(estConsumptionUsd * marginalFactor) : null;
+    const p95RunawayUsd = estMarginalCashUsd !== null ? roundClean(estMarginalCashUsd * 4.5) : null;
     const stdRateLabel = rateCard.standardActionCredits === null ? 'N/A' : String(rateCard.standardActionCredits);
     const promptRateLabel = promptRate === null ? 'N/A' : String(promptRate);
     const extRateLabel =
@@ -2496,34 +2497,35 @@ function analyzeInventory(inv, rateCard) {
   scoreBreakdown.push({ label: 'Digital Wallet Alert Coverage', points: alertPts, max: 20 });
 
   // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights + Routine Incremental Baseline (MW-16 / MW-17) — max 15 pts
-  const roundClean = (n) => (n === null || n === undefined ? null : Math.round(n * 1e6) / 1e6);
   const routineIncrementalStreams = (inv.routineIncrementalDataStreams || []).map((d) => {
     const normalizedSchedule = d.normalizedSchedule || normalizeDataStreamFrequency(d.schedule);
     const modeClassification = d.modeClassification || classifyDataStreamRefreshMode(d.mode);
     const runsPerMonth = Object.prototype.hasOwnProperty.call(DATASTREAM_RUNS_PER_MONTH, normalizedSchedule)
       ? DATASTREAM_RUNS_PER_MONTH[normalizedSchedule]
       : 0;
-    const scheduledMonthlyCredits =
-      !hasInvalidQuantities && dsIncRate !== null ? Math.round(runsPerMonth * dsIncRate) : null;
+    const rawScheduledMonthlyCredits =
+      !hasInvalidQuantities && dsIncRate !== null ? runsPerMonth * dsIncRate : null;
     return {
       ...d,
       normalizedSchedule,
       modeClassification,
       runsPerMonth,
-      scheduledMonthlyCredits
+      rawScheduledMonthlyCredits,
+      scheduledMonthlyCredits: roundClean(rawScheduledMonthlyCredits)
     };
   });
   const routineIncrementalDataStreamCount = routineIncrementalStreams.length;
-  const routineIncrementalDataStreamCredits = hasInvalidQuantities
+  const rawRoutineIncrementalDataStreamCredits = hasInvalidQuantities
     ? null
-    : routineIncrementalStreams.reduce((sum, s) => sum + (Number(s.scheduledMonthlyCredits) || 0), 0);
+    : routineIncrementalStreams.reduce((sum, s) => sum + (Number(s.rawScheduledMonthlyCredits) || 0), 0);
+  const routineIncrementalDataStreamCredits = roundClean(rawRoutineIncrementalDataStreamCredits);
   const routineIncrementalDataStreamConsumptionUsd =
-    routineIncrementalDataStreamCredits !== null
-      ? roundClean(routineIncrementalDataStreamCredits * d360UnitRate)
+    rawRoutineIncrementalDataStreamCredits !== null
+      ? roundClean(rawRoutineIncrementalDataStreamCredits * d360UnitRate)
       : null;
   const routineIncrementalDataStreamMarginalCashUsd =
-    routineIncrementalDataStreamConsumptionUsd !== null && marginalFactor !== null
-      ? roundClean(routineIncrementalDataStreamConsumptionUsd * marginalFactor)
+    rawRoutineIncrementalDataStreamCredits !== null && marginalFactor !== null
+      ? roundClean(rawRoutineIncrementalDataStreamCredits * d360UnitRate * marginalFactor)
       : null;
   if (routineIncrementalDataStreamCount > 0 && !hasInvalidQuantities) {
     appliedRateCardParams.add('datastreamIncrementalCreditsPerRun');
@@ -2558,13 +2560,15 @@ function analyzeInventory(inv, rateCard) {
             ? dsIncRate
             : null;
       // NONE has 0 scheduled runs/month regardless of refreshMode, whereas non-NONE streams with unknown mode have uncalculable (null) scheduled credits.
-      const scheduledMonthlyCredits = isManualNone
+      // Preserve full floating-point precision per stream until aggregation to prevent fractional rate-card truncation/drift (MW-17 REV-0016).
+      const rawScheduledMonthlyCredits = isManualNone
         ? 0
         : !isUnknown && runsPerMonth !== null && creditsPerRun !== null
-          ? Math.round(runsPerMonth * creditsPerRun)
+          ? runsPerMonth * creditsPerRun
           : null;
+      const scheduledMonthlyCredits = roundClean(rawScheduledMonthlyCredits);
       const per1kRunsReferenceCredits =
-        !isUnknownMode && creditsPerRun !== null ? Math.round(1_000 * creditsPerRun) : null;
+        !isUnknownMode && creditsPerRun !== null ? roundClean(1_000 * creditsPerRun) : null;
       return {
         ...d,
         normalizedSchedule,
@@ -2575,6 +2579,7 @@ function analyzeInventory(inv, rateCard) {
         isUnknownMode,
         isUnknown,
         isUnquantified: isUnknown || isManualNone,
+        rawScheduledMonthlyCredits,
         scheduledMonthlyCredits,
         per1kRunsReferenceCredits
       };
@@ -2604,8 +2609,8 @@ function analyzeInventory(inv, rateCard) {
       appliedRateCardParams.add('marginalCashFactor');
     }
 
-    const scheduledStreamMonthlyCredits = [...scheduledFullStreams, ...scheduledIncStreams].reduce(
-      (sum, s) => sum + (Number(s.scheduledMonthlyCredits) || 0),
+    const rawScheduledStreamMonthlyCredits = [...scheduledFullStreams, ...scheduledIncStreams].reduce(
+      (sum, s) => sum + (Number(s.rawScheduledMonthlyCredits) || 0),
       0
     );
     const cxiMonthlyCredits = inv.aggressiveCalculatedInsights.length * 240_000;
@@ -2614,46 +2619,51 @@ function analyzeInventory(inv, rateCard) {
       .map((s) => s.per1kRunsReferenceCredits);
     const per1kRunsReferenceCredits =
       !hasInvalidQuantities && per1kRunsRefCreditsList.length > 0
-        ? per1kRunsRefCreditsList.reduce((sum, n) => sum + n, 0)
+        ? roundClean(per1kRunsRefCreditsList.reduce((sum, n) => sum + n, 0))
         : null;
     const per1kRunsReferenceConsumptionUsd =
-      per1kRunsReferenceCredits !== null ? per1kRunsReferenceCredits * d360UnitRate : null;
+      per1kRunsReferenceCredits !== null ? roundClean(per1kRunsReferenceCredits * d360UnitRate) : null;
     const per1kRunsReferenceUsd =
       per1kRunsReferenceConsumptionUsd !== null && marginalFactor !== null
-        ? per1kRunsReferenceConsumptionUsd * marginalFactor
+        ? roundClean(per1kRunsReferenceConsumptionUsd * marginalFactor)
         : null;
 
     // Distinguish scheduled-zero (0) from uncalculable scheduled spend (null when any non-NONE stream lacks valid schedule/mode)
-    const quantifiedSubtotalCredits = hasInvalidQuantities || quantifiedD360Units === 0
+    const rawQuantifiedSubtotalCredits = hasInvalidQuantities || quantifiedD360Units === 0
       ? null
-      : scheduledStreamMonthlyCredits + cxiMonthlyCredits;
+      : rawScheduledStreamMonthlyCredits + cxiMonthlyCredits;
+    const quantifiedSubtotalCredits = roundClean(rawQuantifiedSubtotalCredits);
     const quantifiedSubtotalConsumptionUsd =
-      quantifiedSubtotalCredits !== null ? quantifiedSubtotalCredits * d360UnitRate : null;
+      rawQuantifiedSubtotalCredits !== null ? roundClean(rawQuantifiedSubtotalCredits * d360UnitRate) : null;
     const quantifiedSubtotalMarginalCashUsd =
-      quantifiedSubtotalConsumptionUsd !== null && marginalFactor !== null
-        ? quantifiedSubtotalConsumptionUsd * marginalFactor
+      rawQuantifiedSubtotalCredits !== null && marginalFactor !== null
+        ? roundClean(rawQuantifiedSubtotalCredits * d360UnitRate * marginalFactor)
         : null;
 
-    const scheduledMonthlyCreditsTotal =
+    const rawScheduledMonthlyCreditsTotal =
       hasInvalidQuantities || hasUnknownScheduledDataStream
         ? null
-        : scheduledStreamMonthlyCredits + cxiMonthlyCredits;
+        : rawScheduledStreamMonthlyCredits + cxiMonthlyCredits;
+    const scheduledMonthlyCreditsTotal = roundClean(rawScheduledMonthlyCreditsTotal);
     const scheduledMonthlyConsumptionUsd =
-      scheduledMonthlyCreditsTotal !== null ? scheduledMonthlyCreditsTotal * d360UnitRate : null;
+      rawScheduledMonthlyCreditsTotal !== null ? roundClean(rawScheduledMonthlyCreditsTotal * d360UnitRate) : null;
     const scheduledMonthlyMarginalCashUsd =
-      scheduledMonthlyConsumptionUsd !== null && marginalFactor !== null
-        ? scheduledMonthlyConsumptionUsd * marginalFactor
+      rawScheduledMonthlyCreditsTotal !== null && marginalFactor !== null
+        ? roundClean(rawScheduledMonthlyCreditsTotal * d360UnitRate * marginalFactor)
         : null;
 
     const isAllManualNone =
       manualStreams.length > 0 && unknownNonManualStreams.length === 0 && quantifiedD360Units === 0;
     const isAllUnquantified = unquantifiedStreams.length > 0 && quantifiedD360Units === 0;
     const isPartialMode = unquantifiedStreams.length > 0 && quantifiedD360Units > 0;
-    const estMonthlyCredits = hasInvalidQuantities || isAllUnquantified ? null : quantifiedSubtotalCredits;
-    const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * d360UnitRate : null;
+    const rawEstMonthlyCredits = hasInvalidQuantities || isAllUnquantified ? null : rawQuantifiedSubtotalCredits;
+    const estMonthlyCredits = roundClean(rawEstMonthlyCredits);
+    const estConsumptionUsd = rawEstMonthlyCredits !== null ? roundClean(rawEstMonthlyCredits * d360UnitRate) : null;
     const estMarginalCashUsd =
-      estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
-    const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.5 : null;
+      rawEstMonthlyCredits !== null && marginalFactor !== null
+        ? roundClean(rawEstMonthlyCredits * d360UnitRate * marginalFactor)
+        : null;
+    const p95RunawayUsd = estMarginalCashUsd !== null ? roundClean(estMarginalCashUsd * 3.5) : null;
     const dsFullLabel = dsFullRate === null ? 'N/A' : String(dsFullRate);
     const dsIncLabel = dsIncRate === null ? 'N/A' : String(dsIncRate);
     const fin004QuantificationStatus = isAllManualNone
@@ -2927,8 +2937,7 @@ function analyzeInventory(inv, rateCard) {
   ).length;
   const hasRoutineScheduled =
     routineIncrementalDataStreamCount > 0 &&
-    routineIncrementalDataStreamCredits !== null &&
-    routineIncrementalDataStreamCredits > 0;
+    routineIncrementalDataStreamCredits !== null;
   const hasAnyQuantifiedWorkload = quantifiedDetectedCount > 0 || hasRoutineScheduled;
   const hasAnyUnquantifiedWorkload = unquantifiedDetectedCount > 0 || unquantifiedDataStreamCount > 0;
   const onlyUnquantifiedDetected = unquantifiedDetectedCount > 0 && quantifiedDetectedCount === 0;
@@ -2937,7 +2946,7 @@ function analyzeInventory(inv, rateCard) {
   const totalMonthlyCredits =
     hasInvalidQuantities || onlyUnquantifiedDetected
       ? null
-      : findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0);
+      : roundClean(findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0));
   const totalMonthlyConsumptionValueUsd =
     hasInvalidQuantities || onlyUnquantifiedDetected
       ? null
@@ -2960,7 +2969,7 @@ function analyzeInventory(inv, rateCard) {
   // Complete quantified baseline + finding credits (separating scheduled consumption from avoidable leak findings!)
   const combinedQuantifiedCredits = hasInvalidQuantities
     ? null
-    : (totalMonthlyCredits ?? 0) + (routineIncrementalDataStreamCredits ?? 0);
+    : roundClean((totalMonthlyCredits ?? 0) + (rawRoutineIncrementalDataStreamCredits ?? 0));
   const combinedQuantifiedConsumptionUsd = hasInvalidQuantities
     ? null
     : roundClean((totalMonthlyConsumptionValueUsd ?? 0) + (routineIncrementalDataStreamConsumptionUsd ?? 0));

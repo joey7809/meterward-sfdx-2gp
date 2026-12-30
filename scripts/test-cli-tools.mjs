@@ -2058,6 +2058,166 @@ try {
         assert.equal(dHrDuRep.summary.scheduledMonthlyCredits, 259290, 'REV-0015 CI HOURLY REPLACE + DAILY UPSERT scheduled = 259,290');
         assert.equal(dHrDuRep.summary.netMonthlyDeltaCredits, 259290);
         assert.equal(dHrDuRep.summary.netMonthlyMarginalCashDeltaUsd, 1296.45);
+
+        // MW-17 REV-0016 regression 1: Fractional rate-card precision (0.25, 3.125, and integer 3) across 1 and 100 distinct streams
+        // MUST preserve exact precision before summing across Local Scanner, VM scanLiveOrg, and CI Diff while keeping 0 avoidable leak / 0 alerts for routine UPSERT!
+        const fractionalCases = [
+            { tag: 'm1_025', freq: 'MONTHLY', count: 1, incRate: 0.25, expCr: 0.25, expUsd: 0.00125 },
+            { tag: 'm100_025', freq: 'MONTHLY', count: 100, incRate: 0.25, expCr: 25, expUsd: 0.125 },
+            { tag: 'd1_3125', freq: 'DAILY', count: 1, incRate: 3.125, expCr: 93.75, expUsd: 0.46875 },
+            { tag: 'd100_3125', freq: 'DAILY', count: 100, incRate: 3.125, expCr: 9375, expUsd: 46.875 },
+            { tag: 'd1_3', freq: 'DAILY', count: 1, incRate: 3, expCr: 90, expUsd: 0.45 },
+            { tag: 'd100_3', freq: 'DAILY', count: 100, incRate: 3, expCr: 9000, expUsd: 45 }
+        ];
+        for (const fc of fractionalCases) {
+            const fRcFile = path.join(tmpBase, `mw17-rev16-rc-${fc.tag}.json`);
+            fs.writeFileSync(
+                fRcFile,
+                JSON.stringify({
+                    rateCardStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+                    effectiveDate: '2026-12-30',
+                    usdPerCredit: 0.005,
+                    data360UsdPerCredit: 0.005,
+                    data360TierModel: 'CONTRACT_VERIFIED_TEST',
+                    commitmentBasis: 'MARGINAL_OVERAGE',
+                    datastreamFullRefreshCreditsPerRun: 360,
+                    datastreamIncrementalCreditsPerRun: fc.incRate
+                }),
+                'utf8'
+            );
+            const fDir = path.join(tmpBase, `mw17-rev16-${fc.tag}`);
+            fs.mkdirSync(path.join(fDir, 'dataStreams'), { recursive: true });
+            const liveRecs = [];
+            for (let i = 1; i <= fc.count; i += 1) {
+                const sName = `Stream_${fc.tag}_${String(i).padStart(3, '0')}`;
+                fs.writeFileSync(
+                    path.join(fDir, 'dataStreams', `${sName}.dataStream-meta.xml`),
+                    `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${fc.freq}</refreshFrequency>\n  <refreshMode>UPSERT</refreshMode>\n</DataStream>\n`,
+                    'utf8'
+                );
+                liveRecs.push({
+                    Id: `ds-${fc.tag}-${i}`,
+                    Name: sName,
+                    RefreshFrequency: fc.freq,
+                    RefreshMode: 'UPSERT',
+                    Status: 'Active'
+                });
+            }
+            const fRcObj = vmLoadRateCard(fRcFile);
+            const locRes = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(fDir), fRcObj);
+            mockedQueryHandler = (soql) =>
+                soql.includes('FROM DataStream') ? { ok: true, records: liveRecs } : { ok: true, records: [] };
+            const liveRes = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), fRcObj);
+            const fDiffJson = path.join(tmpBase, `mw17-rev16-diff-${fc.tag}.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', fDir, '--rate-card', fRcFile, '--json', fDiffJson], {
+                encoding: 'utf8'
+            });
+            const diffRes = JSON.parse(fs.readFileSync(fDiffJson, 'utf8'));
+
+            for (const [route, res] of [['local', locRes], ['live', liveRes]]) {
+                assert.equal(res.quantificationStatus, 'QUANTIFIED', `REV-0016 ${fc.tag} ${route} must be QUANTIFIED`);
+                assert.equal(res.totalMonthlyCredits, 0, `REV-0016 ${fc.tag} ${route} avoidable leak must remain 0`);
+                assert.equal(res.totalMonthlyMarginalCashUsd, 0, `REV-0016 ${fc.tag} ${route} avoidable leak USD must remain 0`);
+                assert.equal(res.findings.find((f) => f.id === 'FIN-004').severity, 'PASS', `REV-0016 ${fc.tag} ${route} FIN-004 must remain PASS`);
+                assert.equal(res.scheduledMonthlyCredits, fc.expCr, `REV-0016 ${fc.tag} ${route} scheduledMonthlyCredits`);
+                assert.equal(res.scheduledMonthlyConsumptionValueUsd, fc.expUsd, `REV-0016 ${fc.tag} ${route} scheduledMonthlyConsumptionValueUsd`);
+                assert.equal(res.scheduledMonthlyMarginalCashUsd, fc.expUsd, `REV-0016 ${fc.tag} ${route} scheduledMonthlyMarginalCashUsd`);
+            }
+            assert.equal(diffRes.summary.verdict, 'PASS', `REV-0016 ${fc.tag} CI verdict must remain PASS`);
+            assert.equal(diffRes.summary.quantificationStatus, 'QUANTIFIED', `REV-0016 ${fc.tag} CI must be QUANTIFIED`);
+            assert.equal(diffRes.summary.scheduledMonthlyCredits, fc.expCr, `REV-0016 ${fc.tag} CI scheduledMonthlyCredits`);
+            assert.equal(diffRes.summary.netMonthlyDeltaCredits, fc.expCr, `REV-0016 ${fc.tag} CI netMonthlyDeltaCredits`);
+            assert.equal(diffRes.summary.netMonthlyMarginalCashDeltaUsd, fc.expUsd, `REV-0016 ${fc.tag} CI netMonthlyMarginalCashDeltaUsd`);
+        }
+
+        // MW-17 REV-0016 regression 2: Known zero-rate stream (HOURLY UPSERT @ 0 or DAILY UPSERT @ 0) mixed with DAILY missing mode
+        // MUST align as PARTIAL_SUBTOTAL with quantifiedSubtotal=0 and scheduledMonthlyCredits=null across Local, VM scanLiveOrg, and CI Diff!
+        // Meanwhile pure DAILY missing mode + clean unrelated Apex class MUST remain UNQUANTIFIED with quantifiedSubtotal=null!
+        const zeroRcFile = path.join(tmpBase, 'mw17-rev16-zero-inc-rc.json');
+        fs.writeFileSync(
+            zeroRcFile,
+            JSON.stringify({
+                rateCardStatus: 'CONTRACT_RATE_CARD_VERIFIED',
+                effectiveDate: '2026-12-30',
+                usdPerCredit: 0.005,
+                data360UsdPerCredit: 0.005,
+                data360TierModel: 'CONTRACT_VERIFIED_TEST',
+                commitmentBasis: 'MARGINAL_OVERAGE',
+                datastreamFullRefreshCreditsPerRun: 360,
+                datastreamIncrementalCreditsPerRun: 0
+            }),
+            'utf8'
+        );
+        const zeroRcObj = vmLoadRateCard(zeroRcFile);
+        for (const knownFreq of ['HOURLY', 'DAILY']) {
+            const zmDir = path.join(tmpBase, `mw17-rev16-zero-${knownFreq.toLowerCase()}-mix`);
+            fs.mkdirSync(path.join(zmDir, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(zmDir, 'dataStreams', 'Known_Zero_Upsert.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${knownFreq}</refreshFrequency>\n  <refreshMode>UPSERT</refreshMode>\n</DataStream>\n`,
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(zmDir, 'dataStreams', 'Daily_Missing.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>DAILY</refreshFrequency>\n</DataStream>\n`,
+                'utf8'
+            );
+            const locZm = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(zmDir), zeroRcObj);
+            mockedQueryHandler = (soql) =>
+                soql.includes('FROM DataStream')
+                    ? {
+                          ok: true,
+                          records: [
+                              { Id: 'ds-z1', Name: 'Known_Zero_Upsert', RefreshFrequency: knownFreq, RefreshMode: 'UPSERT', Status: 'Active' },
+                              { Id: 'ds-z2', Name: 'Daily_Missing', RefreshFrequency: 'DAILY', RefreshMode: null, Status: 'Active' }
+                          ]
+                      }
+                    : { ok: true, records: [] };
+            const liveZm = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), zeroRcObj);
+            const zmDiffJson = path.join(tmpBase, `mw17-rev16-zero-${knownFreq.toLowerCase()}-diff.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', zmDir, '--rate-card', zeroRcFile, '--json', zmDiffJson], {
+                encoding: 'utf8'
+            });
+            const diffZm = JSON.parse(fs.readFileSync(zmDiffJson, 'utf8'));
+
+            for (const [route, res] of [['local', locZm], ['live', liveZm]]) {
+                assert.equal(res.quantificationStatus, 'PARTIAL_SUBTOTAL', `REV-0016 ${knownFreq} UPSERT(0) + DAILY missing ${route} must be PARTIAL_SUBTOTAL`);
+                assert.equal(res.totalsPartial, true, `REV-0016 ${knownFreq} UPSERT(0) + DAILY missing ${route} totalsPartial must be true`);
+                assert.equal(res.scheduledMonthlyCredits, null, `REV-0016 ${knownFreq} UPSERT(0) + DAILY missing ${route} scheduledMonthlyCredits must be null`);
+                assert.equal(res.quantifiedSubtotalMonthlyCredits, 0, `REV-0016 ${knownFreq} UPSERT(0) + DAILY missing ${route} quantifiedSubtotalMonthlyCredits must be 0`);
+                assert.equal(res.quantifiedSubtotalMonthlyMarginalCashUsd, 0, `REV-0016 ${knownFreq} UPSERT(0) + DAILY missing ${route} quantifiedSubtotalMonthlyMarginalCashUsd must be 0`);
+            }
+            assert.equal(diffZm.summary.quantificationStatus, 'PARTIAL_SUBTOTAL', `REV-0016 ${knownFreq} UPSERT(0) + DAILY missing CI must be PARTIAL_SUBTOTAL (aligned with scanner!)`);
+            assert.equal(diffZm.summary.totalsPartial, true);
+            assert.equal(diffZm.summary.scheduledMonthlyCredits, null);
+            assert.equal(diffZm.summary.quantifiedSubtotalMonthlyDeltaCredits, 0);
+            assert.equal(diffZm.summary.quantifiedSubtotalMonthlyDeltaUsd, 0);
+            assert.equal(diffZm.summary.verdict, 'WARN');
+        }
+
+        // Control: DAILY missing mode + clean unrelated Apex helper MUST remain UNQUANTIFIED (never PARTIAL_SUBTOTAL!)
+        const ctrlUnqDir = path.join(tmpBase, 'mw17-rev16-ctrl-unq-with-apex');
+        fs.mkdirSync(path.join(ctrlUnqDir, 'dataStreams'), { recursive: true });
+        fs.mkdirSync(path.join(ctrlUnqDir, 'classes'), { recursive: true });
+        fs.writeFileSync(
+            path.join(ctrlUnqDir, 'dataStreams', 'Daily_Missing.dataStream-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>DAILY</refreshFrequency>\n</DataStream>\n`,
+            'utf8'
+        );
+        fs.writeFileSync(
+            path.join(ctrlUnqDir, 'classes', 'PureUtilHelper.cls'),
+            `public with sharing class PureUtilHelper { public static Integer addOne(Integer x) { return x + 1; } }\n`,
+            'utf8'
+        );
+        const ctrlUnqJson = path.join(tmpBase, 'mw17-rev16-ctrl-unq-diff.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', ctrlUnqDir, '--rate-card', zeroRcFile, '--json', ctrlUnqJson], {
+            encoding: 'utf8'
+        });
+        const ctrlUnqDiff = JSON.parse(fs.readFileSync(ctrlUnqJson, 'utf8'));
+        assert.equal(ctrlUnqDiff.summary.quantificationStatus, 'UNQUANTIFIED', 'Clean unrelated Apex class must NOT flip DAILY missing mode into PARTIAL_SUBTOTAL');
+        assert.equal(ctrlUnqDiff.summary.totalsPartial, false);
+        assert.equal(ctrlUnqDiff.summary.scheduledMonthlyCredits, null);
+        assert.equal(ctrlUnqDiff.summary.quantifiedSubtotalMonthlyDeltaCredits, null);
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

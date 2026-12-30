@@ -208,19 +208,14 @@ public with sharing class FinOpsCommandFinanceHelper {
             summary.rows.add(row);
             Boolean isEstimatedOnly = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(row.allocationSource);
             Boolean isUnverifiedLegacy = CfoChargebackRollupHelper.SOURCE_UNVERIFIED_LEGACY.equals(row.allocationSource);
-            if (isEstimatedOnly || isUnverifiedLegacy) {
-                if (isEstimatedOnly) {
-                    hasEstimatedRows = true;
-                    estimatedFallbackUsd += row.allocatedCostUsd;
-                    if (row.estimatedAttemptCount != null && row.estimatedAttemptCount > 0) {
-                        estimatedAttempts += row.estimatedAttemptCount;
-                    }
-                } else {
-                    hasUnverifiedLegacyRows = true;
-                }
-                unmeasuredRowCount += (row.unmeasuredActionRows != null && row.unmeasuredActionRows > 0)
-                    ? row.unmeasuredActionRows
-                    : 1;
+            if (isEstimatedOnly) {
+                hasEstimatedRows = true;
+                estimatedFallbackUsd += row.allocatedCostUsd;
+                estimatedAttempts += positiveOrZero(row.estimatedAttemptCount);
+                unmeasuredRowCount += positiveIntOrOne(row.unmeasuredActionRows);
+            } else if (isUnverifiedLegacy) {
+                hasUnverifiedLegacyRows = true;
+                unmeasuredRowCount += positiveIntOrOne(row.unmeasuredActionRows);
             } else {
                 hasDloRows = true;
                 if (row.totalActions != null) {
@@ -433,5 +428,13 @@ public with sharing class FinOpsCommandFinanceHelper {
 
     private static Decimal zeroIfNull(Decimal value) {
         return value == null ? 0 : value;
+    }
+
+    private static Decimal positiveOrZero(Decimal value) {
+        return (value != null && value > 0) ? value : 0;
+    }
+
+    private static Integer positiveIntOrOne(Integer value) {
+        return (value != null && value > 0) ? value : 1;
     }
 }

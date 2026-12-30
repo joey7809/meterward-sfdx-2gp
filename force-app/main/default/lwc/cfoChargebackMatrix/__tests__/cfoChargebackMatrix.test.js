@@ -786,5 +786,99 @@ describe('c-cfo-chargeback-matrix', () => {
         expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
             'Unit Cost: N/A'
         );
+
+        // 10. MW-18 REV-0016 mixed TELEMETRY_DLO + UNVERIFIED_LEGACY banner scope precision
+        //     Measured DLO subset keeps USD 25.00 / 1k AND banner clarifies N/A applies only to the legacy portion!
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            allocationSource: 'MIXED_DLO_AND_ESTIMATED',
+            totalActions: 10000,
+            measuredActionsCostUsd: 250,
+            measuredActionRowCount: 1,
+            unmeasuredActionRowCount: 1,
+            estimatedFallbackCostUsd: 0,
+            totalEstimatedAttempts: null,
+            totalAllocatedCostUsd: 251.0,
+            rows: [
+                {
+                    id: 'row-dlo-mixed-legacy',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    allocationSource: 'TELEMETRY_DLO',
+                    totalActions: 10000,
+                    measuredActionsCostUsd: 250,
+                    measuredActionRows: 1,
+                    unmeasuredActionRows: 0,
+                    totalFlexCredits: 50000,
+                    allocatedCostUsd: 250,
+                    budgetUsd: 500,
+                    varianceUsd: -250
+                },
+                {
+                    id: 'row-legacy-mixed',
+                    departmentCostCenter: 'CC-1100-SALES',
+                    businessUnit: 'Revenue & Sales',
+                    botApiName: 'Agentforce_SDR_Outbound',
+                    allocationSource: 'UNVERIFIED_LEGACY',
+                    totalActions: 10,
+                    totalFlexCredits: 200,
+                    allocatedCostUsd: 1.0,
+                    budgetUsd: 100,
+                    varianceUsd: -99
+                }
+            ]
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
+            'Unit Cost: USD 25.00 / 1k (partial: 1/2 rows measured)'
+        );
+        const mixedLegacyBanner = element.shadowRoot.querySelector('[data-testid="estimated-source-banner"]').textContent;
+        expect(mixedLegacyBanner).toContain('UNVERIFIED_LEGACY');
+        expect(mixedLegacyBanner).toContain('unit cost for the legacy portion is N/A and excluded from the measured DLO unit cost');
+
+        // Also cover mixed ESTIMATED_DECISION_ATTEMPT + UNVERIFIED_LEGACY combined disclosure branch
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            allocationSource: 'MIXED_DLO_AND_ESTIMATED',
+            totalActions: null,
+            measuredActionsCostUsd: 0,
+            measuredActionRowCount: 0,
+            unmeasuredActionRowCount: 2,
+            estimatedFallbackCostUsd: 1.0,
+            totalEstimatedAttempts: 10,
+            totalAllocatedCostUsd: 2.0,
+            rows: [
+                {
+                    id: 'row-est-both',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    allocationSource: 'ESTIMATED_DECISION_ATTEMPT',
+                    estimatedAttemptCount: 10,
+                    totalActions: null,
+                    totalFlexCredits: 200,
+                    allocatedCostUsd: 1.0,
+                    budgetUsd: 100,
+                    varianceUsd: -99
+                },
+                {
+                    id: 'row-leg-both',
+                    departmentCostCenter: 'CC-1100-SALES',
+                    businessUnit: 'Revenue & Sales',
+                    botApiName: 'Agentforce_SDR_Outbound',
+                    allocationSource: 'UNVERIFIED_LEGACY',
+                    totalActions: null,
+                    totalFlexCredits: 200,
+                    allocatedCostUsd: 1.0,
+                    budgetUsd: 100,
+                    varianceUsd: -99
+                }
+            ]
+        });
+        await flushPromises();
+        const combinedBanner = element.shadowRoot.querySelector('[data-testid="estimated-source-banner"]').textContent;
+        expect(combinedBanner).toContain('ESTIMATED_DECISION_ATTEMPT');
+        expect(combinedBanner).toContain('An additional USD 1.00 originates from UNVERIFIED_LEGACY snapshots');
     });
 });

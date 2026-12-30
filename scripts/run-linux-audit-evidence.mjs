@@ -779,6 +779,141 @@ function main() {
             'utf8'
         );
 
+        // MW-17 REV-0016 Linux proof: fractional rates (0.25, 3.125, and integer 3 across 1 and 100 distinct streams)
+        // plus zero-rate known stream (HOURLY UPSERT @ 0 and DAILY UPSERT @ 0) mixed with DAILY missing mode across Local, VM scanLiveOrg, and CI Diff
+        const rev16FractionalChecks = [];
+        let rev16Mismatches = 0;
+        for (const fc of [
+            { tag: 'monthly_upsert_1x_025', freq: 'MONTHLY', count: 1, incRate: 0.25, expectedCredits: 0.25, expectedUsd: 0.00125 },
+            { tag: 'monthly_upsert_100x_025', freq: 'MONTHLY', count: 100, incRate: 0.25, expectedCredits: 25, expectedUsd: 0.125 },
+            { tag: 'daily_upsert_1x_3125', freq: 'DAILY', count: 1, incRate: 3.125, expectedCredits: 93.75, expectedUsd: 0.46875 },
+            { tag: 'daily_upsert_100x_3125', freq: 'DAILY', count: 100, incRate: 3.125, expectedCredits: 9375, expectedUsd: 46.875 },
+            { tag: 'daily_upsert_1x_3', freq: 'DAILY', count: 1, incRate: 3, expectedCredits: 90, expectedUsd: 0.45 },
+            { tag: 'daily_upsert_100x_3', freq: 'DAILY', count: 100, incRate: 3, expectedCredits: 9000, expectedUsd: 45 }
+        ]) {
+            const fcRcPath = path.join(dirs.rcDir, `rev16_${fc.tag}.json`);
+            fs.writeFileSync(
+                fcRcPath,
+                `${JSON.stringify({ ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: fc.incRate })}\n`,
+                'utf8'
+            );
+            const fcRcObj = vmExp.loadRateCard(fcRcPath);
+            const fcDir = path.join(tmpRoot, `rev16_${fc.tag}`);
+            fs.mkdirSync(path.join(fcDir, 'dataStreams'), { recursive: true });
+            const fcRecs = [];
+            for (let i = 1; i <= fc.count; i += 1) {
+                const nm = `Stream_${fc.tag}_${String(i).padStart(3, '0')}`;
+                fs.writeFileSync(
+                    path.join(fcDir, 'dataStreams', `${nm}.dataStream-meta.xml`),
+                    `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${fc.freq}</refreshFrequency>\n  <refreshMode>UPSERT</refreshMode>\n</DataStream>\n`,
+                    'utf8'
+                );
+                fcRecs.push({ Id: `ds-${fc.tag}-${i}`, Name: nm, RefreshFrequency: fc.freq, RefreshMode: 'UPSERT', Status: 'Active' });
+            }
+            const locF = vmExp.analyzeInventory(vmExp.scanLocalProject(fcDir), fcRcObj);
+            vmMockQuery = (soql) => (soql.includes('FROM DataStream') ? { ok: true, records: fcRecs } : { ok: true, records: [] });
+            const liveF = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), fcRcObj);
+            const dfJson = path.join(tmpRoot, `rev16_diff_${fc.tag}.json`);
+            runNodeScript('scripts/cicd-credit-diff.mjs', ['--dir', fcDir, '--rate-card', fcRcPath, '--json', dfJson]);
+            const dfObj = JSON.parse(fs.readFileSync(dfJson, 'utf8'));
+            const rowMatches =
+                locF.totalMonthlyCredits === 0 &&
+                liveF.totalMonthlyCredits === 0 &&
+                locF.scheduledMonthlyCredits === fc.expectedCredits &&
+                liveF.scheduledMonthlyCredits === fc.expectedCredits &&
+                dfObj.summary.scheduledMonthlyCredits === fc.expectedCredits &&
+                locF.scheduledMonthlyMarginalCashUsd === fc.expectedUsd &&
+                liveF.scheduledMonthlyMarginalCashUsd === fc.expectedUsd &&
+                dfObj.summary.netMonthlyMarginalCashDeltaUsd === fc.expectedUsd;
+            if (!rowMatches) rev16Mismatches += 1;
+            rev16FractionalChecks.push({
+                case: fc.tag,
+                frequency: fc.freq,
+                streamCount: fc.count,
+                incrementalCreditsPerRun: fc.incRate,
+                expectedScheduledCredits: fc.expectedCredits,
+                expectedScheduledUsd: fc.expectedUsd,
+                localAvoidableLeakCredits: locF.totalMonthlyCredits,
+                liveAvoidableLeakCredits: liveF.totalMonthlyCredits,
+                localScheduledCredits: locF.scheduledMonthlyCredits,
+                liveScheduledCredits: liveF.scheduledMonthlyCredits,
+                ciScheduledCredits: dfObj.summary.scheduledMonthlyCredits,
+                localScheduledUsd: locF.scheduledMonthlyMarginalCashUsd,
+                liveScheduledUsd: liveF.scheduledMonthlyMarginalCashUsd,
+                ciScheduledUsd: dfObj.summary.netMonthlyMarginalCashDeltaUsd,
+                ciVerdict: dfObj.summary.verdict,
+                exactParity: rowMatches
+            });
+        }
+
+        const rev16ZeroRcPath = path.join(dirs.rcDir, 'rev16_zero_inc.json');
+        fs.writeFileSync(
+            rev16ZeroRcPath,
+            `${JSON.stringify({ ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 0 })}\n`,
+            'utf8'
+        );
+        const rev16ZeroRcObj = vmExp.loadRateCard(rev16ZeroRcPath);
+        const rev16ZeroMixChecks = [];
+        for (const knownFreq of ['HOURLY', 'DAILY']) {
+            const zDir = path.join(tmpRoot, `rev16_zero_${knownFreq.toLowerCase()}_mix`);
+            fs.mkdirSync(path.join(zDir, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(zDir, 'dataStreams', 'Known_Zero_Upsert.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${knownFreq}</refreshFrequency>\n  <refreshMode>UPSERT</refreshMode>\n</DataStream>\n`,
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(zDir, 'dataStreams', 'Daily_Missing.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>DAILY</refreshFrequency>\n</DataStream>\n`,
+                'utf8'
+            );
+            const locZ = vmExp.analyzeInventory(vmExp.scanLocalProject(zDir), rev16ZeroRcObj);
+            vmMockQuery = (soql) =>
+                soql.includes('FROM DataStream')
+                    ? {
+                          ok: true,
+                          records: [
+                              { Id: 'ds-z1', Name: 'Known_Zero_Upsert', RefreshFrequency: knownFreq, RefreshMode: 'UPSERT', Status: 'Active' },
+                              { Id: 'ds-z2', Name: 'Daily_Missing', RefreshFrequency: 'DAILY', RefreshMode: null, Status: 'Active' }
+                          ]
+                      }
+                    : { ok: true, records: [] };
+            const liveZ = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), rev16ZeroRcObj);
+            const dzJson = path.join(tmpRoot, `rev16_zero_${knownFreq.toLowerCase()}_diff.json`);
+            runNodeScript('scripts/cicd-credit-diff.mjs', ['--dir', zDir, '--rate-card', rev16ZeroRcPath, '--json', dzJson]);
+            const dzObj = JSON.parse(fs.readFileSync(dzJson, 'utf8'));
+            const zMatches =
+                locZ.quantificationStatus === 'PARTIAL_SUBTOTAL' &&
+                liveZ.quantificationStatus === 'PARTIAL_SUBTOTAL' &&
+                dzObj.summary.quantificationStatus === 'PARTIAL_SUBTOTAL' &&
+                locZ.scheduledMonthlyCredits === null &&
+                liveZ.scheduledMonthlyCredits === null &&
+                dzObj.summary.scheduledMonthlyCredits === null &&
+                locZ.quantifiedSubtotalMonthlyCredits === 0 &&
+                liveZ.quantifiedSubtotalMonthlyCredits === 0 &&
+                dzObj.summary.quantifiedSubtotalMonthlyDeltaCredits === 0;
+            if (!zMatches) rev16Mismatches += 1;
+            rev16ZeroMixChecks.push({
+                case: `${knownFreq.toLowerCase()}_upsert_zero_plus_daily_missing`,
+                localQuantificationStatus: locZ.quantificationStatus,
+                liveQuantificationStatus: liveZ.quantificationStatus,
+                ciQuantificationStatus: dzObj.summary.quantificationStatus,
+                localScheduledCredits: locZ.scheduledMonthlyCredits,
+                liveScheduledCredits: liveZ.scheduledMonthlyCredits,
+                ciScheduledCredits: dzObj.summary.scheduledMonthlyCredits,
+                localQuantifiedSubtotalCredits: locZ.quantifiedSubtotalMonthlyCredits,
+                liveQuantifiedSubtotalCredits: liveZ.quantifiedSubtotalMonthlyCredits,
+                ciQuantifiedSubtotalCredits: dzObj.summary.quantifiedSubtotalMonthlyDeltaCredits,
+                ciVerdict: dzObj.summary.verdict,
+                exactParity: zMatches
+            });
+        }
+        fs.writeFileSync(
+            path.join(opts.outDir, 'linux_mw17_fractional_and_zero_mix_parity.json'),
+            `${JSON.stringify({ totalChecks: rev16FractionalChecks.length + rev16ZeroMixChecks.length, mismatchCount: rev16Mismatches, fractionalCases: rev16FractionalChecks, zeroRateMixCases: rev16ZeroMixChecks }, null, 2)}\n`,
+            'utf8'
+        );
+
         const buildMeta = {
             buildId: opts.buildId,
             commitSha: opts.commitSha,

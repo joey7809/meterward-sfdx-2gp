@@ -898,7 +898,7 @@ function isFinOpsFrameworkFile(relPath) {
 
 function scaleCreditsForVolume(per1kCredits, monthlyVolume) {
     if (per1kCredits === null || per1kCredits === undefined || monthlyVolume === null || monthlyVolume === undefined) return null;
-    return Math.round((per1kCredits / 1000) * monthlyVolume);
+    return Math.round(((per1kCredits / 1000) * monthlyVolume) * 1e6) / 1e6;
 }
 
 function buildFinding(rateCard, monthlyVolume, fields) {
@@ -914,7 +914,7 @@ function buildFinding(rateCard, monthlyVolume, fields) {
     const per1kCredits =
         invalidQty || fields.per1kInvocationsCredits === null
             ? null
-            : Math.round(fields.per1kInvocationsCredits || 0);
+            : Math.round((fields.per1kInvocationsCredits || 0) * 1e6) / 1e6;
     const per1kConsumptionUsd = per1kCredits !== null ? per1kCredits * unitRate : null;
     const per1kMarginalCashUsd =
         per1kConsumptionUsd !== null && marginalFactor !== null ? per1kConsumptionUsd * marginalFactor : null;
@@ -1742,6 +1742,7 @@ function summarizeSingleAnalysis(
             sandboxTestRunCredits !== null && marginalFactor !== null
                 ? sandboxTestRunCredits * rateCard.USD_PER_CREDIT * marginalFactor
                 : null,
+        hasQuantifiedWorkload: hasQuantifiedFindings,
         hasUnquantifiedFindings,
         severity
     };
@@ -1809,12 +1810,12 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
         Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
             ? rateCard.MARGINAL_CASH_FACTOR
             : null;
-    const roundClean = (n) => (n === null ? null : Math.round(n * 1e6) / 1e6);
+    const roundClean = (n) => (n === null ? null : Math.round(n * 1e10) / 1e10);
     const netMonthlyConsumptionValueDeltaUsd =
         netMonthlyDeltaCredits !== null ? roundClean(netMonthlyDeltaCredits * effectiveUnitRate) : null;
     const netMonthlyMarginalCashDeltaUsd =
         netMonthlyConsumptionValueDeltaUsd !== null && marginalFactor !== null
-            ? roundClean(netMonthlyConsumptionValueDeltaUsd * marginalFactor)
+            ? roundClean(netMonthlyDeltaCredits * effectiveUnitRate * marginalFactor)
             : null;
     const netMonthlyDeltaUsd = netMonthlyMarginalCashDeltaUsd;
 
@@ -1900,6 +1901,10 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
         status: entry.changeType === 'DELETED' ? 'DELETED' : afterAnalysis.status,
         guardrailStatus: entry.changeType === 'DELETED' ? 'NOT_APPLICABLE' : afterAnalysis.guardrailStatus,
         guardrailProtected: entry.changeType === 'DELETED' ? false : afterAnalysis.guardrailProtected,
+        hasQuantifiedWorkload:
+            entry.changeType === 'DELETED'
+                ? Boolean(beforeAnalysis.hasQuantifiedWorkload)
+                : Boolean(afterAnalysis.hasQuantifiedWorkload || (isTrueDiff && beforeAnalysis.hasQuantifiedWorkload)),
         hasUnquantifiedFindings,
         manualUsageUnknown: Boolean(afterAnalysis.manualUsageUnknown),
         hasUnknownScheduledSpend: Boolean(
@@ -1944,7 +1949,8 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
     const quantifiedResultsCount = results.filter(
         (r) =>
             !r.hasUnquantifiedFindings &&
-            ((r.netMonthlyDeltaCredits !== null && r.netMonthlyDeltaCredits !== 0) ||
+            (r.hasQuantifiedWorkload ||
+                (r.netMonthlyDeltaCredits !== null && r.netMonthlyDeltaCredits !== 0) ||
                 (r.findings || []).some((f) => typeof f.monthlyDeltaCredits === 'number'))
     ).length;
     const onlyUnquantified = unquantifiedResultsCount > 0 && quantifiedResultsCount === 0;
@@ -1961,26 +1967,26 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
               : totalsPartial
                 ? 'PARTIAL_SUBTOTAL'
                 : 'QUANTIFIED';
+    const roundCleanSum = (n) => (n === null ? null : Math.round(n * 1e6) / 1e6);
     const scheduledMonthlyCredits =
         invalidQty || options.monthlyVolume === null || unknownScheduledResultsCount > 0
             ? null
             : onlyUnquantified && manualOnDemandResultsCount > 0
               ? 0
-              : results.reduce((sum, r) => sum + (Number(r.scheduledMonthlyCredits) || 0), 0);
+              : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.scheduledMonthlyCredits) || 0), 0));
     const totalBeforeMonthlyCredits = unknownVol
         ? null
-        : results.reduce((sum, r) => sum + (Number(r.beforeMonthlyCredits) || 0), 0);
+        : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.beforeMonthlyCredits) || 0), 0));
     const totalAfterMonthlyCredits = unknownVol
         ? null
-        : results.reduce((sum, r) => sum + (Number(r.afterMonthlyCredits) || 0), 0);
+        : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.afterMonthlyCredits) || 0), 0));
     const netMonthlyDeltaCredits = unknownVol
         ? null
-        : results.reduce((sum, r) => sum + (Number(r.netMonthlyDeltaCredits) || 0), 0);
+        : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.netMonthlyDeltaCredits) || 0), 0));
     const hasMarginalFactor =
         !invalidQty &&
         typeof rateCard.MARGINAL_CASH_FACTOR === 'number' &&
         Number.isFinite(rateCard.MARGINAL_CASH_FACTOR);
-    const roundCleanSum = (n) => (n === null ? null : Math.round(n * 1e6) / 1e6);
     const netMonthlyConsumptionValueDeltaUsd = unknownVol
         ? null
         : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.netMonthlyConsumptionValueDeltaUsd) || 0), 0));
@@ -1993,15 +1999,15 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
     const totalPer1kInvocationsNetDeltaCredits =
         invalidQty || onlyUnquantified
             ? null
-            : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaCredits) || 0), 0);
+            : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaCredits) || 0), 0));
     const totalPer1kInvocationsNetConsumptionValueDeltaUsd =
         invalidQty || onlyUnquantified
             ? null
-            : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetConsumptionValueDeltaUsd) || 0), 0);
+            : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetConsumptionValueDeltaUsd) || 0), 0));
     const totalPer1kInvocationsNetDeltaUsd =
         invalidQty || onlyUnquantified || !hasMarginalFactor
             ? null
-            : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaUsd) || 0), 0);
+            : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaUsd) || 0), 0));
 
     const totalSandboxCredits = invalidQty
         ? null
@@ -2081,10 +2087,10 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
         totalMonthlyMarginalCashUsd: netMonthlyMarginalCashDeltaUsd,
         totalMonthlyUsd: netMonthlyDeltaUsd,
         annualizedConsumptionValueUsd:
-            netMonthlyConsumptionValueDeltaUsd !== null ? netMonthlyConsumptionValueDeltaUsd * 12 : null,
+            netMonthlyConsumptionValueDeltaUsd !== null ? roundCleanSum(netMonthlyConsumptionValueDeltaUsd * 12) : null,
         annualizedMarginalCashUsd:
-            netMonthlyMarginalCashDeltaUsd !== null ? netMonthlyMarginalCashDeltaUsd * 12 : null,
-        annualizedRiskUsd: netMonthlyDeltaUsd !== null ? netMonthlyDeltaUsd * 12 : null,
+            netMonthlyMarginalCashDeltaUsd !== null ? roundCleanSum(netMonthlyMarginalCashDeltaUsd * 12) : null,
+        annualizedRiskUsd: netMonthlyDeltaUsd !== null ? roundCleanSum(netMonthlyDeltaUsd * 12) : null,
         totalPer1kInvocationsNetDeltaCredits,
         totalPer1kInvocationsNetConsumptionValueDeltaUsd,
         totalPer1kInvocationsNetDeltaUsd,
