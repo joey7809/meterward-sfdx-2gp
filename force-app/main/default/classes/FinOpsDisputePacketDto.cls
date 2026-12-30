@@ -11,7 +11,11 @@ public with sharing class FinOpsDisputePacketDto {
     @AuraEnabled public Datetime generatedAt { get; set; }
     /** @description Number of variance records bundled in the packet. */
     @AuraEnabled public Integer discrepancyCount { get; set; }
-    /** @description Total USD variance across bundled items pending human review. */
+    /** @description Number of bundled records carrying quantified USD variance amounts (MW-22). */
+    @AuraEnabled public Integer quantifiedCount { get; set; }
+    /** @description Number of bundled records remaining unquantified pending evidence (MW-22). */
+    @AuraEnabled public Integer unquantifiedCount { get; set; }
+    /** @description Total USD variance across quantified bundled items (null when all items are unquantified). */
     @AuraEnabled public Decimal totalDisputedUsd { get; set; }
     /** @description SHA-256 hex digest computed over the full canonical packet payload. */
     @AuraEnabled public String combinedEvidenceHash { get; set; }

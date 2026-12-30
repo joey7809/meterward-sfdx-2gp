@@ -543,35 +543,102 @@ describe('c-invoice-dispute-auditor', () => {
         }
     });
 
-    it('MW-20 REV-0009 regression: displays N/A (Unquantified) for null variance/USD rows without inflating totals', async () => {
+    it('MW-20 & MW-22 REV-0010 regression: renders N/A and partial subtotals for [null] and [null, 200] without misleading USD 0.00', async () => {
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
         document.body.appendChild(element);
 
-        getInvoiceDiscrepancies.emit([
-            {
-                id: 'a01000000000099AAA',
-                name: 'DISC-UNQ-001',
-                auditPeriod: '2026-03',
-                discrepancyType: 'SANDBOX_BILLED_AS_PROD',
-                severity: 'LOW',
-                status: 'DETECTED',
-                resourceApiName: 'Agentforce_Service_Agent',
-                departmentCostCenter: 'UNATTRIBUTED',
-                contractedCredits: null,
-                billedCredits: 160000,
-                varianceCredits: null,
-                disputedAmountUsd: null,
-                orderFormReference: 'OF-2026-MW20',
-                evidenceHash: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
-                evidenceSummary: 'Unquantified pending evidence: Sandbox row lacks verified action count.'
-            }
-        ]);
+        const unqRow = {
+            id: 'a01000000000099AAA',
+            name: 'DISC-UNQ-001',
+            auditPeriod: '2026-03',
+            discrepancyType: 'SANDBOX_BILLED_AS_PROD',
+            severity: 'LOW',
+            status: 'DETECTED',
+            resourceApiName: 'Agentforce_Service_Agent',
+            departmentCostCenter: 'UNATTRIBUTED',
+            contractedCredits: null,
+            billedCredits: 160000,
+            varianceCredits: null,
+            disputedAmountUsd: null,
+            orderFormReference: 'OF-2026-MW20',
+            evidenceHash: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+            evidenceSummary: 'Unquantified pending evidence: Sandbox row lacks verified action count.'
+        };
+        const quantRow = {
+            id: 'a01000000000100AAA',
+            name: 'DISC-QNT-002',
+            auditPeriod: '2026-03',
+            discrepancyType: 'SANDBOX_BILLED_AS_PROD',
+            severity: 'MEDIUM',
+            status: 'DETECTED',
+            resourceApiName: 'Agentforce_Service_Agent',
+            departmentCostCenter: 'CC-2100-SERVICE',
+            contractedCredits: 160000,
+            billedCredits: 200000,
+            varianceCredits: 40000,
+            disputedAmountUsd: 200,
+            orderFormReference: 'OF-2026-MW20',
+            evidenceHash: '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+            evidenceSummary: 'Verified sandbox overcharge.'
+        };
+
+        // Case 1: [null] -> totals & selected MUST show N/A (1 unquantified), NEVER plain USD 0.00!
+        getInvoiceDiscrepancies.emit([unqRow]);
         await flushPromises();
 
         const rowText = element.shadowRoot.querySelector('[data-testid="discrepancy-row"]').textContent;
         expect(rowText).toContain('N/A (Unquantified)');
+        expect(rowText).not.toContain('+N/A');
         expect(rowText).not.toContain('USD 799.92');
+        expect(element.shadowRoot.querySelector('[data-testid="total-disputed-usd"]').textContent).toBe('N/A (1 unquantified)');
+        expect(element.shadowRoot.querySelector('[data-testid="total-variance-credits"]').textContent).toBe('N/A (1 unquantified)');
+        expect(element.shadowRoot.querySelector('[data-testid="selected-claim-usd"]').textContent).toBe('N/A (1 unquantified)');
+
+        generateDisputeEvidencePacket.mockResolvedValueOnce({
+            packetId: 'REV-UNQ-ONLY',
+            orderFormRef: 'OF-2026-MW20',
+            discrepancyCount: 1,
+            quantifiedCount: 0,
+            unquantifiedCount: 1,
+            totalDisputedUsd: null,
+            combinedEvidenceHash: 'deadbeef',
+            markdownReport: '# Unquantified only',
+            jsonPayload: '{}'
+        });
+        element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="dispute-packet-panel"]').textContent).toContain('N/A (1 unquantified)');
+
+        // Case 2: [null, 200] -> totals, selected & packet MUST disclose partial subtotal!
+        getInvoiceDiscrepancies.emit([unqRow, quantRow]);
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-disputed-usd"]').textContent).toBe(
+            'USD 200.00 (partial; 1 unquantified)'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="total-variance-credits"]').textContent).toBe(
+            '40,000 cr (partial; 1 unquantified)'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="selected-claim-usd"]').textContent).toBe(
+            'USD 200.00 (partial; 1 unquantified)'
+        );
+
+        generateDisputeEvidencePacket.mockResolvedValueOnce({
+            packetId: 'REV-MIXED-001',
+            orderFormRef: 'OF-2026-MW20',
+            discrepancyCount: 2,
+            quantifiedCount: 1,
+            unquantifiedCount: 1,
+            totalDisputedUsd: 200,
+            combinedEvidenceHash: 'cafebabe',
+            markdownReport: '# Partial subtotal',
+            jsonPayload: '{}'
+        });
+        element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="dispute-packet-panel"]').textContent).toContain(
+            'USD 200.00 (partial; 1 unquantified)'
+        );
     });
 });

@@ -186,20 +186,21 @@ public with sharing class InvoiceDisputeAuditHelper {
         if (!String.valueOf(m.row.environmentType).toUpperCase().contains('SANDBOX')) {
             return;
         }
-        // Skip rows explicitly classified as non-Flex-Credit (Data 360, CXI, Storage) or non-standard/voice actions.
-        if (!isCompatibleFlexCreditUnit(m.row) || isExplicitNonSandboxActionType(m.row)) {
+        // Skip rows explicitly classified as non-Flex-Credit (Data 360, CXI, Minutes, Storage) or non-standard/voice actions.
+        if (isExplicitNonFlexUnit(m.row) || isExplicitNonSandboxActionType(m.row)) {
             return;
         }
+        Boolean unitDemonstrable = hasDemonstrableFlexUnit(m.row);
         Boolean actionOk = isCompatibleSandboxActionType(m.row);
-        if (!m.hasVerifiedActionCount || !actionOk) {
+        if (!m.hasVerifiedActionCount || !unitDemonstrable || !actionOk) {
             if (m.billedCredits > 0) {
                 addUnquantifiedReviewItem(
                     m,
                     ctx,
                     'SANDBOX_BILLED_AS_PROD',
                     'Unquantified pending evidence: Sandbox row (' + m.billedCredits.setScale(0)
-                        + ' billed credits) lacks verified action count or explicit Flex Credit action '
-                        + 'classification in DLO SELECT. Variance NOT quantified until TotalActions and ActionType are verified.'
+                        + ' billed credits) lacks verified action count, demonstrable Flex Credit unitType, or explicit '
+                        + 'Flex Credit action classification in DLO SELECT. Variance NOT quantified until verified.'
                 );
             }
             return;
@@ -228,17 +229,18 @@ public with sharing class InvoiceDisputeAuditHelper {
 
     private static void checkTriggerCascade(RowMetrics m, RowEvaluationContext ctx) {
         String actionUpper = String.isBlank(m.row.actionType) ? '' : m.row.actionType.trim().toUpperCase();
-        if (!actionUpper.contains('SIMPLE') || !isCompatibleFlexCreditUnit(m.row)) {
+        if (!actionUpper.contains('SIMPLE') || isExplicitNonFlexUnit(m.row)) {
             return;
         }
-        if (!m.hasVerifiedActionCount) {
+        if (!m.hasVerifiedActionCount || !hasDemonstrableFlexUnit(m.row) || m.row.triggeredDownstreamFlow == null) {
             if (m.billedCredits > 0) {
                 addUnquantifiedReviewItem(
                     m,
                     ctx,
                     'TRIGGER_10X_OVERCHARGE',
                     'Unquantified pending evidence: SIMPLE_TOPIC_FLOW row (' + m.billedCredits.setScale(0)
-                        + ' billed credits) lacks verified action count in DLO SELECT. Variance NOT quantified.'
+                        + ' billed credits) lacks verified action count, demonstrable Flex Credit unitType, or explicit '
+                        + 'downstream cascade state (TriggeredFlow true/false). Variance NOT quantified.'
                 );
             }
             return;
@@ -281,13 +283,21 @@ public with sharing class InvoiceDisputeAuditHelper {
         return (DEFAULT_SIMPLE_BASE_CREDITS * multiplier * m.actions).setScale(4);
     }
 
-    private static Boolean isCompatibleFlexCreditUnit(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+    private static Boolean isExplicitNonFlexUnit(DigitalWalletTelemetryService.TelemetryUsageRow row) {
         String cat = String.isBlank(row.usageCategory) ? '' : row.usageCategory.trim().toUpperCase();
         if (String.isNotBlank(cat) && (cat.contains('DATA360') || cat.contains('CXI'))) {
-            return false;
+            return true;
         }
         if (String.isBlank(row.unitType)) {
-            return true;
+            return false;
+        }
+        String u = row.unitType.trim().toUpperCase();
+        return NON_FLEX_UNIT_PATTERN.matcher(u).find();
+    }
+
+    private static Boolean hasDemonstrableFlexUnit(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+        if (isExplicitNonFlexUnit(row) || String.isBlank(row.unitType)) {
+            return false;
         }
         String u = row.unitType.trim().toUpperCase();
         return FLEX_UNIT_PATTERN.matcher(u).find() && !NON_FLEX_UNIT_PATTERN.matcher(u).find();

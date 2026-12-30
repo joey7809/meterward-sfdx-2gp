@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runStaticSecurityAudit } from './static-security-audit.mjs';
@@ -1361,6 +1362,152 @@ try {
         assert.equal(p20S.estimatedMonthlyMarginalCashUsd, 725, 'scanner prompt=20 must yield USD 725');
         assert.equal(p40S.estimatedMonthlyMarginalCashUsd, 1450, 'scanner prompt=40 must double cleanly to USD 1,450');
         assert.equal(p40S.analysis.rateCardUsage.appliedParameters.includes('promptActionCredits'), true);
+
+        // MW-17 REV-0010 regression 1: Unified DataStream refreshMode classification across Scanner AND Diff
+        // (REPLACE === FULL_REFRESH, UPSERT/INCREMENTAL === incremental, missing/unknown === UNQUANTIFIED null, NEVER verified USD 0!)
+        const makeDsDir = (suffix, modeTag) => {
+            const d = path.join(tmpBase, `mw17-ds-mode-${suffix}`);
+            fs.mkdirSync(path.join(d, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(d, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>EVERY_15_MINUTES</refreshFrequency>\n  ${modeTag}\n</DataStream>\n`,
+                'utf8'
+            );
+            return d;
+        };
+        const dsReplaceDir = makeDsDir('replace', '<refreshMode>REPLACE</refreshMode>');
+        const dsFullDir = makeDsDir('full', '<refreshMode>FULL_REFRESH</refreshMode>');
+        const dsUpsertDir = makeDsDir('upsert', '<refreshMode>UPSERT</refreshMode>');
+        const dsUnknownDir = makeDsDir('unknown', '<refreshMode>CUSTOM_SYNC_MODE</refreshMode>');
+        const dsMissingDir = makeDsDir('missing', '');
+
+        const runBothDs = (dir, tag) => {
+            const sJson = path.join(tmpBase, `mw17-dsm-${tag}-scan.json`);
+            const sHtml = path.join(tmpBase, `mw17-dsm-${tag}-scan.html`);
+            const dJson = path.join(tmpBase, `mw17-dsm-${tag}-diff.json`);
+            const dMd = path.join(tmpBase, `mw17-dsm-${tag}-diff.md`);
+            execFileSync(process.execPath, [SCANNER, '--project-dir', dir, '--rate-card', ds360File, '--no-delay', '--out', sHtml, '--json', sJson], { encoding: 'utf8' });
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', dir, '--rate-card', ds360File, '--output', dMd, '--json', dJson], { encoding: 'utf8' });
+            return {
+                scan: JSON.parse(fs.readFileSync(sJson, 'utf8')),
+                scanHtml: fs.readFileSync(sHtml, 'utf8'),
+                diff: JSON.parse(fs.readFileSync(dJson, 'utf8')),
+                diffMd: fs.readFileSync(dMd, 'utf8')
+            };
+        };
+
+        const rFull = runBothDs(dsFullDir, 'full');
+        const rReplace = runBothDs(dsReplaceDir, 'replace');
+        const rUpsert = runBothDs(dsUpsertDir, 'upsert');
+        const rUnknown = runBothDs(dsUnknownDir, 'unknown');
+        const rMissing = runBothDs(dsMissingDir, 'missing');
+
+        assert.equal(rFull.scan.estimatedMonthlyMarginalCashUsd, 1800, 'FULL_REFRESH scanner = USD 1,800');
+        assert.equal(rReplace.scan.estimatedMonthlyMarginalCashUsd, 1800, 'REPLACE scanner MUST equal FULL_REFRESH (USD 1,800)');
+        assert.equal(rFull.diff.summary.netMonthlyMarginalCashDeltaUsd, 5184, 'FULL_REFRESH diff = USD 5,184');
+        assert.equal(rReplace.diff.summary.netMonthlyMarginalCashDeltaUsd, 5184, 'REPLACE diff = USD 5,184');
+        assert.equal(rReplace.scan.analysis.rateCardUsage.appliedParameters.includes('datastreamFullRefreshCreditsPerRun'), true);
+
+        // Pair diff FULL_REFRESH -> REPLACE = 0 delta (identical billing mode)
+        const rFullToReplaceDiffJson = path.join(tmpBase, 'mw17-dsm-full-to-replace.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--before-dir', dsFullDir, '--after-dir', dsReplaceDir, '--rate-card', ds360File, '--json', rFullToReplaceDiffJson], { encoding: 'utf8' });
+        const rFullToReplace = JSON.parse(fs.readFileSync(rFullToReplaceDiffJson, 'utf8'));
+        assert.equal(rFullToReplace.summary.netMonthlyDeltaCredits, 0, 'FULL_REFRESH -> REPLACE delta must be 0');
+
+        // Incremental UPSERT with dsInc=0 -> 0 credits/USD across both CLIs
+        assert.equal(rUpsert.scan.estimatedMonthlyCredits, 0, 'UPSERT with dsInc=0 scanner = 0 cr');
+        assert.equal(rUpsert.scan.estimatedMonthlyMarginalCashUsd, 0, 'UPSERT with dsInc=0 scanner = USD 0');
+        assert.equal(rUpsert.diff.summary.netMonthlyDeltaCredits, 0, 'UPSERT with dsInc=0 diff = 0 cr');
+
+        // Unknown & Missing refreshMode MUST be unquantified (null), NEVER verified USD 0!
+        for (const [label, res] of [['unknown', rUnknown], ['missing', rMissing]]) {
+            assert.equal(res.scan.estimatedMonthlyCredits, null, `${label} mode scanner credits must be null`);
+            assert.equal(res.scan.estimatedMonthlyMarginalCashUsd, null, `${label} mode scanner USD must be null`);
+            assert.equal(res.scanHtml.includes('N/A (Unquantified)'), true, `${label} mode scanner HTML must disclose N/A (Unquantified)`);
+            assert.equal(res.diff.summary.netMonthlyDeltaCredits, null, `${label} mode diff credits must be null`);
+            assert.equal(res.diff.summary.netMonthlyMarginalCashDeltaUsd, null, `${label} mode diff USD must be null`);
+            assert.equal(res.diff.summary.hasUnquantifiedFindings, true, `${label} mode diff must flag hasUnquantifiedFindings=true`);
+            assert.equal(res.diff.summary.verdict, 'WARN', `${label} mode diff verdict must be WARN`);
+            assert.equal(res.diffMd.includes('Unquantified Findings Disclosure'), true, `${label} mode diff MD must disclose unquantified`);
+        }
+
+        // Pair diff empty -> unknown mode MUST also remain unquantified (null)
+        const emptyBeforeDir = path.join(tmpBase, 'mw17-dsm-empty-before');
+        fs.mkdirSync(emptyBeforeDir, { recursive: true });
+        const pairUnkJson = path.join(tmpBase, 'mw17-dsm-pair-unknown.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--before-dir', emptyBeforeDir, '--after-dir', dsUnknownDir, '--rate-card', ds360File, '--json', pairUnkJson], { encoding: 'utf8' });
+        const pairUnk = JSON.parse(fs.readFileSync(pairUnkJson, 'utf8'));
+        assert.equal(pairUnk.summary.netMonthlyDeltaCredits, null, 'before/after unknown mode credits must be null');
+        assert.equal(pairUnk.summary.hasUnquantifiedFindings, true, 'before/after unknown mode must flag unquantified');
+
+        // MW-17 REV-0010 regression 2: scanLiveOrg vs local repo parity on ApexTrigger prompt detection (std=20, prompt=20->40) + non-prompt control + REPLACE DataStream
+        const promptTrigBody = `trigger Demo on Case (after insert) { ConnectApi.EinsteinLLM.generateMessagesForPromptTemplate('SummaryPrompt', null); }`;
+        const nonPromptTrigBody = `trigger DemoCtrl on Case (after insert) { System.enqueueJob(new CaseSyncQueueable(Trigger.new)); }`;
+
+        const makeTrigDir = (suffix, fname, body) => {
+            const d = path.join(tmpBase, `mw17-trig-${suffix}`);
+            fs.mkdirSync(path.join(d, 'triggers'), { recursive: true });
+            fs.writeFileSync(path.join(d, 'triggers', fname), body, 'utf8');
+            return d;
+        };
+        const promptTrigDir = makeTrigDir('prompt', 'Demo.trigger', promptTrigBody);
+        const ctrlTrigDir = makeTrigDir('ctrl', 'DemoCtrl.trigger', nonPromptTrigBody);
+
+        const scanLocalUsd = (dir, rcFile, tag) => {
+            const outJ = path.join(tmpBase, `mw17-par-${tag}.json`);
+            execFileSync(process.execPath, [SCANNER, '--project-dir', dir, '--rate-card', rcFile, '--no-delay', '--out', path.join(tmpBase, `mw17-par-${tag}.html`), '--json', outJ], { encoding: 'utf8' });
+            return JSON.parse(fs.readFileSync(outJ, 'utf8')).estimatedMonthlyMarginalCashUsd;
+        };
+
+        assert.equal(scanLocalUsd(promptTrigDir, p20File, 'loc-p20'), 725, 'local prompt trigger @ prompt=20 = USD 725');
+        assert.equal(scanLocalUsd(promptTrigDir, p40File, 'loc-p40'), 1450, 'local prompt trigger @ prompt=40 = USD 1,450');
+        assert.equal(scanLocalUsd(ctrlTrigDir, p20File, 'loc-c20'), 725, 'local non-prompt trigger @ prompt=20 = USD 725');
+        assert.equal(scanLocalUsd(ctrlTrigDir, p40File, 'loc-c40'), 725, 'local non-prompt trigger @ prompt=40 = USD 725');
+
+        // Extract scanLiveOrg, analyzeInventory & loadRateCard into isolated VM replacing only runSfReadOnlyQuery (no sf CLI calls)
+        const scannerRawSrc = fs.readFileSync(SCANNER, 'utf8');
+        const vmSrc = scannerRawSrc
+            .replace(/^#!.*\r?\n/, '')
+            .replace(/^import\s+.*?;\s*$/gm, '')
+            .replace(/fileURLToPath\(import\.meta\.url\)/g, JSON.stringify(SCANNER))
+            .replace(/main\(\)\.catch\([\s\S]*?\);\s*$/, '\n;globalThis.__exports = { scanLiveOrg, analyzeInventory, loadRateCard };\n');
+        let mockedQueryHandler = () => ({ ok: true, records: [] });
+        const vmCtx = vm.createContext({
+            fs, path, os, process, console, URL, Math, Date, JSON, Number, String, Boolean, Array, Object, RegExp, Map, Set, Error, Intl,
+            execFileSync: () => { throw new Error('sf CLI must not be invoked in VM parity test'); },
+            fileURLToPath: () => SCANNER
+        });
+        vm.runInContext(vmSrc, vmCtx, { filename: 'sf-credit-leak-scanner.vm.js' });
+        vmCtx.runSfReadOnlyQuery = (_org, soql) => mockedQueryHandler(soql);
+        const { scanLiveOrg: vmScanLiveOrg, analyzeInventory: vmAnalyzeInventory, loadRateCard: vmLoadRateCard } = vmCtx.__exports;
+
+        const runVmOrgTriggerUsd = (trigName, trigBody, rcFile) => {
+            mockedQueryHandler = (soql) => {
+                if (soql.includes('FROM ApexTrigger')) {
+                    return { ok: true, records: [{ Name: trigName, TableEnumOrId: 'Case', Status: 'Active', Body: trigBody }] };
+                }
+                return { ok: true, records: [] };
+            };
+            const inv = vmScanLiveOrg('mock-org');
+            const rc = vmLoadRateCard(rcFile);
+            return vmAnalyzeInventory(inv, rc).totalMonthlyMarginalCashUsd;
+        };
+
+        assert.equal(runVmOrgTriggerUsd('Demo', promptTrigBody, p20File), 725, 'scanLiveOrg prompt trigger @ prompt=20 = USD 725');
+        assert.equal(runVmOrgTriggerUsd('Demo', promptTrigBody, p40File), 1450, 'scanLiveOrg prompt trigger @ prompt=40 = USD 1,450 (full parity with local)');
+        assert.equal(runVmOrgTriggerUsd('DemoCtrl', nonPromptTrigBody, p20File), 725, 'scanLiveOrg non-prompt trigger @ prompt=20 = USD 725');
+        assert.equal(runVmOrgTriggerUsd('DemoCtrl', nonPromptTrigBody, p40File), 725, 'scanLiveOrg non-prompt trigger @ prompt=40 = USD 725 (control parity)');
+
+        // Live-org REPLACE DataStream parity
+        mockedQueryHandler = (soql) => {
+            if (soql.includes('FROM DataStream')) {
+                return { ok: true, records: [{ Id: 'ds1', Name: 'Aggressive_Stream', RefreshFrequency: 'EVERY_15_MINUTES', RefreshMode: 'REPLACE', Status: 'Active' }] };
+            }
+            return { ok: true, records: [] };
+        };
+        const liveReplaceInv = vmScanLiveOrg('mock-org');
+        const liveReplaceAnalysis = vmAnalyzeInventory(liveReplaceInv, vmLoadRateCard(ds360File));
+        assert.equal(liveReplaceAnalysis.totalMonthlyMarginalCashUsd, 1800, 'scanLiveOrg REPLACE DataStream MUST equal USD 1,800');
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

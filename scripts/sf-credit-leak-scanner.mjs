@@ -926,6 +926,26 @@ function hasExecutableGuardrailCall(executable, filePath) {
   return GUARDRAIL_INVOCATION_REGEX.test(executable) || FLOW_GUARDRAIL_XML_REGEX.test(executable);
 }
 
+function detectApexPromptAction(executableBody) {
+  return /(ConnectApi\.EinsteinLLM|generatePromptResponse|generateMessagesForPromptTemplate|EinsteinPrompt|EinsteinLLM|promptTemplate)/i.test(
+    String(executableBody || '')
+  );
+}
+
+function classifyDataStreamRefreshMode(rawMode) {
+  const normalized = String(rawMode || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!normalized || normalized === 'UNKNOWN' || normalized === 'UNSPECIFIED' || normalized === 'DEFAULT') {
+    return 'UNKNOWN';
+  }
+  if (/^(FULL_REFRESH|FULL|REPLACE)$/.test(normalized)) {
+    return 'FULL_REFRESH';
+  }
+  if (/^(INCREMENTAL|UPSERT|PARTIAL_UPDATE|DELTA|MERGE)$/.test(normalized)) {
+    return 'INCREMENTAL';
+  }
+  return 'UNKNOWN';
+}
+
 function scanLocalProject(projectDir) {
   const resolved = path.resolve(projectDir);
   if (!fs.existsSync(resolved)) {
@@ -1283,7 +1303,7 @@ function scanLocalProject(projectDir) {
         evidence: hasGuard ? 'Guardrail check invoked in Trigger.' : reasons[0] || 'Trigger scanned.'
       });
 
-      const callsPrompt = /(generatePromptResponse|EinsteinPrompt|EinsteinLLM|promptTemplate)/i.test(executable);
+      const callsPrompt = detectApexPromptAction(executable);
       if (reasons.length > 0) {
         inventory.trap10xTriggers.push({
           name: trigName,
@@ -1338,7 +1358,7 @@ function scanLocalProject(projectDir) {
         });
       }
 
-      const callsPrompt = /(ConnectApi\.EinsteinLLM|generatePromptResponse|generateMessagesForPromptTemplate|promptTemplate)/i.test(strippedZeroCredit);
+      const callsPrompt = detectApexPromptAction(strippedZeroCredit);
       if (reasons.length > 0) {
         inventory.trap10xApex.push({
           name: clsName,
@@ -1383,15 +1403,17 @@ function scanLocalProject(projectDir) {
       const modeMatch = content.match(/<(?:refreshMode|ingestMode)>([^<]+)<\/(?:refreshMode|ingestMode)>/i);
       const freq = freqMatch ? freqMatch[1].trim() : 'UNKNOWN';
       const mode = modeMatch ? modeMatch[1].trim() : 'UNKNOWN';
+      const modeClassification = classifyDataStreamRefreshMode(mode);
       const aggressive =
         /(15|30|MINUTE|HOURLY|EVERY_HOUR|SUB_HOURLY|REALTIME|REAL_TIME)/i.test(freq) ||
-        /FULL_REFRESH/i.test(mode);
+        modeClassification === 'FULL_REFRESH';
       if (aggressive) {
         inventory.aggressiveDataStreams.push({
           name: path.basename(file).replace(/\.[^.]+-meta\.xml$/i, ''),
           file: relPath,
           schedule: freq,
-          mode
+          mode,
+          modeClassification
         });
       }
       continue;
@@ -1791,6 +1813,7 @@ function scanLiveOrg(targetOrg) {
           name: trigName,
           file: `ApexTrigger:${trigName} (${r.TableEnumOrId})`,
           coverageStatus: 'UNPROTECTED',
+          usesPromptAction: detectApexPromptAction(executable),
           reasons: [`Unfiltered DML-to-AI Fan-Out Risk: Active trigger on ${r.TableEnumOrId} dispatches async/AI workload without per-trigger guardrail`]
         });
       }
@@ -1817,12 +1840,14 @@ function scanLiveOrg(targetOrg) {
       inventory.customerWorkloadFiles += 1;
       const freq = String(r.RefreshFrequency || 'UNKNOWN');
       const mode = String(r.RefreshMode || 'UNKNOWN');
-      if (/(15|30|Hour|Minute)/i.test(freq) || /Full/i.test(mode)) {
+      const modeClassification = classifyDataStreamRefreshMode(mode);
+      if (/(15|30|Hour|Minute|Real)/i.test(freq) || modeClassification === 'FULL_REFRESH') {
         inventory.aggressiveDataStreams.push({
           name: r.Name || r.Id,
           file: `DataStream:${r.Id}`,
           schedule: freq,
-          mode
+          mode,
+          modeClassification
         });
       }
     }
@@ -2409,48 +2434,76 @@ function analyzeInventory(inv, rateCard) {
   }
   scoreBreakdown.push({ label: 'Digital Wallet Alert Coverage', points: alertPts, max: 20 });
 
-  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights (MW-17 normalized rates) — max 15 pts
+  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights (MW-17 unified mode classifier) — max 15 pts
   const d360Count = inv.aggressiveDataStreams.length + inv.aggressiveCalculatedInsights.length;
   let d360Pts = 0;
+  let unquantifiedDataStreamCount = 0;
   if (d360Count > 0) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
-    const fullRefreshStreams = inv.aggressiveDataStreams.filter((d) => /FULL_REFRESH/i.test(String(d.mode || '')));
-    const incStreams = inv.aggressiveDataStreams.length - fullRefreshStreams.length;
+    const classifiedStreams = inv.aggressiveDataStreams.map((d) => ({
+      ...d,
+      modeClassification: d.modeClassification || classifyDataStreamRefreshMode(d.mode)
+    }));
+    const fullRefreshStreams = classifiedStreams.filter((d) => d.modeClassification === 'FULL_REFRESH');
+    const incStreams = classifiedStreams.filter((d) => d.modeClassification === 'INCREMENTAL');
+    const unknownModeStreams = classifiedStreams.filter((d) => d.modeClassification === 'UNKNOWN');
+    unquantifiedDataStreamCount = unknownModeStreams.length;
+    const quantifiedD360Units =
+      fullRefreshStreams.length + incStreams.length + inv.aggressiveCalculatedInsights.length;
+
     if (fullRefreshStreams.length > 0) appliedRateCardParams.add('datastreamFullRefreshCreditsPerRun');
-    if (incStreams > 0) appliedRateCardParams.add('datastreamIncrementalCreditsPerRun');
-    appliedRateCardParams.add('data360TierModel');
-    appliedRateCardParams.add('data360UsdPerCredit');
-    appliedRateCardParams.add('marginalCashFactor');
-    const estMonthlyCredits = hasInvalidQuantities
-      ? null
-      : Math.round(
-          fullRefreshStreams.length * 1_000 * dsFullRate +
-            incStreams * 1_000 * dsIncRate +
-            inv.aggressiveCalculatedInsights.length * 240_000
-        );
+    if (incStreams.length > 0) appliedRateCardParams.add('datastreamIncrementalCreditsPerRun');
+    if (quantifiedD360Units > 0) {
+      appliedRateCardParams.add('data360TierModel');
+      appliedRateCardParams.add('data360UsdPerCredit');
+      appliedRateCardParams.add('marginalCashFactor');
+    }
+
+    const isAllUnknownMode = unknownModeStreams.length > 0 && quantifiedD360Units === 0;
+    const isPartialMode = unknownModeStreams.length > 0 && quantifiedD360Units > 0;
+    const estMonthlyCredits =
+      hasInvalidQuantities || isAllUnknownMode
+        ? null
+        : Math.round(
+            fullRefreshStreams.length * 1_000 * dsFullRate +
+              incStreams.length * 1_000 * dsIncRate +
+              inv.aggressiveCalculatedInsights.length * 240_000
+          );
     const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * d360UnitRate : null;
     const estMarginalCashUsd =
       estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.5 : null;
     const dsFullLabel = dsFullRate === null ? 'N/A' : String(dsFullRate);
     const dsIncLabel = dsIncRate === null ? 'N/A' : String(dsIncRate);
+    const unknownModeDetail = isAllUnknownMode
+      ? ` ${unknownModeStreams.length} Data Stream(s) have missing or unrecognized refreshMode and are UNQUANTIFIED (NOT verified USD 0) until refreshMode is confirmed as FULL_REFRESH/REPLACE or UPSERT/INCREMENTAL.`
+      : isPartialMode
+        ? ` Partial subtotal: ${unknownModeStreams.length} additional Data Stream(s) with missing or unrecognized refreshMode were excluded from totals (unquantified — NOT verified USD 0).`
+        : '';
     findings.push({
       id: 'FIN-004',
       severity: 'P1 HIGH',
       status: 'DETECTED',
       category: 'Data 360 Idle & High-Frequency Schedules',
-      title: `${d360Count} Data Stream(s) / Calculated Insight(s) running aggressive Full-Refresh or sub-hourly/hourly schedules`,
+      title: `${d360Count} Data Stream(s) / Calculated Insight(s) running aggressive Full-Refresh/Replace or sub-hourly/hourly schedules`,
       components: [
-        ...inv.aggressiveDataStreams.map((d) => `${d.name} [DataStream: ${d.schedule} / ${d.mode}]`),
+        ...classifiedStreams.map((d) => `${d.name} [DataStream: ${d.schedule} / ${d.mode} -> ${d.modeClassification}]`),
         ...inv.aggressiveCalculatedInsights.map((x) => `${x.name} [CXI: ${x.schedule}]`)
       ],
       evidence:
-        `High-frequency FULL_REFRESH Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk (tier model: ${rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE'}, unit rate: USD ${Number(d360UnitRate).toFixed(4)}/cr, full-refresh rate: ${dsFullLabel} cr/run, incremental rate: ${dsIncLabel} cr/run; CXIs use generic 240,000 cr/mo heuristic when present). ` +
-        'Data 360 uses tiered consumption pricing; verify actual billed credits and downstream utilization before quantifying savings.',
+        `High-frequency FULL_REFRESH/REPLACE Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk (tier model: ${rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE'}, unit rate: USD ${Number(d360UnitRate).toFixed(4)}/cr, full-refresh/replace rate: ${dsFullLabel} cr/run, incremental rate: ${dsIncLabel} cr/run; CXIs use generic 240,000 cr/mo heuristic when present).` +
+        unknownModeDetail +
+        ' Data 360 uses tiered consumption pricing; verify actual billed credits and downstream utilization before quantifying savings.',
       findingType: 'HIGH_FREQUENCY_SCHEDULE_RISK',
       pricingModel: 'TIERED_DATA360_CONSUMPTION',
       data360TierModel: rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE',
-      estimateBasis: estimateLabel,
+      unquantifiedStreamsCount: unknownModeStreams.length,
+      partialQuantification: isPartialMode,
+      estimateBasis: isAllUnknownMode
+        ? 'UNQUANTIFIED_UNKNOWN_REFRESH_MODE — Verify <refreshMode> Before Quantifying'
+        : isPartialMode
+          ? `${estimateLabel} (PARTIAL — ${unknownModeStreams.length} Unknown-Mode Stream(s) Excluded)`
+          : estimateLabel,
       consumptionProven: false,
       estimatedMonthlyCredits: estMonthlyCredits,
       estimatedMonthlyConsumptionValueUsd: estConsumptionUsd,
@@ -2463,7 +2516,7 @@ function analyzeInventory(inv, rateCard) {
       monthlyUsd: estMarginalCashUsd,
       p95Usd: p95RunawayUsd,
       remediation:
-        'Switch eligible Data Streams from FULL_REFRESH to Incremental/Upsert, adjust non-real-time CXIs to daily/business-hours schedules, and retire unconsumed CXIs.'
+        'Switch eligible Data Streams from FULL_REFRESH/REPLACE to Incremental/Upsert, explicitly declare valid <refreshMode>, adjust non-real-time CXIs to daily/business-hours schedules, and retire unconsumed CXIs.'
     });
   } else {
     findings.push({
@@ -2642,14 +2695,26 @@ function analyzeInventory(inv, rateCard) {
     riskColor = '#d97706';
   }
 
-  const totalMonthlyCredits = hasInvalidQuantities
-    ? null
-    : findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0);
-  const totalMonthlyConsumptionValueUsd = hasInvalidQuantities
-    ? null
-    : findings.reduce((sum, f) => sum + (Number(f.monthlyConsumptionValueUsd ?? f.monthlyUsd) || 0), 0);
+  const unquantifiedDetectedCount = findings.filter(
+    (f) => f.status === 'DETECTED' && f.monthlyCredits === null && String(f.estimateBasis || '').includes('UNQUANTIFIED')
+  ).length;
+  const quantifiedDetectedCount = findings.filter(
+    (f) => f.status === 'DETECTED' && typeof f.monthlyCredits === 'number'
+  ).length;
+  const onlyUnquantifiedDetected = unquantifiedDetectedCount > 0 && quantifiedDetectedCount === 0;
+  const totalsPartial =
+    (unquantifiedDetectedCount > 0 || unquantifiedDataStreamCount > 0) && quantifiedDetectedCount > 0;
+
+  const totalMonthlyCredits =
+    hasInvalidQuantities || onlyUnquantifiedDetected
+      ? null
+      : findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0);
+  const totalMonthlyConsumptionValueUsd =
+    hasInvalidQuantities || onlyUnquantifiedDetected
+      ? null
+      : findings.reduce((sum, f) => sum + (Number(f.monthlyConsumptionValueUsd ?? f.monthlyUsd) || 0), 0);
   const totalMonthlyMarginalCashUsd =
-    hasInvalidQuantities || marginalFactor === null
+    hasInvalidQuantities || onlyUnquantifiedDetected || marginalFactor === null
       ? null
       : findings.reduce((sum, f) => sum + (Number(f.monthlyMarginalCashUsd ?? f.monthlyUsd) || 0), 0);
   const totalMonthlyUsd = totalMonthlyMarginalCashUsd;
@@ -2659,7 +2724,7 @@ function analyzeInventory(inv, rateCard) {
     totalMonthlyMarginalCashUsd !== null ? totalMonthlyMarginalCashUsd * 12 : null;
   const totalAnnualUsd = totalAnnualMarginalCashUsd;
   const totalP95Usd =
-    hasInvalidQuantities || marginalFactor === null
+    hasInvalidQuantities || onlyUnquantifiedDetected || marginalFactor === null
       ? null
       : findings.reduce((sum, f) => sum + (Number(f.p95Usd) || 0), 0);
 
@@ -2712,6 +2777,8 @@ function analyzeInventory(inv, rateCard) {
     evidenceBasis,
     rateCardStatus: rateCard.rateCardStatus,
     rateCardUsage,
+    unquantifiedDataStreamCount,
+    totalsPartial,
     commitmentBasis: rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE',
     marginalCashFactor: marginalFactor,
     estimateDisclaimer: estimateLabel,
@@ -2963,14 +3030,18 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
       : analysis.totalMonthlyUsd;
   const kpiMonthlyValue = isNoData
     ? 'N/A'
-    : monthlyMarginalCash === null
-      ? 'N/A (Uncertain)'
-      : formatUsd(monthlyMarginalCash);
+    : analysis.totalMonthlyCredits === null
+      ? 'N/A (Unquantified)'
+      : monthlyMarginalCash === null
+        ? 'N/A (Uncertain)'
+        : formatUsd(monthlyMarginalCash);
   const kpiMonthlySub = isNoData
     ? 'No data — 0 parseable metadata files'
-    : monthlyMarginalCash === null
-      ? `Marginal Cash requires contractual factor (${rateCard.commitmentBasis}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`
-      : `Marginal Cash (${rateCard.commitmentBasis || 'ILLUSTRATIVE'}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`;
+    : analysis.totalMonthlyCredits === null
+      ? 'Unquantified (missing/unrecognized refreshMode or invalid rate quantities — NOT verified USD 0)'
+      : monthlyMarginalCash === null
+        ? `Marginal Cash requires contractual factor (${rateCard.commitmentBasis}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`
+        : `${analysis.totalsPartial ? 'Partial Subtotal (excludes unquantified stream(s)) | ' : ''}Marginal Cash (${rateCard.commitmentBasis || 'ILLUSTRATIVE'}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`;
   const kpiP95Value = isNoData || analysis.totalP95Usd === null ? 'N/A' : formatUsd(analysis.totalP95Usd);
   const kpiP95Sub = isNoData
     ? 'Not evaluated (insufficient evidence)'

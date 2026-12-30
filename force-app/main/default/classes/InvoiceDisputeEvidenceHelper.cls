@@ -68,6 +68,8 @@ public with sharing class InvoiceDisputeEvidenceHelper {
 
     private class PacketAccumulator {
         public Decimal totalDisputedUsd = 0;
+        public Integer quantifiedCount = 0;
+        public Integer unquantifiedCount = 0;
         public List<String> sourceRecordIds = new List<String>();
         public List<String> canonicalLineTokens = new List<String>();
         public List<String> mdLines = new List<String>();
@@ -202,7 +204,11 @@ public with sharing class InvoiceDisputeEvidenceHelper {
         packet.orderFormRef = resolvedOrderRef;
         packet.generatedAt = generatedAt;
         packet.discrepancyCount = sortedRecords.size();
-        packet.totalDisputedUsd = acc.totalDisputedUsd.setScale(2);
+        packet.quantifiedCount = acc.quantifiedCount;
+        packet.unquantifiedCount = acc.unquantifiedCount;
+        packet.totalDisputedUsd = (acc.quantifiedCount == 0 && acc.unquantifiedCount > 0)
+            ? null
+            : acc.totalDisputedUsd.setScale(2);
         packet.combinedEvidenceHash = combinedHash;
         packet.hashIntegrityLabel = INTEGRITY_DIGEST_LABEL;
         packet.ruleVersion = RECONCILIATION_RULE_VERSION;
@@ -228,18 +234,34 @@ public with sharing class InvoiceDisputeEvidenceHelper {
     }
 
     private static void appendPacketFooter(PacketAccumulator acc, String packetId, String combinedHash) {
+        String totalLine;
+        if (acc.quantifiedCount == 0 && acc.unquantifiedCount > 0) {
+            totalLine = '- **Total Estimated Variance Pending Review:** N/A (Unquantified — '
+                + acc.unquantifiedCount + ' item(s) pending evidence)';
+        } else if (acc.unquantifiedCount > 0) {
+            totalLine = '- **Quantified Subtotal Pending Review (Partial):** USD '
+                + acc.totalDisputedUsd.setScale(2) + ' (excludes ' + acc.unquantifiedCount
+                + ' unquantified item(s) pending evidence)';
+        } else {
+            totalLine = '- **Total Estimated Variance Pending Review:** USD ' + acc.totalDisputedUsd.setScale(2);
+        }
         acc.mdLines.addAll(new List<String>{
             '',
             '## Summary Totals (Pending Human Sign-Off)',
             '- **Packet Id:** `' + packetId + '`',
-            '- **Source Record Count:** ' + acc.sourceRecordIds.size(),
+            '- **Source Record Count:** ' + acc.sourceRecordIds.size()
+                + ' (Quantified: ' + acc.quantifiedCount + ' | Unquantified Pending Evidence: '
+                + acc.unquantifiedCount + ')',
             '- **Source Record IDs:** ' + String.join(acc.sourceRecordIds, ', '),
-            '- **Total Estimated Variance Pending Review:** USD ' + acc.totalDisputedUsd.setScale(2),
+            totalLine,
             '- **' + INTEGRITY_DIGEST_LABEL + ':** `' + combinedHash + '`'
         });
     }
 
     private static String computeCanonicalPacketDigest(String orderFormRef, String generatedIso, PacketAccumulator acc) {
+        String totalCanonical = (acc.quantifiedCount == 0 && acc.unquantifiedCount > 0)
+            ? 'UNQUANTIFIED'
+            : String.valueOf(acc.totalDisputedUsd.setScale(2));
         String canonicalPacket = String.join(new List<String>{
             RECONCILIATION_RULE_VERSION,
             UserInfo.getOrganizationId(),
@@ -247,8 +269,10 @@ public with sharing class InvoiceDisputeEvidenceHelper {
             generatedIso,
             orderFormRef,
             String.valueOf(acc.sourceRecordIds.size()),
+            String.valueOf(acc.quantifiedCount),
+            String.valueOf(acc.unquantifiedCount),
             String.join(acc.sourceRecordIds, ';'),
-            String.valueOf(acc.totalDisputedUsd.setScale(2)),
+            totalCanonical,
             String.join(acc.canonicalLineTokens, '\n')
         }, '|');
         return EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', Blob.valueOf(canonicalPacket)));
@@ -269,6 +293,9 @@ public with sharing class InvoiceDisputeEvidenceHelper {
             'actorUserId' => UserInfo.getUserId(),
             'generatedAtUtc' => generatedIso,
             'sourceRecordCount' => acc.sourceRecordIds.size(),
+            'quantifiedCount' => acc.quantifiedCount,
+            'unquantifiedCount' => acc.unquantifiedCount,
+            'isPartialSubtotal' => (acc.quantifiedCount > 0 && acc.unquantifiedCount > 0),
             'sourceRecordIds' => acc.sourceRecordIds,
             'totalDisputedUsd' => packet.totalDisputedUsd,
             'combinedEvidenceHash' => packet.combinedEvidenceHash,
@@ -349,8 +376,12 @@ public with sharing class InvoiceDisputeEvidenceHelper {
 
     private static void appendPacketRow(FinOps_Invoice_Discrepancy__c rec, PacketAccumulator acc) {
         Boolean isQuantified = (rec.Disputed_Amount_USD__c != null);
-        Decimal amountForSum = isQuantified ? rec.Disputed_Amount_USD__c : 0;
-        acc.totalDisputedUsd += amountForSum;
+        if (isQuantified) {
+            acc.quantifiedCount += 1;
+            acc.totalDisputedUsd += rec.Disputed_Amount_USD__c;
+        } else {
+            acc.unquantifiedCount += 1;
+        }
         String recordKey = defaultText(String.valueOf(rec.Id), rec.Name);
         acc.sourceRecordIds.add(recordKey);
         String hashVal = computeRecordCanonicalHash(rec, rec.Disputed_Amount_USD__c, recordKey);

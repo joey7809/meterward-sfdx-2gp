@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import vm from 'node:vm';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
@@ -283,6 +284,97 @@ function main() {
                 '--output', path.join(opts.outDir, `linux_mw17_diff_${rcName}.md`)
             ]);
         }
+
+        // MW-17 REV-0010 Linux proofs: DataStream refreshMode unity (REPLACE, UPSERT, UNKNOWN, MISSING) + scanLiveOrg prompt parity
+        const ds360RcPath = path.join(dirs.rcDir, 'sens_ds360.json');
+        const dsModeSpecs = [
+            { tag: 'ds_mode_replace', modeTag: '<refreshMode>REPLACE</refreshMode>' },
+            { tag: 'ds_mode_upsert', modeTag: '<refreshMode>UPSERT</refreshMode>' },
+            { tag: 'ds_mode_unknown', modeTag: '<refreshMode>CUSTOM_SYNC_MODE</refreshMode>' },
+            { tag: 'ds_mode_missing', modeTag: '' }
+        ];
+        for (const spec of dsModeSpecs) {
+            const mDir = path.join(tmpRoot, spec.tag);
+            fs.mkdirSync(path.join(mDir, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(mDir, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>EVERY_15_MINUTES</refreshFrequency>\n  ${spec.modeTag}\n</DataStream>\n`,
+                'utf8'
+            );
+            runNodeScript('scripts/sf-credit-leak-scanner.mjs', [
+                '--project-dir', mDir,
+                '--rate-card', ds360RcPath,
+                '--no-delay',
+                '--json', path.join(opts.outDir, `linux_mw17_scan_${spec.tag}.json`),
+                '--out', path.join(opts.outDir, `linux_mw17_scan_${spec.tag}.html`)
+            ]);
+            runNodeScript('scripts/cicd-credit-diff.mjs', [
+                '--dir', mDir,
+                '--rate-card', ds360RcPath,
+                '--json', path.join(opts.outDir, `linux_mw17_diff_${spec.tag}.json`),
+                '--output', path.join(opts.outDir, `linux_mw17_diff_${spec.tag}.md`)
+            ]);
+        }
+
+        const p20RcPath = path.join(dirs.rcDir, 'sens_prompt20_ctrl.json');
+        fs.writeFileSync(p20RcPath, `${JSON.stringify({ ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', promptActionCredits: 20 })}\n`, 'utf8');
+        const p40RcPath = path.join(dirs.rcDir, 'sens_prompt40.json');
+        const promptTrigBody = `trigger Demo on Case (after insert) { ConnectApi.EinsteinLLM.generateMessagesForPromptTemplate('SummaryPrompt', null); }`;
+        const ctrlTrigBody = `trigger DemoCtrl on Case (after insert) { System.enqueueJob(new CaseSyncQueueable(Trigger.new)); }`;
+        const scannerAbsPath = path.resolve('scripts/sf-credit-leak-scanner.mjs');
+        const scannerFullSrc = fs.readFileSync(scannerAbsPath, 'utf8');
+        const vmScannerSrc = scannerFullSrc
+            .replace(/^#!.*\r?\n/, '')
+            .replace(/^import\s+.*?;\s*$/gm, '')
+            .replace(/fileURLToPath\(import\.meta\.url\)/g, JSON.stringify(scannerAbsPath))
+            .replace(/main\(\)\.catch\([\s\S]*?\);\s*$/, '\n;globalThis.__exports = { scanLocalProject, scanLiveOrg, analyzeInventory, loadRateCard };\n');
+        let vmMockQuery = () => ({ ok: true, records: [] });
+        const vmCtx = vm.createContext({
+            fs, path, os, process, console, URL, Math, Date, JSON, Number, String, Boolean, Array, Object, RegExp, Map, Set, Error, Intl,
+            execFileSync: () => { throw new Error('sf CLI disabled in VM parity proof'); },
+            fileURLToPath: () => scannerAbsPath
+        });
+        vm.runInContext(vmScannerSrc, vmCtx, { filename: 'sf-credit-leak-scanner.vm.js' });
+        vmCtx.runSfReadOnlyQuery = (_org, soql) => vmMockQuery(soql);
+        const vmExp = vmCtx.__exports;
+
+        const trigPromptDir = path.join(tmpRoot, 'trig_prompt');
+        const trigCtrlDir = path.join(tmpRoot, 'trig_ctrl');
+        fs.mkdirSync(path.join(trigPromptDir, 'triggers'), { recursive: true });
+        fs.mkdirSync(path.join(trigCtrlDir, 'triggers'), { recursive: true });
+        fs.writeFileSync(path.join(trigPromptDir, 'triggers', 'Demo.trigger'), promptTrigBody, 'utf8');
+        fs.writeFileSync(path.join(trigCtrlDir, 'triggers', 'DemoCtrl.trigger'), ctrlTrigBody, 'utf8');
+
+        const evalVmOrg = (name, body, rcFile) => {
+            vmMockQuery = (soql) => soql.includes('FROM ApexTrigger')
+                ? { ok: true, records: [{ Name: name, TableEnumOrId: 'Case', Status: 'Active', Body: body }] }
+                : { ok: true, records: [] };
+            return vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), vmExp.loadRateCard(rcFile)).totalMonthlyMarginalCashUsd;
+        };
+        const evalLocal = (dir, rcFile) =>
+            vmExp.analyzeInventory(vmExp.scanLocalProject(dir), vmExp.loadRateCard(rcFile)).totalMonthlyMarginalCashUsd;
+
+        vmMockQuery = (soql) => soql.includes('FROM DataStream')
+            ? { ok: true, records: [{ Id: 'ds1', Name: 'Aggressive_Stream', RefreshFrequency: 'EVERY_15_MINUTES', RefreshMode: 'REPLACE', Status: 'Active' }] }
+            : { ok: true, records: [] };
+        const liveReplaceUsd = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), vmExp.loadRateCard(ds360RcPath)).totalMonthlyMarginalCashUsd;
+
+        const parityProof = {
+            promptTrigger: {
+                localPrompt20Usd: evalLocal(trigPromptDir, p20RcPath),
+                liveOrgPrompt20Usd: evalVmOrg('Demo', promptTrigBody, p20RcPath),
+                localPrompt40Usd: evalLocal(trigPromptDir, p40RcPath),
+                liveOrgPrompt40Usd: evalVmOrg('Demo', promptTrigBody, p40RcPath)
+            },
+            nonPromptControlTrigger: {
+                localPrompt20Usd: evalLocal(trigCtrlDir, p20RcPath),
+                liveOrgPrompt20Usd: evalVmOrg('DemoCtrl', ctrlTrigBody, p20RcPath),
+                localPrompt40Usd: evalLocal(trigCtrlDir, p40RcPath),
+                liveOrgPrompt40Usd: evalVmOrg('DemoCtrl', ctrlTrigBody, p40RcPath)
+            },
+            liveOrgDataStreamReplaceUsd: liveReplaceUsd
+        };
+        fs.writeFileSync(path.join(opts.outDir, 'linux_mw17_live_org_parity.json'), `${JSON.stringify(parityProof, null, 2)}\n`, 'utf8');
 
         const buildMeta = {
             buildId: opts.buildId,

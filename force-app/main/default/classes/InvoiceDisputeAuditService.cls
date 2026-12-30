@@ -67,7 +67,11 @@ public with sharing class InvoiceDisputeAuditService {
         public Datetime generatedAt;
         /** @description Number of accessible variance findings included in this packet. */
         public Integer discrepancyCount;
-        /** @description Sum of estimated USD variance amounts across included items pending review. */
+        /** @description Number of included variance records with quantified USD amounts (MW-22). */
+        public Integer quantifiedCount;
+        /** @description Number of included variance records remaining unquantified pending evidence (MW-22). */
+        public Integer unquantifiedCount;
+        /** @description Sum of estimated USD variance amounts across quantified items (null when all included items are unquantified). */
         public Decimal totalDisputedUsd;
         /** @description Canonical SHA-256 hex digest covering packet metadata and sorted line items. */
         public String combinedEvidenceHash;

@@ -91,7 +91,7 @@ public with sharing class CfoChargebackModelHelper {
                 Department_Cost_Center__c = agg.costCenter.left(80),
                 Business_Unit__c = agg.businessUnit.left(80),
                 Bot_Api_Name__c = agg.botApiName.left(80),
-                Total_Actions__c = agg.totalActions.setScale(0),
+                Total_Actions__c = agg.hasMeasuredActions ? agg.totalActions.setScale(0) : null,
                 Total_Flex_Credits__c = agg.totalCredits.setScale(4),
                 Allocated_Cost_USD__c = allocatedUsd,
                 Budget_USD__c = budgetUsd,

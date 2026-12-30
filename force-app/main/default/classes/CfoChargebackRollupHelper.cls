@@ -32,6 +32,7 @@ public with sharing class CfoChargebackRollupHelper {
         public String businessUnit;
         public String botApiName;
         public Decimal totalActions = 0;
+        public Boolean hasMeasuredActions = false;
         public Decimal totalCredits = 0;
         public Decimal totalCostUsd = 0;
         public Decimal monthlyBudgetUsd = 0;
@@ -99,7 +100,10 @@ public with sharing class CfoChargebackRollupHelper {
                 ? CfoChargebackQueueable.PAYGO_USD_PER_CREDIT
                 : row.billedUnitPriceUsd;
             Decimal rowCostUsd = credits * unitPrice;
-            agg.totalActions += safeDecimal(row.actionCount);
+            if (row.actionCount != null) {
+                agg.totalActions += row.actionCount;
+                agg.hasMeasuredActions = true;
+            }
             agg.totalCredits += credits;
             agg.totalCostUsd += rowCostUsd;
             if (agg.isUnattributed) {
@@ -155,6 +159,7 @@ public with sharing class CfoChargebackRollupHelper {
             ? (credits * CfoChargebackQueueable.PAYGO_USD_PER_CREDIT)
             : (Decimal) ar.get('totalUsd');
         agg.totalActions += (pulses > 0 ? pulses : rowCnt);
+        agg.hasMeasuredActions = true;
         agg.totalCredits += credits;
         agg.totalCostUsd += costUsd;
         if (agg.isUnattributed) {

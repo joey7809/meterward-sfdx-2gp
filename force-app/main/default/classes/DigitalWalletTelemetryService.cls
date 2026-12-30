@@ -172,13 +172,15 @@ public with sharing class DigitalWalletTelemetryService {
         public Decimal creditsConsumed;
         /** @description Reference or billed unit price in USD per Flex Credit (null when absent in DLO SELECT). */
         public Decimal billedUnitPriceUsd;
-        /** @description Indicates whether the metered action triggered a downstream Flow or Apex cascade. */
+        /** @description Indicates whether the metered action triggered a downstream Flow or Apex cascade (tri-state: true, false, or null when absent/invalid). */
         public Boolean triggeredDownstreamFlow;
+        /** @description True ONLY when TriggeredFlow/triggeredDownstreamFlow was explicitly supplied as a valid boolean (MW-20). */
+        public Boolean hasExplicitTriggerCascade;
         /** @description Metering stage classification (BILLED_EXECUTION for Data 360 DLO rows). */
         public String meteringStage;
 
         /**
-         * @description Initializes safe defaults for a telemetry usage row without fabricating action counts or billed unit prices.
+         * @description Initializes safe defaults for a telemetry usage row without fabricating action counts, cascade state, or billed unit prices.
          */
         public TelemetryUsageRow() {
             this.actionCount = null;
@@ -187,7 +189,8 @@ public with sharing class DigitalWalletTelemetryService {
             this.hasExplicitUnitPrice = false;
             this.creditsConsumed = 0;
             this.billedUnitPriceUsd = null;
-            this.triggeredDownstreamFlow = false;
+            this.triggeredDownstreamFlow = null;
+            this.hasExplicitTriggerCascade = false;
             this.meteringStage = 'BILLED_EXECUTION';
         }
     }

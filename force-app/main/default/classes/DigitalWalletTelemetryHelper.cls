@@ -5,6 +5,7 @@
 public with sharing class DigitalWalletTelemetryHelper {
 
     private static final Set<String> TRUTHY_STRINGS = new Set<String>{ 'true', '1', 'yes' };
+    private static final Set<String> FALSY_STRINGS = new Set<String>{ 'false', '0', 'no' };
 
     /**
      * @description Mutable keyset cursor and multiplicity-safe deduplication state carried across
@@ -483,7 +484,8 @@ public with sharing class DigitalWalletTelemetryHelper {
             null
         );
         row.hasExplicitUnitPrice = (row.billedUnitPriceUsd != null && row.billedUnitPriceUsd > 0);
-        row.triggeredDownstreamFlow = readBoolean(raw, new List<String>{ 'TriggeredFlow', 'triggeredDownstreamFlow' });
+        row.triggeredDownstreamFlow = readNullableBoolean(raw, new List<String>{ 'TriggeredFlow', 'triggeredDownstreamFlow' });
+        row.hasExplicitTriggerCascade = (row.triggeredDownstreamFlow != null);
         row.meteringStage = 'BILLED_EXECUTION';
         return row;
     }
@@ -503,15 +505,27 @@ public with sharing class DigitalWalletTelemetryHelper {
         }
     }
 
-    private static Boolean readBoolean(Map<String, Object> source, List<String> keys) {
+    private static Boolean readNullableBoolean(Map<String, Object> source, List<String> keys) {
         for (String key : keys) {
-            Object val = source.get(key);
-            if (val != null) {
-                return (val instanceof Boolean)
-                    ? (Boolean) val
-                    : TRUTHY_STRINGS.contains(String.valueOf(val).trim().toLowerCase());
+            if (!source.containsKey(key)) {
+                continue;
             }
+            Object val = source.get(key);
+            if (val == null) {
+                return null;
+            }
+            if (val instanceof Boolean) {
+                return (Boolean) val;
+            }
+            String normalized = String.valueOf(val).trim().toLowerCase();
+            if (TRUTHY_STRINGS.contains(normalized)) {
+                return true;
+            }
+            if (FALSY_STRINGS.contains(normalized)) {
+                return false;
+            }
+            return null;
         }
-        return false;
+        return null;
     }
 }

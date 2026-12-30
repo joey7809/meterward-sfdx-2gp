@@ -897,7 +897,7 @@ function isFinOpsFrameworkFile(relPath) {
 }
 
 function scaleCreditsForVolume(per1kCredits, monthlyVolume) {
-    if (monthlyVolume === null || monthlyVolume === undefined) return null;
+    if (per1kCredits === null || per1kCredits === undefined || monthlyVolume === null || monthlyVolume === undefined) return null;
     return Math.round((per1kCredits / 1000) * monthlyVolume);
 }
 
@@ -911,7 +911,10 @@ function buildFinding(rateCard, monthlyVolume, fields) {
         Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
             ? rateCard.MARGINAL_CASH_FACTOR
             : null;
-    const per1kCredits = invalidQty ? null : Math.round(fields.per1kInvocationsCredits || 0);
+    const per1kCredits =
+        invalidQty || fields.per1kInvocationsCredits === null
+            ? null
+            : Math.round(fields.per1kInvocationsCredits || 0);
     const per1kConsumptionUsd = per1kCredits !== null ? per1kCredits * unitRate : null;
     const per1kMarginalCashUsd =
         per1kConsumptionUsd !== null && marginalFactor !== null ? per1kConsumptionUsd * marginalFactor : null;
@@ -1431,6 +1434,20 @@ function analyzePromptTemplate(content, relPath, options, rateCard) {
     );
 }
 
+function classifyDataStreamRefreshMode(rawMode) {
+    const normalized = String(rawMode || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (!normalized || normalized === 'UNKNOWN' || normalized === 'UNSPECIFIED' || normalized === 'DEFAULT') {
+        return 'UNKNOWN';
+    }
+    if (/^(FULL_REFRESH|FULL|REPLACE)$/.test(normalized)) {
+        return 'FULL_REFRESH';
+    }
+    if (/^(INCREMENTAL|UPSERT|PARTIAL_UPDATE|DELTA|MERGE)$/.test(normalized)) {
+        return 'INCREMENTAL';
+    }
+    return 'UNKNOWN';
+}
+
 function analyzeDataStream(content, relPath, options, rateCard) {
     const findings = [];
     const executable = stripCommentsAndDescriptions(content, 'DataStream');
@@ -1438,6 +1455,7 @@ function analyzeDataStream(content, relPath, options, rateCard) {
     const modeMatch = /<refreshMode>([^<]+)<\/refreshMode>/i.exec(executable);
     const freq = (freqMatch ? freqMatch[1] : '').trim().toUpperCase();
     const mode = (modeMatch ? modeMatch[1] : '').trim().toUpperCase();
+    const modeClassification = classifyDataStreamRefreshMode(mode);
 
     const runsPerMonthByFreq = {
         REAL_TIME: 43200,
@@ -1451,49 +1469,71 @@ function analyzeDataStream(content, relPath, options, rateCard) {
 
     const runsPerMonth = runsPerMonthByFreq[freq] || 0;
     const isAggressiveFreq = ['REAL_TIME', 'EVERY_5_MINUTES', 'EVERY_15_MINUTES', 'EVERY_30_MINUTES', 'HOURLY'].includes(freq);
-    const isFullRefresh = mode === 'FULL_REFRESH' || mode === 'REPLACE';
+    const isFullRefresh = modeClassification === 'FULL_REFRESH';
+    const isUnknownMode = modeClassification === 'UNKNOWN';
 
     if (isAggressiveFreq && (isFullRefresh || runsPerMonth >= 1440)) {
         const loc = findLineNumber(executable, /<refreshFrequency>|<refreshMode>/i);
         const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
-        const creditsPerRun = isFullRefresh
-            ? rateCard.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN
-            : rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN;
-        const baselineCredits =
-            !invalidQty && rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN !== null
-                ? 30 * rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN
-                : null;
-        const deltaCredits =
-            !invalidQty && creditsPerRun !== null && baselineCredits !== null
-                ? Math.max(0, runsPerMonth * creditsPerRun - baselineCredits)
-                : null;
         const d360Rate = rateCard.DATA_360_USD_PER_CREDIT ?? rateCard.USD_PER_CREDIT;
-        const mf =
-            !invalidQty &&
-            typeof rateCard.MARGINAL_CASH_FACTOR === 'number' &&
-            Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
-                ? rateCard.MARGINAL_CASH_FACTOR
-                : null;
-        const deltaUsd =
-            deltaCredits !== null ? (mf !== null ? deltaCredits * d360Rate * mf : deltaCredits * d360Rate) : null;
 
-        findings.push(
-            buildFinding(rateCard, options.monthlyVolume, {
-                ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
-                severity: isFullRefresh || (deltaUsd !== null && deltaUsd >= 1500) ? 'BLOCK' : 'WARN',
-                line: loc.line,
-                excerpt: loc.excerpt,
-                title: `Aggressive Data 360 DataStream Schedule (${freq || 'HIGH_FREQ'} / ${mode || 'DEFAULT'})`,
-                detail:
-                    `DataStream executes ~${formatNumber(runsPerMonth)} runs/month` +
-                    `${isFullRefresh ? ' using FULL_REFRESH (re-ingesting full dataset every cycle)' : ''}. ` +
-                    `Data 360 uses tiered consumption pricing (tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}); verify row volume and contract tier before finalizing spend estimates.`,
-                per1kInvocationsCredits: creditsPerRun !== null ? creditsPerRun * 1000 : null,
-                fixedMonthlyCredits: options.monthlyVolume === null ? null : deltaCredits,
-                unitUsdRate: d360Rate,
-                remediation: `Switch <refreshMode> to UPSERT (incremental watermark) and throttle <refreshFrequency> to DAILY or business-hours scheduling.`
-            })
-        );
+        if (isUnknownMode) {
+            findings.push(
+                buildFinding(rateCard, options.monthlyVolume, {
+                    ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
+                    severity: 'WARN',
+                    line: loc.line,
+                    excerpt: loc.excerpt,
+                    title: `Aggressive Data 360 DataStream Schedule (${freq || 'HIGH_FREQ'} / ${mode || 'MISSING_MODE'} — UNQUANTIFIED)`,
+                    detail:
+                        `DataStream executes ~${formatNumber(runsPerMonth)} runs/month with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}'). ` +
+                        `Exposure is UNQUANTIFIED (NOT verified USD 0) until <refreshMode> is explicitly set to FULL_REFRESH/REPLACE or UPSERT/INCREMENTAL. ` +
+                        `Data 360 tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}.`,
+                    per1kInvocationsCredits: null,
+                    fixedMonthlyCredits: null,
+                    unitUsdRate: d360Rate,
+                    remediation: `Explicitly declare <refreshMode>UPSERT</refreshMode> (incremental) and throttle <refreshFrequency> to DAILY or business-hours scheduling.`
+                })
+            );
+        } else {
+            const creditsPerRun = isFullRefresh
+                ? rateCard.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN
+                : rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN;
+            const baselineCredits =
+                !invalidQty && rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN !== null
+                    ? 30 * rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN
+                    : null;
+            const deltaCredits =
+                !invalidQty && creditsPerRun !== null && baselineCredits !== null
+                    ? Math.max(0, runsPerMonth * creditsPerRun - baselineCredits)
+                    : null;
+            const mf =
+                !invalidQty &&
+                typeof rateCard.MARGINAL_CASH_FACTOR === 'number' &&
+                Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
+                    ? rateCard.MARGINAL_CASH_FACTOR
+                    : null;
+            const deltaUsd =
+                deltaCredits !== null ? (mf !== null ? deltaCredits * d360Rate * mf : deltaCredits * d360Rate) : null;
+
+            findings.push(
+                buildFinding(rateCard, options.monthlyVolume, {
+                    ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
+                    severity: isFullRefresh || (deltaUsd !== null && deltaUsd >= 1500) ? 'BLOCK' : 'WARN',
+                    line: loc.line,
+                    excerpt: loc.excerpt,
+                    title: `Aggressive Data 360 DataStream Schedule (${freq || 'HIGH_FREQ'} / ${mode} -> ${modeClassification})`,
+                    detail:
+                        `DataStream executes ~${formatNumber(runsPerMonth)} runs/month` +
+                        `${isFullRefresh ? ` using ${mode} (FULL_REFRESH — re-ingesting full dataset every cycle)` : ` using ${mode} (INCREMENTAL)`}. ` +
+                        `Data 360 uses tiered consumption pricing (tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}); verify row volume and contract tier before finalizing spend estimates.`,
+                    per1kInvocationsCredits: creditsPerRun !== null ? creditsPerRun * 1000 : null,
+                    fixedMonthlyCredits: options.monthlyVolume === null ? null : deltaCredits,
+                    unitUsdRate: d360Rate,
+                    remediation: `Switch <refreshMode> to UPSERT (incremental watermark) and throttle <refreshFrequency> to DAILY or business-hours scheduling.`
+                })
+            );
+        }
     }
 
     return summarizeSingleAnalysis(
@@ -1521,8 +1561,11 @@ function summarizeSingleAnalysis(
     rateCard
 ) {
     const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
-    let per1kCredits = invalidQty ? null : 0;
-    let monthlyCredits = invalidQty || options.monthlyVolume === null ? null : 0;
+    const hasUnquantifiedFindings = findings.some((f) => f.per1kInvocationsCredits === null);
+    const hasQuantifiedFindings = findings.some((f) => typeof f.per1kInvocationsCredits === 'number');
+    const onlyUnquantified = hasUnquantifiedFindings && !hasQuantifiedFindings;
+    let per1kCredits = invalidQty || onlyUnquantified ? null : 0;
+    let monthlyCredits = invalidQty || onlyUnquantified || options.monthlyVolume === null ? null : 0;
     let severity = 'PASS';
 
     for (const f of findings) {
@@ -1581,6 +1624,7 @@ function summarizeSingleAnalysis(
             sandboxTestRunCredits !== null && marginalFactor !== null
                 ? sandboxTestRunCredits * rateCard.USD_PER_CREDIT * marginalFactor
                 : null,
+        hasUnquantifiedFindings,
         severity
     };
 }
@@ -1686,6 +1730,9 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
     } else if (entry.changeType === 'ADDED') {
         activeFindings = afterAnalysis.findings;
         severity = afterAnalysis.severity;
+    } else if (afterAnalysis.hasUnquantifiedFindings) {
+        activeFindings = afterAnalysis.findings;
+        severity = afterAnalysis.severity;
     } else {
         activeFindings = per1kNet !== null && per1kNet > 0 ? afterAnalysis.findings : newlyIntroducedFindings;
         for (const f of activeFindings) {
@@ -1696,6 +1743,9 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
     }
 
     const sandboxCredits = invalidQty ? null : severity !== 'PASS' ? afterAnalysis.sandboxTestRunCredits : 0;
+    const hasUnquantifiedFindings = Boolean(
+        beforeAnalysis.hasUnquantifiedFindings || afterAnalysis.hasUnquantifiedFindings
+    );
 
     return {
         file: entry.file,
@@ -1705,6 +1755,7 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
         status: entry.changeType === 'DELETED' ? 'DELETED' : afterAnalysis.status,
         guardrailStatus: entry.changeType === 'DELETED' ? 'NOT_APPLICABLE' : afterAnalysis.guardrailStatus,
         guardrailProtected: entry.changeType === 'DELETED' ? false : afterAnalysis.guardrailProtected,
+        hasUnquantifiedFindings,
         beforeMonthlyCredits: beforeCredits,
         afterMonthlyCredits: afterCredits,
         netMonthlyDeltaCredits,
@@ -1735,7 +1786,15 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
 
 function computeOverallVerdict(results, options, rateCard, diffMode) {
     const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
-    const unknownVol = options.monthlyVolume === null || invalidQty;
+    const unquantifiedResultsCount = results.filter((r) => r.hasUnquantifiedFindings).length;
+    const quantifiedResultsCount = results.filter(
+        (r) =>
+            !r.hasUnquantifiedFindings &&
+            ((r.netMonthlyDeltaCredits !== null && r.netMonthlyDeltaCredits !== 0) ||
+                (r.findings || []).some((f) => typeof f.monthlyDeltaCredits === 'number'))
+    ).length;
+    const onlyUnquantified = unquantifiedResultsCount > 0 && quantifiedResultsCount === 0;
+    const unknownVol = options.monthlyVolume === null || invalidQty || onlyUnquantified;
     const totalBeforeMonthlyCredits = unknownVol
         ? null
         : results.reduce((sum, r) => sum + (Number(r.beforeMonthlyCredits) || 0), 0);
@@ -1758,14 +1817,16 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
             : results.reduce((sum, r) => sum + (Number(r.netMonthlyMarginalCashDeltaUsd) || 0), 0);
     const netMonthlyDeltaUsd = netMonthlyMarginalCashDeltaUsd;
 
-    const totalPer1kInvocationsNetDeltaCredits = invalidQty
-        ? null
-        : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaCredits) || 0), 0);
-    const totalPer1kInvocationsNetConsumptionValueDeltaUsd = invalidQty
-        ? null
-        : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetConsumptionValueDeltaUsd) || 0), 0);
+    const totalPer1kInvocationsNetDeltaCredits =
+        invalidQty || onlyUnquantified
+            ? null
+            : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaCredits) || 0), 0);
+    const totalPer1kInvocationsNetConsumptionValueDeltaUsd =
+        invalidQty || onlyUnquantified
+            ? null
+            : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetConsumptionValueDeltaUsd) || 0), 0);
     const totalPer1kInvocationsNetDeltaUsd =
-        invalidQty || !hasMarginalFactor
+        invalidQty || onlyUnquantified || !hasMarginalFactor
             ? null
             : results.reduce((sum, r) => sum + (Number(r.per1kInvocationsNetDeltaUsd) || 0), 0);
 
@@ -1824,6 +1885,8 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
         verdict: maxSeverity,
         exitCode,
         filesScanned: results.length,
+        hasUnquantifiedFindings: unquantifiedResultsCount > 0,
+        unquantifiedResultsCount,
         blockCount,
         warnCount,
         resolvedFindingsCount,
@@ -1877,6 +1940,11 @@ function renderMarkdownReport(summary, results, options, rateCard) {
     lines.push(
         `> **Volume Basis:** ${volDisplay} | **Rate Card:** \`${summary.rateCardStatus}\` (USD ${rateCard.USD_PER_CREDIT.toFixed(4)}/credit, effective \`${summary.rateCardEffectiveDate}\`, commitment \`${summary.commitmentBasis}\`, marginal cash factor \`${factorText}\`, Data 360 tier \`${summary.data360TierModel}\`)`
     );
+    if (summary.hasUnquantifiedFindings) {
+        lines.push(
+            `> **Unquantified Findings Disclosure:** ${summary.unquantifiedResultsCount} evaluated file(s) contain missing or unrecognized Data Stream \`<refreshMode>\` and are NOT priced as verified USD 0.`
+        );
+    }
     lines.push('');
     lines.push('## Executive Financial Impact Summary');
     lines.push('');

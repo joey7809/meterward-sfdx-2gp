@@ -242,6 +242,7 @@ private class CfoChargebackAndAuditTest {
             new Map<String, Object>{
                 'EventDate__c' => '2026-03-12',
                 'ResourceApiName__c' => 'Agentforce_Service_Agent',
+                'unittype__c' => 'FLEX_CREDITS',
                 'ActionType__c' => 'SANDBOX_ACTION',
                 'CostCenter__c' => 'CC-2100-SERVICE',
                 'UsageCategory__c' => 'AGENTFORCE_FLEX',
@@ -255,6 +256,7 @@ private class CfoChargebackAndAuditTest {
             new Map<String, Object>{
                 'EventDate__c' => '2026-03-13',
                 'ResourceApiName__c' => 'Agentforce_SDR_Outbound',
+                'unittype__c' => 'FLEX_CREDITS',
                 'ActionType__c' => 'SIMPLE_TOPIC_FLOW',
                 'CostCenter__c' => 'CC-1100-SALES',
                 'UsageCategory__c' => 'AGENTFORCE_FLEX',
@@ -268,6 +270,7 @@ private class CfoChargebackAndAuditTest {
             new Map<String, Object>{
                 'EventDate__c' => '2026-03-14',
                 'ResourceApiName__c' => 'Agentforce_Service_Agent',
+                'unittype__c' => 'FLEX_CREDITS',
                 'ActionType__c' => 'STANDARD_ACTION',
                 'CostCenter__c' => 'CC-2100-SERVICE',
                 'UsageCategory__c' => 'AGENTFORCE_FLEX',
@@ -455,6 +458,93 @@ private class CfoChargebackAndAuditTest {
             );
             Assert.isNull(rawTelSvc.getLastTelemetryResult().rows[0].actionCount, '6-column SELECT without TotalActions must leave actionCount null.');
             Assert.isFalse(rawTelSvc.getLastTelemetryResult().rows[0].hasExplicitActionCount, '6-column SELECT must set hasExplicitActionCount=false.');
+            Assert.isNull(rawTelSvc.getLastTelemetryResult().rows[0].triggeredDownstreamFlow, '6-column SELECT without TriggeredFlow must leave triggeredDownstreamFlow null.');
+
+            // 4. MW-20 REV-0010: Tri-state TriggeredFlow (missing & 'unknown' -> UNQUANTIFIED, never USD 450; explicit false -> USD 450)
+            FinOpsTestDataFactory.MockSqlQueryGateway triStateGw = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            triStateGw.mockRows = new List<Map<String, Object>>{
+                // Missing TriggeredFlow -> UNQUANTIFIED (null USD)
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-13T10:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_SDR_Outbound',
+                    'unitsconsumed__c' => 100000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'PRODUCTION',
+                    'ActionType__c' => 'SIMPLE_TOPIC_FLOW',
+                    'TotalActions' => 5000,
+                    'UnitPriceUsd' => 0.005
+                },
+                // Invalid TriggeredFlow = 'unknown' -> UNQUANTIFIED (null USD)
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-13T11:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_SDR_Outbound',
+                    'unitsconsumed__c' => 100000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'SANDBOX',
+                    'ActionType__c' => 'SIMPLE_TOPIC_FLOW',
+                    'TotalActions' => 5000,
+                    'UnitPriceUsd' => 0.005,
+                    'TriggeredFlow' => 'unknown'
+                },
+                // Explicit TriggeredFlow = false -> genuine 90,000 cr / USD 450.00
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-13T12:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_SDR_Outbound',
+                    'unitsconsumed__c' => 100000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'PRODUCTION',
+                    'ActionType__c' => 'SIMPLE_TOPIC_FLOW',
+                    'TotalActions' => 5000,
+                    'UnitPriceUsd' => 0.005,
+                    'TriggeredFlow' => false
+                }
+            };
+            DigitalWalletTelemetryService triSvc = new DigitalWalletTelemetryService(triStateGw);
+            List<FinOps_Invoice_Discrepancy__c> triFindings =
+                new InvoiceDisputeAuditService(triSvc).auditPeriodAgainstOrderForm('2026-03', contract, false);
+            Assert.areEqual(3, triFindings.size(), 'Tri-state cascade test must emit 2 unquantified + 1 quantified discrepancy.');
+            Assert.isNull(triFindings[0].Disputed_Amount_USD__c, 'Omitted TriggeredFlow must remain UNQUANTIFIED (never USD 450).');
+            Assert.isNull(triFindings[1].Disputed_Amount_USD__c, 'Invalid TriggeredFlow=unknown must remain UNQUANTIFIED (never USD 450).');
+            Assert.areEqual(450.00, triFindings[2].Disputed_Amount_USD__c, 'Explicit TriggeredFlow=false must quantify exact USD 450.00.');
+            Assert.isFalse(triSvc.getLastTelemetryResult().rows[0].hasExplicitTriggerCascade, 'Omitted TriggeredFlow must set hasExplicitTriggerCascade=false.');
+            Assert.isFalse(triSvc.getLastTelemetryResult().rows[1].hasExplicitTriggerCascade, 'Invalid TriggeredFlow=unknown must set hasExplicitTriggerCascade=false.');
+            Assert.isTrue(triSvc.getLastTelemetryResult().rows[2].hasExplicitTriggerCascade, 'Explicit TriggeredFlow=false must set hasExplicitTriggerCascade=true.');
+
+            // 5. MW-20 REV-0010: Demonstrable unitType required (blank -> UNQUANTIFIED, MINUTES -> excluded 0 rows)
+            FinOpsTestDataFactory.MockSqlQueryGateway unitGw = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            unitGw.mockRows = new List<Map<String, Object>>{
+                // Blank unitType with 10,000 actions & 200,000 cr -> UNQUANTIFIED (never USD 200)
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-14T10:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Service_Agent',
+                    'unitsconsumed__c' => 200000,
+                    'environmenttype__c' => 'SANDBOX',
+                    'ActionType__c' => 'SANDBOX_ACTION',
+                    'TotalActions' => 10000,
+                    'UnitPriceUsd' => 0.005
+                },
+                // Non-Flex MINUTES unitType -> excluded cleanly (0 discrepancies)
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-14T11:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Voice_Agent',
+                    'unitsconsumed__c' => 200000,
+                    'unittype__c' => 'MINUTES',
+                    'environmenttype__c' => 'SANDBOX',
+                    'ActionType__c' => 'SANDBOX_VOICE',
+                    'TotalActions' => 10000,
+                    'UnitPriceUsd' => 0.005
+                }
+            };
+            List<FinOps_Invoice_Discrepancy__c> unitFindings =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(unitGw))
+                    .auditPeriodAgainstOrderForm('2026-03', contract, false);
+            Assert.areEqual(1, unitFindings.size(), 'Blank unitType yields 1 unquantified row while MINUTES is excluded.');
+            Assert.isNull(unitFindings[0].Disputed_Amount_USD__c, 'Blank unitType must NOT quantify USD 200.00.');
         }
     }
 

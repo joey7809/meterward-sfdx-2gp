@@ -50,14 +50,59 @@ function formatUsd(val) {
     return `USD ${formatNumber(val, 2)}`;
 }
 
+function isQuantifiedNumber(val) {
+    if (val === null || val === undefined || val === '') return false;
+    return Number.isFinite(Number(val));
+}
+
 function formatOptionalNumber(val, decimals = 0) {
-    if (val === null || val === undefined || val === '') return 'N/A (Unquantified)';
+    if (!isQuantifiedNumber(val)) return 'N/A (Unquantified)';
     return formatNumber(val, decimals);
 }
 
 function formatOptionalUsd(val) {
-    if (val === null || val === undefined || val === '') return 'N/A (Unquantified)';
+    if (!isQuantifiedNumber(val)) return 'N/A (Unquantified)';
     return formatUsd(val);
+}
+
+function formatSubtotalUsd(items) {
+    if (!Array.isArray(items) || items.length === 0) return formatUsd(0);
+    let sum = 0;
+    let quantified = 0;
+    for (const item of items) {
+        if (isQuantifiedNumber(item?.disputedAmountUsd)) {
+            sum += Number(item.disputedAmountUsd);
+            quantified += 1;
+        }
+    }
+    const unquantified = items.length - quantified;
+    if (quantified === 0 && unquantified > 0) {
+        return `N/A (${unquantified} unquantified)`;
+    }
+    if (unquantified > 0) {
+        return `${formatUsd(sum)} (partial; ${unquantified} unquantified)`;
+    }
+    return formatUsd(sum);
+}
+
+function formatSubtotalCredits(items) {
+    if (!Array.isArray(items) || items.length === 0) return '0 cr';
+    let sum = 0;
+    let quantified = 0;
+    for (const item of items) {
+        if (isQuantifiedNumber(item?.varianceCredits)) {
+            sum += Number(item.varianceCredits);
+            quantified += 1;
+        }
+    }
+    const unquantified = items.length - quantified;
+    if (quantified === 0 && unquantified > 0) {
+        return `N/A (${unquantified} unquantified)`;
+    }
+    if (unquantified > 0) {
+        return `${formatNumber(sum, 0)} cr (partial; ${unquantified} unquantified)`;
+    }
+    return `${formatNumber(sum, 0)} cr`;
 }
 
 function parseOptionalNumber(rawValue) {
@@ -271,6 +316,9 @@ export default class InvoiceDisputeAuditor extends LightningElement {
                 formattedContracted: formatOptionalNumber(d.contractedCredits, 0),
                 formattedBilled: formatNumber(d.billedCredits, 0),
                 formattedVariance: formatOptionalNumber(d.varianceCredits, 0),
+                formattedVarianceWithSign: isQuantifiedNumber(d.varianceCredits)
+                    ? `+${formatNumber(d.varianceCredits, 0)}`
+                    : 'N/A (Unquantified)',
                 formattedDisputedUsd: formatOptionalUsd(d.disputedAmountUsd),
                 shortHash: d.evidenceHash ? `${String(d.evidenceHash).slice(0, 14)}...` : 'N/A',
                 severityClass:
@@ -300,18 +348,15 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     }
 
     get formattedCxiOverlapUsd() {
-        const sum = this.cxiOverlapItems.reduce((acc, item) => acc + Number(item.disputedAmountUsd || 0), 0);
-        return formatUsd(sum);
+        return formatSubtotalUsd(this.cxiOverlapItems);
     }
 
     get formattedTotalDisputedUsd() {
-        const sum = this.discrepancies.reduce((acc, item) => acc + Number(item.disputedAmountUsd || 0), 0);
-        return formatUsd(sum);
+        return formatSubtotalUsd(this.discrepancies);
     }
 
     get formattedTotalVarianceCredits() {
-        const sum = this.discrepancies.reduce((acc, item) => acc + Number(item.varianceCredits || 0), 0);
-        return `${formatNumber(sum, 0)} cr`;
+        return formatSubtotalCredits(this.discrepancies);
     }
 
     get selectedCount() {
@@ -319,10 +364,8 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     }
 
     get formattedSelectedDisputedUsd() {
-        const sum = this.discrepancies
-            .filter((item) => this.selectedIds.has(item.id))
-            .reduce((acc, item) => acc + Number(item.disputedAmountUsd || 0), 0);
-        return formatUsd(sum);
+        const selected = this.discrepancies.filter((item) => this.selectedIds.has(item.id));
+        return formatSubtotalUsd(selected);
     }
 
     get allSelected() {
@@ -349,7 +392,17 @@ export default class InvoiceDisputeAuditor extends LightningElement {
     }
 
     get formattedPacketClaimUsd() {
-        return formatUsd(this.generatedPacket?.totalDisputedUsd);
+        const packet = this.generatedPacket;
+        if (!packet) return formatUsd(0);
+        const unquantified = Number(packet.unquantifiedCount || 0);
+        if (!isQuantifiedNumber(packet.totalDisputedUsd)) {
+            const count = unquantified || Number(packet.discrepancyCount || 0);
+            return `N/A (${count} unquantified)`;
+        }
+        if (unquantified > 0) {
+            return `${formatUsd(packet.totalDisputedUsd)} (partial; ${unquantified} unquantified)`;
+        }
+        return formatUsd(packet.totalDisputedUsd);
     }
 
     handlePeriodChange(event) {

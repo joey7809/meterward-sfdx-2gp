@@ -160,6 +160,8 @@ public with sharing class FinOpsCommandFinanceHelper {
         result.orderFormRef = packet.orderFormRef;
         result.generatedAt = packet.generatedAt;
         result.discrepancyCount = packet.discrepancyCount;
+        result.quantifiedCount = packet.quantifiedCount;
+        result.unquantifiedCount = packet.unquantifiedCount;
         result.totalDisputedUsd = packet.totalDisputedUsd;
         result.combinedEvidenceHash = packet.combinedEvidenceHash;
         result.hashIntegrityLabel = packet.hashIntegrityLabel;
