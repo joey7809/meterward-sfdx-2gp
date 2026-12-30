@@ -93,6 +93,22 @@ function toStrictJsonNumber(rawValue) {
     return typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : NaN;
 }
 
+function resolveRateCardField(raw, ...keys) {
+    let found = false;
+    let firstVal;
+    for (const key of keys) {
+        if (Object.prototype.hasOwnProperty.call(raw, key)) {
+            if (!found) {
+                found = true;
+                firstVal = raw[key];
+            } else if (raw[key] === null || typeof raw[key] !== typeof firstVal || raw[key] !== firstVal) {
+                return { present: true, value: null };
+            }
+        }
+    }
+    return { present: found, value: firstVal };
+}
+
 function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
     const upper = String(commitmentBasis || '').trim().toUpperCase();
     const isMissingFactor =
@@ -267,28 +283,34 @@ function loadRateCard(rateCardPath) {
     }
 
     // MW-17: Strict contract verification — calendar validity, vigencia/expiry, pricing coherence,
+    // key-presence alias resolution (never turning explicit null into key omission via ??),
     // unified quantity bounds (>= 1 for standard/voice/sandbox/prompt/fullRefresh, >= 0 for external/incremental,
     // > 0 for prices/multipliers), and commitment basis (Consumption Valuation vs Marginal Cash).
     const missingFields = [];
     const invalidQuantityFields = [];
-    const usdRaw = raw.usdPerCredit ?? raw.USD_PER_CREDIT;
-    const packSizeRaw = raw.packSizeCredits ?? raw.PACK_SIZE_CREDITS;
-    const packPriceRaw = raw.packPriceUsd ?? raw.PACK_PRICE_USD;
-    const parsedUsd = toStrictJsonNumber(usdRaw);
-    const parsedPackSize = toStrictJsonNumber(packSizeRaw);
-    const parsedPackPrice = toStrictJsonNumber(packPriceRaw);
-    const hasUsd = Number.isFinite(parsedUsd) && parsedUsd > 0;
+    const usdField = resolveRateCardField(raw, 'usdPerCredit', 'USD_PER_CREDIT');
+    const packSizeField = resolveRateCardField(raw, 'packSizeCredits', 'PACK_SIZE_CREDITS');
+    const packPriceField = resolveRateCardField(raw, 'packPriceUsd', 'PACK_PRICE_USD');
+    const parsedUsd = toStrictJsonNumber(usdField.value);
+    const parsedPackSize = toStrictJsonNumber(packSizeField.value);
+    const parsedPackPrice = toStrictJsonNumber(packPriceField.value);
+    const hasUsd = usdField.present && Number.isFinite(parsedUsd) && parsedUsd > 0;
     const hasPack =
-        Number.isFinite(parsedPackSize) && parsedPackSize > 0 && Number.isFinite(parsedPackPrice) && parsedPackPrice > 0;
-    if (usdRaw !== undefined && !hasUsd) {
+        packSizeField.present &&
+        packPriceField.present &&
+        Number.isFinite(parsedPackSize) &&
+        parsedPackSize > 0 &&
+        Number.isFinite(parsedPackPrice) &&
+        parsedPackPrice > 0;
+    if (usdField.present && !hasUsd) {
         missingFields.push('usdPerCredit (invalid type or must be JSON number > 0)');
         invalidQuantityFields.push('usdPerCredit');
     }
-    if (packSizeRaw !== undefined && !(Number.isFinite(parsedPackSize) && parsedPackSize > 0)) {
+    if (packSizeField.present && !(Number.isFinite(parsedPackSize) && parsedPackSize > 0)) {
         missingFields.push('packSizeCredits (invalid type or must be JSON number > 0)');
         invalidQuantityFields.push('packSizeCredits');
     }
-    if (packPriceRaw !== undefined && !(Number.isFinite(parsedPackPrice) && parsedPackPrice > 0)) {
+    if (packPriceField.present && !(Number.isFinite(parsedPackPrice) && parsedPackPrice > 0)) {
         missingFields.push('packPriceUsd (invalid type or must be JSON number > 0)');
         invalidQuantityFields.push('packPriceUsd');
     }
@@ -306,7 +328,7 @@ function loadRateCard(rateCardPath) {
     }
 
     const todayUtc = new Date().toISOString().slice(0, 10);
-    const effDateRaw = raw.effectiveDate ?? raw.EFFECTIVE_DATE;
+    const effDateRaw = resolveRateCardField(raw, 'effectiveDate', 'EFFECTIVE_DATE').value;
     const rawEffStr = typeof effDateRaw === 'string' ? effDateRaw.trim() : '';
     const validEffDate = parseStrictIsoDate(rawEffStr);
     if (!validEffDate) {
@@ -317,7 +339,7 @@ function loadRateCard(rateCardPath) {
         );
     }
 
-    const expRaw = raw.expiresAt ?? raw.validUntil ?? raw.expirationDate ?? raw.EXPIRES_AT;
+    const expRaw = resolveRateCardField(raw, 'expiresAt', 'validUntil', 'expirationDate', 'EXPIRES_AT').value;
     let validExpiresAt = null;
     let validityStatus = 'ACTIVE';
     if (expRaw !== undefined && expRaw !== null && String(expRaw).trim() !== '') {
@@ -334,23 +356,35 @@ function loadRateCard(rateCardPath) {
         validityStatus = 'FUTURE_NOT_YET_EFFECTIVE';
     }
 
-    const stdRaw = raw.standardActionCredits ?? raw.STANDARD_ACTION_CREDITS;
-    const voiceRaw = raw.voiceActionCredits ?? raw.VOICE_ACTION_CREDITS;
-    const sbxRaw = raw.sandboxActionCredits ?? raw.SANDBOX_ACTION_CREDITS;
-    const extRaw = raw.registeredExternalSimpleActionCredits ?? raw.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS;
-    const promptRaw = raw.promptActionCredits ?? raw.PROMPT_ACTION_CREDITS;
-    const dsFullRaw = raw.datastreamFullRefreshCreditsPerRun ?? raw.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN;
-    const dsIncRaw = raw.datastreamIncrementalCreditsPerRun ?? raw.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN;
-    const data360ModelRaw = raw.data360TierModel ?? raw.DATA_360_TIER_MODEL;
-    const commitmentRaw = raw.commitmentBasis ?? raw.COMMITMENT_BASIS;
-    const marginalRaw = raw.marginalCashFactor ?? raw.MARGINAL_CASH_FACTOR;
+    const stdField = resolveRateCardField(raw, 'standardActionCredits', 'STANDARD_ACTION_CREDITS');
+    const voiceField = resolveRateCardField(raw, 'voiceActionCredits', 'VOICE_ACTION_CREDITS');
+    const sbxField = resolveRateCardField(raw, 'sandboxActionCredits', 'SANDBOX_ACTION_CREDITS');
+    const extField = resolveRateCardField(
+        raw,
+        'registeredExternalSimpleActionCredits',
+        'REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS'
+    );
+    const promptField = resolveRateCardField(raw, 'promptActionCredits', 'PROMPT_ACTION_CREDITS');
+    const dsFullField = resolveRateCardField(
+        raw,
+        'datastreamFullRefreshCreditsPerRun',
+        'DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN'
+    );
+    const dsIncField = resolveRateCardField(
+        raw,
+        'datastreamIncrementalCreditsPerRun',
+        'DATASTREAM_INCREMENTAL_CREDITS_PER_RUN'
+    );
+    const data360ModelRaw = resolveRateCardField(raw, 'data360TierModel', 'DATA_360_TIER_MODEL').value;
+    const commitmentRaw = resolveRateCardField(raw, 'commitmentBasis', 'COMMITMENT_BASIS').value;
+    const marginalRaw = resolveRateCardField(raw, 'marginalCashFactor', 'MARGINAL_CASH_FACTOR').value;
 
-    function validateRequiredQty(rawVal, name, minVal, defaultVal) {
-        if (rawVal === undefined) {
+    function validateRequiredQty(field, name, minVal, defaultVal) {
+        if (!field.present) {
             missingFields.push(name);
             return defaultVal;
         }
-        const n = toStrictJsonNumber(rawVal);
+        const n = toStrictJsonNumber(field.value);
         if (!Number.isFinite(n) || n < minVal) {
             missingFields.push(`${name} (invalid type or out of range; must be JSON number >= ${minVal})`);
             invalidQuantityFields.push(name);
@@ -359,11 +393,11 @@ function loadRateCard(rateCardPath) {
         return n;
     }
 
-    function validateOptionalQty(rawVal, name, minVal, fallbackVal) {
-        if (rawVal === undefined) {
+    function validateOptionalQty(field, name, minVal, fallbackVal) {
+        if (!field.present) {
             return fallbackVal;
         }
-        const n = toStrictJsonNumber(rawVal);
+        const n = toStrictJsonNumber(field.value);
         if (!Number.isFinite(n) || n < minVal) {
             missingFields.push(`${name} (invalid type or out of range; must be JSON number >= ${minVal})`);
             invalidQuantityFields.push(name);
@@ -372,29 +406,29 @@ function loadRateCard(rateCardPath) {
         return n;
     }
 
-    const validStd = validateRequiredQty(stdRaw, 'standardActionCredits', 1, DEFAULT_RATE_CARD.STANDARD_ACTION_CREDITS);
-    const validVoice = validateRequiredQty(voiceRaw, 'voiceActionCredits', 1, DEFAULT_RATE_CARD.VOICE_ACTION_CREDITS);
-    const validSbx = validateRequiredQty(sbxRaw, 'sandboxActionCredits', 1, DEFAULT_RATE_CARD.SANDBOX_ACTION_CREDITS);
+    const validStd = validateRequiredQty(stdField, 'standardActionCredits', 1, DEFAULT_RATE_CARD.STANDARD_ACTION_CREDITS);
+    const validVoice = validateRequiredQty(voiceField, 'voiceActionCredits', 1, DEFAULT_RATE_CARD.VOICE_ACTION_CREDITS);
+    const validSbx = validateRequiredQty(sbxField, 'sandboxActionCredits', 1, DEFAULT_RATE_CARD.SANDBOX_ACTION_CREDITS);
     const validExt = validateRequiredQty(
-        extRaw,
+        extField,
         'registeredExternalSimpleActionCredits',
         0,
         DEFAULT_RATE_CARD.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS
     );
     const validPrompt = validateOptionalQty(
-        promptRaw,
+        promptField,
         'promptActionCredits',
         1,
         validStd ?? DEFAULT_RATE_CARD.PROMPT_ACTION_CREDITS
     );
     const validDsFull = validateOptionalQty(
-        dsFullRaw,
+        dsFullField,
         'datastreamFullRefreshCreditsPerRun',
         1,
         DEFAULT_RATE_CARD.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN
     );
     const validDsInc = validateOptionalQty(
-        dsIncRaw,
+        dsIncField,
         'datastreamIncrementalCreditsPerRun',
         0,
         DEFAULT_RATE_CARD.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN
@@ -418,9 +452,9 @@ function loadRateCard(rateCardPath) {
     }
 
     let data360TierMultiplier = 1.0;
-    const d360MultRaw = raw.data360TierMultiplier ?? raw.DATA_360_TIER_MULTIPLIER;
-    if (d360MultRaw !== undefined) {
-        const m = toStrictJsonNumber(d360MultRaw);
+    const d360MultField = resolveRateCardField(raw, 'data360TierMultiplier', 'DATA_360_TIER_MULTIPLIER');
+    if (d360MultField.present) {
+        const m = toStrictJsonNumber(d360MultField.value);
         if (!Number.isFinite(m) || m <= 0) {
             missingFields.push('data360TierMultiplier (must be JSON number > 0)');
             invalidQuantityFields.push('data360TierMultiplier');
@@ -429,9 +463,9 @@ function loadRateCard(rateCardPath) {
         }
     }
     let data360UsdPerCredit = usdPerCredit * data360TierMultiplier;
-    const d360UsdRaw = raw.data360UsdPerCredit ?? raw.DATA_360_USD_PER_CREDIT;
-    if (d360UsdRaw !== undefined) {
-        const d360Rate = toStrictJsonNumber(d360UsdRaw);
+    const d360UsdField = resolveRateCardField(raw, 'data360UsdPerCredit', 'DATA_360_USD_PER_CREDIT');
+    if (d360UsdField.present) {
+        const d360Rate = toStrictJsonNumber(d360UsdField.value);
         if (!Number.isFinite(d360Rate) || d360Rate <= 0) {
             missingFields.push('data360UsdPerCredit (must be JSON number > 0)');
             invalidQuantityFields.push('data360UsdPerCredit');

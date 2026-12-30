@@ -91,6 +91,22 @@ function toStrictJsonNumber(rawValue) {
   return typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : NaN;
 }
 
+function resolveRateCardField(raw, ...keys) {
+  let found = false;
+  let firstVal;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(raw, key)) {
+      if (!found) {
+        found = true;
+        firstVal = raw[key];
+      } else if (raw[key] === null || typeof raw[key] !== typeof firstVal || raw[key] !== firstVal) {
+        return { present: true, value: null };
+      }
+    }
+  }
+  return { present: found, value: firstVal };
+}
+
 function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
   const upper = String(commitmentBasis || '').trim().toUpperCase();
   const isMissingFactor =
@@ -269,25 +285,34 @@ function loadRateCard(rateCardPath) {
   }
 
   // MW-17: Strict contract verification — calendar validity, vigencia/expiry, pricing coherence,
+  // key-presence alias resolution (never turning explicit null into key omission via ??),
   // unified quantity bounds (>= 1 for standard/voice/sandbox/prompt/fullRefresh, >= 0 for external/incremental,
   // > 0 for prices/multipliers), and commitment basis (Consumption Valuation vs Marginal Cash).
   const missingFields = [];
   const invalidQuantityFields = [];
-  const parsedUsdPerCredit = toStrictJsonNumber(raw.usdPerCredit);
-  const parsedPackSize = toStrictJsonNumber(raw.packSizeCredits);
-  const parsedPackPrice = toStrictJsonNumber(raw.packPriceUsd);
-  const hasUsdPerCredit = Number.isFinite(parsedUsdPerCredit) && parsedUsdPerCredit > 0;
+  const usdField = resolveRateCardField(raw, 'usdPerCredit', 'USD_PER_CREDIT');
+  const packSizeField = resolveRateCardField(raw, 'packSizeCredits', 'PACK_SIZE_CREDITS');
+  const packPriceField = resolveRateCardField(raw, 'packPriceUsd', 'PACK_PRICE_USD');
+  const parsedUsdPerCredit = toStrictJsonNumber(usdField.value);
+  const parsedPackSize = toStrictJsonNumber(packSizeField.value);
+  const parsedPackPrice = toStrictJsonNumber(packPriceField.value);
+  const hasUsdPerCredit = usdField.present && Number.isFinite(parsedUsdPerCredit) && parsedUsdPerCredit > 0;
   const hasPackPricing =
-    Number.isFinite(parsedPackSize) && parsedPackSize > 0 && Number.isFinite(parsedPackPrice) && parsedPackPrice > 0;
-  if (raw.usdPerCredit !== undefined && !hasUsdPerCredit) {
+    packSizeField.present &&
+    packPriceField.present &&
+    Number.isFinite(parsedPackSize) &&
+    parsedPackSize > 0 &&
+    Number.isFinite(parsedPackPrice) &&
+    parsedPackPrice > 0;
+  if (usdField.present && !hasUsdPerCredit) {
     missingFields.push('usdPerCredit (invalid type or must be JSON number > 0)');
     invalidQuantityFields.push('usdPerCredit');
   }
-  if (raw.packSizeCredits !== undefined && !(Number.isFinite(parsedPackSize) && parsedPackSize > 0)) {
+  if (packSizeField.present && !(Number.isFinite(parsedPackSize) && parsedPackSize > 0)) {
     missingFields.push('packSizeCredits (invalid type or must be JSON number > 0)');
     invalidQuantityFields.push('packSizeCredits');
   }
-  if (raw.packPriceUsd !== undefined && !(Number.isFinite(parsedPackPrice) && parsedPackPrice > 0)) {
+  if (packPriceField.present && !(Number.isFinite(parsedPackPrice) && parsedPackPrice > 0)) {
     missingFields.push('packPriceUsd (invalid type or must be JSON number > 0)');
     invalidQuantityFields.push('packPriceUsd');
   }
@@ -305,7 +330,8 @@ function loadRateCard(rateCardPath) {
   }
 
   const todayUtc = new Date().toISOString().slice(0, 10);
-  const rawEffDate = typeof raw.effectiveDate === 'string' ? raw.effectiveDate.trim() : '';
+  const effDateVal = resolveRateCardField(raw, 'effectiveDate', 'EFFECTIVE_DATE').value;
+  const rawEffDate = typeof effDateVal === 'string' ? effDateVal.trim() : '';
   const validEffDate = parseStrictIsoDate(rawEffDate);
   if (!validEffDate) {
     missingFields.push(
@@ -315,7 +341,7 @@ function loadRateCard(rateCardPath) {
     );
   }
 
-  const rawExpires = raw.expiresAt ?? raw.validUntil ?? raw.expirationDate;
+  const rawExpires = resolveRateCardField(raw, 'expiresAt', 'validUntil', 'expirationDate', 'EXPIRES_AT').value;
   let validExpiresAt = null;
   let validityStatus = 'ACTIVE';
   if (rawExpires !== undefined && rawExpires !== null && String(rawExpires).trim() !== '') {
@@ -333,19 +359,20 @@ function loadRateCard(rateCardPath) {
   }
 
   const numericChecks = [
-    ['standardActionCredits', 1],
-    ['voiceActionCredits', 1],
-    ['sandboxActionCredits', 1],
-    ['registeredExternalSimpleActionCredits', 0]
+    ['standardActionCredits', 'STANDARD_ACTION_CREDITS', 1],
+    ['voiceActionCredits', 'VOICE_ACTION_CREDITS', 1],
+    ['sandboxActionCredits', 'SANDBOX_ACTION_CREDITS', 1],
+    ['registeredExternalSimpleActionCredits', 'REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS', 0]
   ];
   const validatedRequired = {};
-  for (const [key, minVal] of numericChecks) {
-    if (raw[key] === undefined) {
+  for (const [key, alias, minVal] of numericChecks) {
+    const field = resolveRateCardField(raw, key, alias);
+    if (!field.present) {
       missingFields.push(key);
       validatedRequired[key] = DEFAULT_RATE_CARD[key];
       continue;
     }
-    const parsedVal = toStrictJsonNumber(raw[key]);
+    const parsedVal = toStrictJsonNumber(field.value);
     if (!Number.isFinite(parsedVal) || parsedVal < minVal) {
       missingFields.push(`${key} (invalid type or out of range; must be JSON number >= ${minVal})`);
       invalidQuantityFields.push(key);
@@ -355,30 +382,34 @@ function loadRateCard(rateCardPath) {
     }
   }
   const optionalQuantityChecks = [
-    ['promptActionCredits', 1],
-    ['datastreamFullRefreshCreditsPerRun', 1],
-    ['datastreamIncrementalCreditsPerRun', 0]
+    ['promptActionCredits', 'PROMPT_ACTION_CREDITS', 1],
+    ['datastreamFullRefreshCreditsPerRun', 'DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN', 1],
+    ['datastreamIncrementalCreditsPerRun', 'DATASTREAM_INCREMENTAL_CREDITS_PER_RUN', 0]
   ];
-  for (const [optKey, minVal] of optionalQuantityChecks) {
-    if (raw[optKey] !== undefined) {
-      const parsedOpt = toStrictJsonNumber(raw[optKey]);
+  for (const [optKey, optAlias, minVal] of optionalQuantityChecks) {
+    const field = resolveRateCardField(raw, optKey, optAlias);
+    if (field.present) {
+      const parsedOpt = toStrictJsonNumber(field.value);
       if (!Number.isFinite(parsedOpt) || parsedOpt < minVal) {
         missingFields.push(`${optKey} (invalid type or out of range; must be JSON number >= ${minVal})`);
         invalidQuantityFields.push(optKey);
       }
     }
   }
-  if (typeof raw.data360TierModel !== 'string' || !raw.data360TierModel.trim()) {
+  const data360ModelVal = resolveRateCardField(raw, 'data360TierModel', 'DATA_360_TIER_MODEL').value;
+  if (typeof data360ModelVal !== 'string' || !data360ModelVal.trim()) {
     missingFields.push('data360TierModel');
   }
+  const commitmentVal = resolveRateCardField(raw, 'commitmentBasis', 'COMMITMENT_BASIS').value;
   const commitmentBasis =
-    typeof raw.commitmentBasis === 'string' && raw.commitmentBasis.trim()
-      ? raw.commitmentBasis.trim().toUpperCase()
+    typeof commitmentVal === 'string' && commitmentVal.trim()
+      ? commitmentVal.trim().toUpperCase()
       : '';
   if (!commitmentBasis) {
     missingFields.push('commitmentBasis');
   }
-  const marginalCashFactor = resolveMarginalCashFactor(commitmentBasis, raw.marginalCashFactor, missingFields);
+  const marginalVal = resolveRateCardField(raw, 'marginalCashFactor', 'MARGINAL_CASH_FACTOR').value;
+  const marginalCashFactor = resolveMarginalCashFactor(commitmentBasis, marginalVal, missingFields);
 
   const packSizeCredits = hasPackPricing ? parsedPackSize : DEFAULT_RATE_CARD.packSizeCredits;
   const packPriceUsd = hasPackPricing ? parsedPackPrice : DEFAULT_RATE_CARD.packPriceUsd;
@@ -393,8 +424,9 @@ function loadRateCard(rateCardPath) {
   }
 
   let data360TierMultiplier = 1.0;
-  if (raw.data360TierMultiplier !== undefined) {
-    const m = toStrictJsonNumber(raw.data360TierMultiplier);
+  const d360MultField = resolveRateCardField(raw, 'data360TierMultiplier', 'DATA_360_TIER_MULTIPLIER');
+  if (d360MultField.present) {
+    const m = toStrictJsonNumber(d360MultField.value);
     if (!Number.isFinite(m) || m <= 0) {
       missingFields.push('data360TierMultiplier (must be JSON number > 0)');
       invalidQuantityFields.push('data360TierMultiplier');
@@ -403,8 +435,9 @@ function loadRateCard(rateCardPath) {
     }
   }
   let data360UsdPerCredit = usdPerCredit * data360TierMultiplier;
-  if (raw.data360UsdPerCredit !== undefined) {
-    const d360Rate = toStrictJsonNumber(raw.data360UsdPerCredit);
+  const d360UsdField = resolveRateCardField(raw, 'data360UsdPerCredit', 'DATA_360_USD_PER_CREDIT');
+  if (d360UsdField.present) {
+    const d360Rate = toStrictJsonNumber(d360UsdField.value);
     if (!Number.isFinite(d360Rate) || d360Rate <= 0) {
       missingFields.push('data360UsdPerCredit (must be JSON number > 0)');
       invalidQuantityFields.push('data360UsdPerCredit');

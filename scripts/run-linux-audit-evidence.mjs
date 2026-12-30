@@ -244,12 +244,15 @@ function main() {
                 promptActionCredits: 1,
                 datastreamFullRefreshCreditsPerRun: 1,
                 datastreamIncrementalCreditsPerRun: 0
-            }
+            },
+            null_std: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', standardActionCredits: null },
+            null_prompt: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', promptActionCredits: null },
+            null_ds_mult: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', data360TierMultiplier: null }
         };
         for (const [rcName, rcObj] of Object.entries(rateCardCases)) {
             const rcPath = path.join(dirs.rcDir, `${rcName}.json`);
             fs.writeFileSync(rcPath, `${JSON.stringify(rcObj)}\n`, 'utf8');
-            const targetDir = rcName === 'qty_ds_full_neg' ? dirs.dsCopy : dirs.validCopy;
+            const targetDir = (rcName === 'qty_ds_full_neg' || rcName === 'null_ds_mult') ? dirs.dsCopy : dirs.validCopy;
             runNodeScript('scripts/sf-credit-leak-scanner.mjs', [
                 '--project-dir', targetDir,
                 '--rate-card', rcPath,

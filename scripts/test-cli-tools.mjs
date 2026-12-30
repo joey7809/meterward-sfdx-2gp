@@ -945,6 +945,98 @@ try {
         assert.equal(delValidRep.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
         assert.equal(delValidRep.summary.netMonthlyDeltaCredits, -5000000, 'Legitimate file deletion must retain exact negative credit delta');
         assert.equal(delValidRep.summary.netMonthlyDeltaUsd, -25000, 'Legitimate file deletion must retain exact negative USD delta');
+
+        // MW-17 REV-0007 regression: explicit JSON `null` vs valid key omission across ALL 12 numeric fields!
+        // Explicit `null` MUST never fall through `??` to omission; BOTH CLIs (including --dir AND --before-dir/--after-dir)
+        // MUST return INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK and withhold credits & USD as `null`.
+        const nullParityBase = {
+            usdPerCredit: 0.005,
+            effectiveDate: '2026-12-01',
+            standardActionCredits: 20,
+            voiceActionCredits: 30,
+            sandboxActionCredits: 16,
+            registeredExternalSimpleActionCredits: 2,
+            data360TierModel: 'TIERED_CONTRACT_BAND_A',
+            commitmentBasis: 'MARGINAL_OVERAGE'
+        };
+        const all12NullFields = [
+            ['usdPerCredit', hybridDir],
+            ['packSizeCredits', hybridDir],
+            ['packPriceUsd', hybridDir],
+            ['standardActionCredits', hybridDir],
+            ['voiceActionCredits', hybridDir],
+            ['sandboxActionCredits', hybridDir],
+            ['registeredExternalSimpleActionCredits', hybridDir],
+            ['promptActionCredits', hybridDir],
+            ['datastreamFullRefreshCreditsPerRun', dsFixtureDir],
+            ['datastreamIncrementalCreditsPerRun', dsFixtureDir],
+            ['data360TierMultiplier', dsFixtureDir],
+            ['data360UsdPerCredit', dsFixtureDir]
+        ];
+        for (const [fieldKey, targetDir] of all12NullFields) {
+            const nullCardPath = path.join(tmpBase, `rc-null-${fieldKey}.json`);
+            fs.writeFileSync(nullCardPath, JSON.stringify({ ...nullParityBase, [fieldKey]: null }), 'utf8');
+
+            const nsJson = path.join(tmpBase, `null-scan-${fieldKey}.json`);
+            execFileSync(
+                process.execPath,
+                [SCANNER, '--project-dir', targetDir, '--rate-card', nullCardPath, '--no-delay', '--out', path.join(tmpBase, `null-scan-${fieldKey}.html`), '--json', nsJson],
+                { encoding: 'utf8' }
+            );
+            const nsRep = JSON.parse(fs.readFileSync(nsJson, 'utf8'));
+            assert.equal(nsRep.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', `scanner explicit null(${fieldKey}) status`);
+            assert.equal(nsRep.estimatedMonthlyCredits, null, `scanner explicit null(${fieldKey}) credits must be null`);
+            assert.equal(nsRep.estimatedMonthlyConsumptionValueUsd, null, `scanner explicit null(${fieldKey}) consumption USD must be null`);
+            assert.equal(nsRep.estimatedMonthlyMarginalCashUsd, null, `scanner explicit null(${fieldKey}) marginal cash USD must be null`);
+
+            // Check BOTH single-snapshot (--dir) AND true before/after diff (--before-dir empty --after-dir targetDir)
+            const ndSnapJson = path.join(tmpBase, `null-diff-snap-${fieldKey}.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', targetDir, '--rate-card', nullCardPath, '--json', ndSnapJson], { encoding: 'utf8' });
+            const ndSnap = JSON.parse(fs.readFileSync(ndSnapJson, 'utf8'));
+            assert.equal(ndSnap.summary.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', `diff --dir explicit null(${fieldKey}) status`);
+            assert.equal(ndSnap.summary.netMonthlyDeltaCredits, null, `diff --dir explicit null(${fieldKey}) credits must be null`);
+            assert.equal(ndSnap.summary.netMonthlyConsumptionValueDeltaUsd, null, `diff --dir explicit null(${fieldKey}) consumption USD must be null`);
+            assert.equal(ndSnap.summary.netMonthlyMarginalCashDeltaUsd, null, `diff --dir explicit null(${fieldKey}) marginal cash USD must be null`);
+            assert.equal(ndSnap.summary.totalPer1kInvocationsNetDeltaCredits, null, `diff --dir explicit null(${fieldKey}) per-1k credits must be null`);
+
+            const ndDiffJson = path.join(tmpBase, `null-diff-pair-${fieldKey}.json`);
+            spawnSync(
+                process.execPath,
+                [CREDIT_DIFF, '--before-dir', emptyAfterDir, '--after-dir', targetDir, '--rate-card', nullCardPath, '--json', ndDiffJson],
+                { encoding: 'utf8' }
+            );
+            const ndPair = JSON.parse(fs.readFileSync(ndDiffJson, 'utf8'));
+            assert.equal(ndPair.summary.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', `diff pair explicit null(${fieldKey}) status`);
+            assert.equal(ndPair.summary.netMonthlyDeltaCredits, null, `diff pair explicit null(${fieldKey}) credits must be null`);
+            assert.equal(ndPair.summary.netMonthlyDeltaUsd, null, `diff pair explicit null(${fieldKey}) USD must be null`);
+        }
+
+        // Valid omission of ALL optional fields (packSize, packPrice, prompt, dsFull, dsInc, d360Mult, d360Usd)
+        // MUST remain CONTRACT_RATE_CARD_VERIFIED with real positive valuation on BOTH CLIs!
+        const omitOptCardPath = path.join(tmpBase, 'rc-omit-optional-valid.json');
+        fs.writeFileSync(omitOptCardPath, JSON.stringify(nullParityBase), 'utf8');
+        const omitSJson = path.join(tmpBase, 'omit-scan-valid.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', hybridDir, '--rate-card', omitOptCardPath, '--no-delay', '--out', path.join(tmpBase, 'omit-scan-valid.html'), '--json', omitSJson],
+            { encoding: 'utf8' }
+        );
+        const omitSRep = JSON.parse(fs.readFileSync(omitSJson, 'utf8'));
+        assert.equal(omitSRep.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED', 'scanner valid optional omission must stay VERIFIED');
+        assert.equal(omitSRep.estimatedMonthlyCredits, 145000, 'scanner valid optional omission must keep 145,000 cr');
+        assert.equal(omitSRep.estimatedMonthlyMarginalCashUsd, 725, 'scanner valid optional omission must keep USD 725');
+
+        const omitDFlowJson = path.join(tmpBase, 'omit-diff-flow-valid.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', hybridDir, '--rate-card', omitOptCardPath, '--json', omitDFlowJson], { encoding: 'utf8' });
+        const omitDFlow = JSON.parse(fs.readFileSync(omitDFlowJson, 'utf8'));
+        assert.equal(omitDFlow.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED', 'diff valid optional omission (Flow) must stay VERIFIED');
+        assert.equal(omitDFlow.summary.netMonthlyDeltaUsd, 25000, 'diff valid optional omission (Flow) must keep USD 25,000');
+
+        const omitDDsJson = path.join(tmpBase, 'omit-diff-ds-valid.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', dsFixtureDir, '--rate-card', omitOptCardPath, '--json', omitDDsJson], { encoding: 'utf8' });
+        const omitDDs = JSON.parse(fs.readFileSync(omitDDsJson, 'utf8'));
+        assert.equal(omitDDs.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED', 'diff valid optional omission (DataStream) must stay VERIFIED');
+        assert.equal(omitDDs.summary.netMonthlyDeltaUsd > 0, true, 'diff valid optional omission (DataStream) must compute positive USD');
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {
