@@ -40,7 +40,7 @@ public with sharing class FinOpsAnomalyWatchdogScheduler implements Schedulable 
      */
     public static Integer executeWatchdogScan() {
         DigitalWalletTelemetryService telemetrySvc = resolveTelemetryService();
-        Date todayUtc = Datetime.now().dateGmt();
+        Date todayUtc = DigitalWalletTelemetryService.resolveNowUtc().dateGmt();
         DigitalWalletTelemetryService.TelemetryQueryOptions opts =
             new DigitalWalletTelemetryService.TelemetryQueryOptions();
         opts.startDate = todayUtc.addDays(-1);

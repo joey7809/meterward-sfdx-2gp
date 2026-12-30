@@ -72,8 +72,9 @@ public with sharing class DigitalWalletSqlBuilder {
     ) {
         DigitalWalletTelemetryService.TelemetryQueryOptions opts =
             (input == null) ? new DigitalWalletTelemetryService.TelemetryQueryOptions() : input;
-        Date s = (opts.startDate == null) ? Date.today().addDays(-30) : opts.startDate;
-        Date e = (opts.endDate == null) ? Date.today() : opts.endDate;
+        Date todayUtc = DigitalWalletTelemetryService.resolveNowUtc().dateGmt();
+        Date s = (opts.startDate == null) ? todayUtc.addDays(-30) : opts.startDate;
+        Date e = (opts.endDate == null) ? todayUtc : opts.endDate;
         opts.startDate = (e < s) ? e : s;
         opts.endDate = (e < s) ? s : e;
         return opts;

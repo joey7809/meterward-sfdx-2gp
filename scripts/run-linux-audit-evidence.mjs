@@ -113,6 +113,7 @@ function main() {
             validRef: ensureDir(path.join(tmpRoot, 'valid_ref')),
             validDummy: ensureDir(path.join(tmpRoot, 'valid_dummy')),
             validCopy: ensureDir(path.join(tmpRoot, 'valid_copy')),
+            dsCopy: ensureDir(path.join(tmpRoot, 'ds_copy')),
             beforeEmpty: ensureDir(path.join(tmpRoot, 'before_empty')),
             beforeLeak: ensureDir(path.join(tmpRoot, 'before_leak')),
             afterLeak: ensureDir(path.join(tmpRoot, 'after_leak')),
@@ -135,6 +136,9 @@ function main() {
         writeFlow(dirs.validRef, 'ValidRef.flow-meta.xml', sampleXml.replace('Case Summarizer', 'Case &#x26; Summarizer'));
         writeFlow(dirs.validDummy, 'ValidDummy.flow-meta.xml', sampleXml.replace('<start>', '<dummy attr="a"/><start>'));
         writeFlow(dirs.validCopy, 'ValidSample.flow-meta.xml', sampleXml);
+        const dsXml = fs.readFileSync(path.join('samples', 'aggressive-datastream.dataStream-meta.xml'), 'utf8');
+        const dsDir = ensureDir(path.join(dirs.dsCopy, 'dataStreams'));
+        fs.writeFileSync(path.join(dsDir, 'AggressiveStream.dataStream-meta.xml'), dsXml, 'utf8');
 
         // MW-01 Linux scanner proofs
         const mw01Cases = [
@@ -226,20 +230,35 @@ function main() {
             hybrid_arr_empty: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: [] },
             hybrid_arr_02: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: [0.2] },
             hybrid_02: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: 0.2 },
-            hybrid_bad: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: 1.5 }
+            hybrid_bad: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: 1.5 },
+            qty_std_neg: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', standardActionCredits: -20 },
+            qty_std_frac: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', standardActionCredits: 0.5 },
+            qty_ds_full_neg: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', datastreamFullRefreshCreditsPerRun: -10 },
+            qty_valid_min: {
+                ...baseCard,
+                commitmentBasis: 'MARGINAL_OVERAGE',
+                standardActionCredits: 1,
+                voiceActionCredits: 1,
+                sandboxActionCredits: 1,
+                registeredExternalSimpleActionCredits: 0,
+                promptActionCredits: 1,
+                datastreamFullRefreshCreditsPerRun: 1,
+                datastreamIncrementalCreditsPerRun: 0
+            }
         };
         for (const [rcName, rcObj] of Object.entries(rateCardCases)) {
             const rcPath = path.join(dirs.rcDir, `${rcName}.json`);
             fs.writeFileSync(rcPath, `${JSON.stringify(rcObj)}\n`, 'utf8');
+            const targetDir = rcName === 'qty_ds_full_neg' ? dirs.dsCopy : dirs.validCopy;
             runNodeScript('scripts/sf-credit-leak-scanner.mjs', [
-                '--project-dir', dirs.validCopy,
+                '--project-dir', targetDir,
                 '--rate-card', rcPath,
                 '--no-delay',
                 '--json', path.join(opts.outDir, `linux_mw17_scan_${rcName}.json`),
                 '--out', path.join(opts.outDir, `linux_mw17_scan_${rcName}.html`)
             ]);
             runNodeScript('scripts/cicd-credit-diff.mjs', [
-                '--dir', dirs.validCopy,
+                '--dir', targetDir,
                 '--rate-card', rcPath,
                 '--json', path.join(opts.outDir, `linux_mw17_diff_${rcName}.json`),
                 '--output', path.join(opts.outDir, `linux_mw17_diff_${rcName}.md`)

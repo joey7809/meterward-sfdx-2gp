@@ -73,7 +73,7 @@ private class FinOpsV25AddonsTest {
         configureMockAlertDelivery('0ML000000000003AAA');
         String currentOrg = UserInfo.getOrganizationId();
         String foreignOrg = '00D000000000999AAA';
-        String todayStr = String.valueOf(Date.today());
+        String todayStr = Datetime.now().formatGmt('yyyy-MM-dd');
 
         FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>{
             'split_observe_agent' => buildPolicy('Split_Policy', 'Split_Observe_Agent', 'MONITOR_ONLY|10000|false'),
@@ -603,11 +603,15 @@ private class FinOpsV25AddonsTest {
 
         private String extractBound(String sql, String op) {
             Matcher m = Pattern.compile('eventtime__c\\s*' + op + '\\s*\'([^\']+)\'').matcher(sql);
-            String lastVal = null;
+            String best = null;
+            Boolean isLower = '>='.equals(op);
             while (m.find()) {
-                lastVal = m.group(1);
+                String candidate = m.group(1);
+                if (best == null || (isLower ? candidate > best : candidate < best)) {
+                    best = candidate;
+                }
             }
-            return lastVal;
+            return best;
         }
 
         private Integer extractInt(String sql, String prefix, Integer fallback) {

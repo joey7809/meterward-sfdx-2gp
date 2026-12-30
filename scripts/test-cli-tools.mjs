@@ -850,6 +850,101 @@ try {
                 assert.equal(fs.readFileSync(dMd, 'utf8').includes('12,500'), false, `diff MD HYBRID(${hc.tag}) must NOT invent 12,500`);
             }
         }
+
+        // MW-17 REV-0006 regression: unified quantity bounds (>=1 standard/voice/sandbox/prompt/dsFull, >=0 ext/dsInc, >0 prices)
+        // Reject impossible negative/fractional/typed quantities BEFORE calculating (credits & USD = null, NEVER negative!),
+        // accept exact valid boundaries (1/1/1/0), AND preserve legitimate negative deltas on file deletion!
+        const dsFixtureDir = path.join(tmpBase, 'mw17-ds-fixture');
+        fs.mkdirSync(dsFixtureDir, { recursive: true });
+        fs.copyFileSync(
+            path.join(REPO_ROOT, 'samples', 'aggressive-datastream.dataStream-meta.xml'),
+            path.join(dsFixtureDir, 'AggressiveStream.dataStream-meta.xml')
+        );
+        const qtyBase = { ...baseValidCard, usdPerCredit: 0.005, packPriceUsd: 500, commitmentBasis: 'MARGINAL_OVERAGE' };
+        const badQtyCases = [
+            ['std-neg', { ...qtyBase, standardActionCredits: -20 }, hybridDir],
+            ['std-frac', { ...qtyBase, standardActionCredits: 0.5 }, hybridDir],
+            ['voice-zero', { ...qtyBase, voiceActionCredits: 0 }, hybridDir],
+            ['sbx-neg', { ...qtyBase, sandboxActionCredits: -1 }, hybridDir],
+            ['ext-neg', { ...qtyBase, registeredExternalSimpleActionCredits: -1 }, hybridDir],
+            ['prompt-frac', { ...qtyBase, promptActionCredits: 0.5 }, hybridDir],
+            ['ds-full-neg', { ...qtyBase, datastreamFullRefreshCreditsPerRun: -10 }, dsFixtureDir],
+            ['ds-inc-neg', { ...qtyBase, datastreamIncrementalCreditsPerRun: -5 }, dsFixtureDir],
+            ['usd-neg', { ...qtyBase, usdPerCredit: -0.005 }, hybridDir]
+        ];
+        for (const [qTag, qCard, targetDir] of badQtyCases) {
+            const qFile = path.join(tmpBase, `rc-qty-${qTag}.json`);
+            fs.writeFileSync(qFile, JSON.stringify(qCard), 'utf8');
+
+            const sJson = path.join(tmpBase, `qty-scan-${qTag}.json`);
+            const sHtml = path.join(tmpBase, `qty-scan-${qTag}.html`);
+            execFileSync(
+                process.execPath,
+                [SCANNER, '--project-dir', targetDir, '--rate-card', qFile, '--no-delay', '--out', sHtml, '--json', sJson],
+                { encoding: 'utf8' }
+            );
+            const sRep = JSON.parse(fs.readFileSync(sJson, 'utf8'));
+            assert.equal(sRep.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', `scanner qty(${qTag}) status`);
+            assert.equal(sRep.estimatedMonthlyCredits, null, `scanner qty(${qTag}) must withhold credits as null`);
+            assert.equal(sRep.estimatedMonthlyConsumptionValueUsd, null, `scanner qty(${qTag}) must withhold consumption USD as null`);
+            assert.equal(sRep.estimatedMonthlyMarginalCashUsd, null, `scanner qty(${qTag}) must withhold marginal cash USD as null`);
+
+            const dJson = path.join(tmpBase, `qty-diff-${qTag}.json`);
+            const dMd = path.join(tmpBase, `qty-diff-${qTag}.md`);
+            spawnSync(
+                process.execPath,
+                [CREDIT_DIFF, '--dir', targetDir, '--rate-card', qFile, '--output', dMd, '--json', dJson],
+                { encoding: 'utf8' }
+            );
+            const dRep = JSON.parse(fs.readFileSync(dJson, 'utf8'));
+            assert.equal(dRep.summary.rateCardStatus, 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', `diff qty(${qTag}) status`);
+            assert.equal(dRep.summary.netMonthlyDeltaCredits, null, `diff qty(${qTag}) must withhold monthly credits as null`);
+            assert.equal(dRep.summary.netMonthlyDeltaUsd, null, `diff qty(${qTag}) must withhold monthly USD as null`);
+            assert.equal(dRep.summary.totalPer1kInvocationsNetDeltaCredits, null, `diff qty(${qTag}) must withhold per-1k credits as null`);
+        }
+
+        // Exact valid lower boundaries (1/1/1/0) MUST verify cleanly on BOTH CLIs!
+        const minBoundFile = path.join(tmpBase, 'rc-qty-min-valid.json');
+        fs.writeFileSync(
+            minBoundFile,
+            JSON.stringify({
+                ...qtyBase,
+                standardActionCredits: 1,
+                voiceActionCredits: 1,
+                sandboxActionCredits: 1,
+                registeredExternalSimpleActionCredits: 0,
+                promptActionCredits: 1,
+                datastreamFullRefreshCreditsPerRun: 1,
+                datastreamIncrementalCreditsPerRun: 0
+            }),
+            'utf8'
+        );
+        const minSJson = path.join(tmpBase, 'qty-scan-min-valid.json');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', hybridDir, '--rate-card', minBoundFile, '--no-delay', '--out', path.join(tmpBase, 'qty-scan-min-valid.html'), '--json', minSJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(JSON.parse(fs.readFileSync(minSJson, 'utf8')).rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        const minDJson = path.join(tmpBase, 'qty-diff-min-valid.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', hybridDir, '--rate-card', minBoundFile, '--json', minDJson], { encoding: 'utf8' });
+        assert.equal(JSON.parse(fs.readFileSync(minDJson, 'utf8')).summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+
+        // Legitimate negative delta on file deletion under a valid rate card MUST remain negative (-5,000,000 cr / -USD 25,000)!
+        const validDelCard = path.join(tmpBase, 'rc-valid-del.json');
+        fs.writeFileSync(validDelCard, JSON.stringify(qtyBase), 'utf8');
+        const emptyAfterDir = path.join(tmpBase, 'mw17-empty-after');
+        fs.mkdirSync(emptyAfterDir, { recursive: true });
+        const delValidJson = path.join(tmpBase, 'mw17-valid-delete.json');
+        spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', hybridDir, '--after-dir', emptyAfterDir, '--rate-card', validDelCard, '--json', delValidJson],
+            { encoding: 'utf8' }
+        );
+        const delValidRep = JSON.parse(fs.readFileSync(delValidJson, 'utf8'));
+        assert.equal(delValidRep.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        assert.equal(delValidRep.summary.netMonthlyDeltaCredits, -5000000, 'Legitimate file deletion must retain exact negative credit delta');
+        assert.equal(delValidRep.summary.netMonthlyDeltaUsd, -25000, 'Legitimate file deletion must retain exact negative USD delta');
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

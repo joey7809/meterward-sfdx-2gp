@@ -269,14 +269,28 @@ function loadRateCard(rateCardPath) {
   }
 
   // MW-17: Strict contract verification — calendar validity, vigencia/expiry, pricing coherence,
-  // and commitment basis (Consumption Valuation vs Marginal Cash).
+  // unified quantity bounds (>= 1 for standard/voice/sandbox/prompt/fullRefresh, >= 0 for external/incremental,
+  // > 0 for prices/multipliers), and commitment basis (Consumption Valuation vs Marginal Cash).
   const missingFields = [];
+  const invalidQuantityFields = [];
   const parsedUsdPerCredit = toStrictJsonNumber(raw.usdPerCredit);
   const parsedPackSize = toStrictJsonNumber(raw.packSizeCredits);
   const parsedPackPrice = toStrictJsonNumber(raw.packPriceUsd);
   const hasUsdPerCredit = Number.isFinite(parsedUsdPerCredit) && parsedUsdPerCredit > 0;
   const hasPackPricing =
     Number.isFinite(parsedPackSize) && parsedPackSize > 0 && Number.isFinite(parsedPackPrice) && parsedPackPrice > 0;
+  if (raw.usdPerCredit !== undefined && !hasUsdPerCredit) {
+    missingFields.push('usdPerCredit (invalid type or must be JSON number > 0)');
+    invalidQuantityFields.push('usdPerCredit');
+  }
+  if (raw.packSizeCredits !== undefined && !(Number.isFinite(parsedPackSize) && parsedPackSize > 0)) {
+    missingFields.push('packSizeCredits (invalid type or must be JSON number > 0)');
+    invalidQuantityFields.push('packSizeCredits');
+  }
+  if (raw.packPriceUsd !== undefined && !(Number.isFinite(parsedPackPrice) && parsedPackPrice > 0)) {
+    missingFields.push('packPriceUsd (invalid type or must be JSON number > 0)');
+    invalidQuantityFields.push('packPriceUsd');
+  }
   if (!hasUsdPerCredit && !hasPackPricing) {
     missingFields.push('usdPerCredit (or packSizeCredits + packPriceUsd)');
   }
@@ -324,10 +338,34 @@ function loadRateCard(rateCardPath) {
     ['sandboxActionCredits', 1],
     ['registeredExternalSimpleActionCredits', 0]
   ];
+  const validatedRequired = {};
   for (const [key, minVal] of numericChecks) {
+    if (raw[key] === undefined) {
+      missingFields.push(key);
+      validatedRequired[key] = DEFAULT_RATE_CARD[key];
+      continue;
+    }
     const parsedVal = toStrictJsonNumber(raw[key]);
     if (!Number.isFinite(parsedVal) || parsedVal < minVal) {
-      missingFields.push(key);
+      missingFields.push(`${key} (invalid type or out of range; must be JSON number >= ${minVal})`);
+      invalidQuantityFields.push(key);
+      validatedRequired[key] = null;
+    } else {
+      validatedRequired[key] = parsedVal;
+    }
+  }
+  const optionalQuantityChecks = [
+    ['promptActionCredits', 1],
+    ['datastreamFullRefreshCreditsPerRun', 1],
+    ['datastreamIncrementalCreditsPerRun', 0]
+  ];
+  for (const [optKey, minVal] of optionalQuantityChecks) {
+    if (raw[optKey] !== undefined) {
+      const parsedOpt = toStrictJsonNumber(raw[optKey]);
+      if (!Number.isFinite(parsedOpt) || parsedOpt < minVal) {
+        missingFields.push(`${optKey} (invalid type or out of range; must be JSON number >= ${minVal})`);
+        invalidQuantityFields.push(optKey);
+      }
     }
   }
   if (typeof raw.data360TierModel !== 'string' || !raw.data360TierModel.trim()) {
@@ -358,7 +396,8 @@ function loadRateCard(rateCardPath) {
   if (raw.data360TierMultiplier !== undefined) {
     const m = toStrictJsonNumber(raw.data360TierMultiplier);
     if (!Number.isFinite(m) || m <= 0) {
-      missingFields.push('data360TierMultiplier (must be positive)');
+      missingFields.push('data360TierMultiplier (must be JSON number > 0)');
+      invalidQuantityFields.push('data360TierMultiplier');
     } else {
       data360TierMultiplier = m;
     }
@@ -367,11 +406,14 @@ function loadRateCard(rateCardPath) {
   if (raw.data360UsdPerCredit !== undefined) {
     const d360Rate = toStrictJsonNumber(raw.data360UsdPerCredit);
     if (!Number.isFinite(d360Rate) || d360Rate <= 0) {
-      missingFields.push('data360UsdPerCredit (must be positive)');
+      missingFields.push('data360UsdPerCredit (must be JSON number > 0)');
+      invalidQuantityFields.push('data360UsdPerCredit');
     } else {
       data360UsdPerCredit = d360Rate;
     }
   }
+
+  const hasInvalidQuantities = invalidQuantityFields.length > 0;
 
   let rateCardStatus = 'CONTRACT_RATE_CARD_VERIFIED';
   if (missingFields.length > 0) {
@@ -388,18 +430,10 @@ function loadRateCard(rateCardPath) {
     packSizeCredits: Number.isFinite(packSizeCredits) && packSizeCredits > 0 ? packSizeCredits : DEFAULT_RATE_CARD.packSizeCredits,
     packPriceUsd: Number.isFinite(packPriceUsd) && packPriceUsd > 0 ? packPriceUsd : usdPerCredit * 100_000,
     usdPerCredit,
-    standardActionCredits: Number.isFinite(toStrictJsonNumber(raw.standardActionCredits))
-      ? toStrictJsonNumber(raw.standardActionCredits)
-      : DEFAULT_RATE_CARD.standardActionCredits,
-    voiceActionCredits: Number.isFinite(toStrictJsonNumber(raw.voiceActionCredits))
-      ? toStrictJsonNumber(raw.voiceActionCredits)
-      : DEFAULT_RATE_CARD.voiceActionCredits,
-    sandboxActionCredits: Number.isFinite(toStrictJsonNumber(raw.sandboxActionCredits))
-      ? toStrictJsonNumber(raw.sandboxActionCredits)
-      : DEFAULT_RATE_CARD.sandboxActionCredits,
-    registeredExternalSimpleActionCredits: Number.isFinite(toStrictJsonNumber(raw.registeredExternalSimpleActionCredits))
-      ? toStrictJsonNumber(raw.registeredExternalSimpleActionCredits)
-      : DEFAULT_RATE_CARD.registeredExternalSimpleActionCredits,
+    standardActionCredits: validatedRequired.standardActionCredits,
+    voiceActionCredits: validatedRequired.voiceActionCredits,
+    sandboxActionCredits: validatedRequired.sandboxActionCredits,
+    registeredExternalSimpleActionCredits: validatedRequired.registeredExternalSimpleActionCredits,
     data360TierModel:
       typeof raw.data360TierModel === 'string' && raw.data360TierModel.trim()
         ? raw.data360TierModel.trim()
@@ -408,6 +442,8 @@ function loadRateCard(rateCardPath) {
     data360UsdPerCredit,
     commitmentBasis: commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE',
     marginalCashFactor,
+    hasInvalidQuantities,
+    invalidQuantityFields,
     effectiveDate: validEffDate || rawEffDate || 'UNSPECIFIED',
     expiresAt: validExpiresAt,
     validityStatus,
@@ -1933,8 +1969,11 @@ function analyzeInventory(inv, rateCard) {
   const isLocalOnly = inv.scanMode === 'LOCAL_REPO' && !inv.orgTelemetryAvailable;
   const hasCustomerWorkloads = (inv.customerWorkloadFiles || 0) > 0;
 
+  const hasInvalidQuantities = Boolean(rateCard.hasInvalidQuantities);
   const hasValidMarginalFactor =
-    typeof rateCard.marginalCashFactor === 'number' && Number.isFinite(rateCard.marginalCashFactor);
+    !hasInvalidQuantities &&
+    typeof rateCard.marginalCashFactor === 'number' &&
+    Number.isFinite(rateCard.marginalCashFactor);
   const marginalFactor = hasValidMarginalFactor ? rateCard.marginalCashFactor : null;
   const d360UnitRate =
     typeof rateCard.data360UsdPerCredit === 'number' && Number.isFinite(rateCard.data360UsdPerCredit)
@@ -1951,9 +1990,12 @@ function analyzeInventory(inv, rateCard) {
 
   if (unwrappedCount > 0 || partialCount > 0) {
     botPts = Math.min(25, (unwrappedCount > 0 ? 11 + unwrappedCount * 4 : 8) + partialCount * 4);
-    const estMonthlyCredits = Math.round((unwrappedCount * 2_400 + partialCount * 1_200) * rateCard.standardActionCredits);
-    const estConsumptionUsd = estMonthlyCredits * rateCard.usdPerCredit;
-    const estMarginalCashUsd = marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
+    const estMonthlyCredits = hasInvalidQuantities
+      ? null
+      : Math.round((unwrappedCount * 2_400 + partialCount * 1_200) * rateCard.standardActionCredits);
+    const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * rateCard.usdPerCredit : null;
+    const estMarginalCashUsd =
+      estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.8 : null;
     findings.push({
       id: 'FIN-001',
@@ -2060,9 +2102,12 @@ function analyzeInventory(inv, rateCard) {
   let trapPts = 0;
   if (trapItems.length > 0) {
     trapPts = Math.min(25, 10 + trapItems.length * 3);
-    const estMonthlyCredits = trapItems.length * 7_250 * rateCard.standardActionCredits; // 145,000 cr at 20 cr/action
-    const estConsumptionUsd = estMonthlyCredits * rateCard.usdPerCredit;
-    const estMarginalCashUsd = marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
+    const estMonthlyCredits = hasInvalidQuantities
+      ? null
+      : trapItems.length * 7_250 * rateCard.standardActionCredits; // 145,000 cr at 20 cr/action
+    const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * rateCard.usdPerCredit : null;
+    const estMarginalCashUsd =
+      estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 4.5 : null;
     findings.push({
       id: 'FIN-002',
@@ -2230,10 +2275,12 @@ function analyzeInventory(inv, rateCard) {
   let d360Pts = 0;
   if (d360Count > 0) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
-    const estMonthlyCredits =
-      inv.aggressiveDataStreams.length * 180_000 + inv.aggressiveCalculatedInsights.length * 240_000;
-    const estConsumptionUsd = estMonthlyCredits * d360UnitRate;
-    const estMarginalCashUsd = marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
+    const estMonthlyCredits = hasInvalidQuantities
+      ? null
+      : inv.aggressiveDataStreams.length * 180_000 + inv.aggressiveCalculatedInsights.length * 240_000;
+    const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * d360UnitRate : null;
+    const estMarginalCashUsd =
+      estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.5 : null;
     findings.push({
       id: 'FIN-004',
@@ -2443,22 +2490,26 @@ function analyzeInventory(inv, rateCard) {
     riskColor = '#d97706';
   }
 
-  const totalMonthlyCredits = findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0);
-  const totalMonthlyConsumptionValueUsd = findings.reduce(
-    (sum, f) => sum + (Number(f.monthlyConsumptionValueUsd ?? f.monthlyUsd) || 0),
-    0
-  );
+  const totalMonthlyCredits = hasInvalidQuantities
+    ? null
+    : findings.reduce((sum, f) => sum + (Number(f.monthlyCredits) || 0), 0);
+  const totalMonthlyConsumptionValueUsd = hasInvalidQuantities
+    ? null
+    : findings.reduce((sum, f) => sum + (Number(f.monthlyConsumptionValueUsd ?? f.monthlyUsd) || 0), 0);
   const totalMonthlyMarginalCashUsd =
-    marginalFactor === null
+    hasInvalidQuantities || marginalFactor === null
       ? null
       : findings.reduce((sum, f) => sum + (Number(f.monthlyMarginalCashUsd ?? f.monthlyUsd) || 0), 0);
   const totalMonthlyUsd = totalMonthlyMarginalCashUsd;
-  const totalAnnualConsumptionValueUsd = totalMonthlyConsumptionValueUsd * 12;
+  const totalAnnualConsumptionValueUsd =
+    totalMonthlyConsumptionValueUsd !== null ? totalMonthlyConsumptionValueUsd * 12 : null;
   const totalAnnualMarginalCashUsd =
     totalMonthlyMarginalCashUsd !== null ? totalMonthlyMarginalCashUsd * 12 : null;
   const totalAnnualUsd = totalAnnualMarginalCashUsd;
   const totalP95Usd =
-    marginalFactor === null ? null : findings.reduce((sum, f) => sum + (Number(f.p95Usd) || 0), 0);
+    hasInvalidQuantities || marginalFactor === null
+      ? null
+      : findings.reduce((sum, f) => sum + (Number(f.p95Usd) || 0), 0);
 
   const severityOrder = { 'P0 CRITICAL': 0, 'P1 HIGH': 1, 'P2 MEDIUM': 2, INFO: 3, NOT_EVALUATED: 4, PASS: 5 };
   findings.sort((a, b) => (severityOrder[a.severity] ?? 9) - (severityOrder[b.severity] ?? 9));
@@ -2564,6 +2615,13 @@ function renderExposureBarsSvg(findings, isNoData) {
       (typeof f.monthlyUsd === 'number' && f.monthlyUsd > 0)
   );
   if (active.length === 0) {
+    const hasWithheld = findings.some((f) => f.status === 'DETECTED' && f.monthlyCredits === null);
+    if (hasWithheld) {
+      return `<svg viewBox="0 0 640 90" width="100%" height="90" role="img" aria-label="Amounts withheld due to invalid rate card quantities">
+      <rect x="0" y="12" width="640" height="64" rx="10" fill="#fffbeb" stroke="#fde68a" />
+      <text x="320" y="50" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700" fill="#92400e">Amounts Withheld (N/A) — Invalid Rate Card Quantities Supplied</text>
+    </svg>`;
+    }
     return `<svg viewBox="0 0 640 90" width="100%" height="90" role="img" aria-label="Zero modeled credit leaks in scanned scope">
       <rect x="0" y="12" width="640" height="64" rx="10" fill="#f0fdf4" stroke="#bbf7d0" />
       <text x="320" y="50" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Salesforce Sans', 'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" fill="#166534">Zero Modeled Customer Credit Leak Exposure Detected in Scanned Scope</text>

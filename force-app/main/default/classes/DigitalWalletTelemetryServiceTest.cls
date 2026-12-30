@@ -14,7 +14,9 @@ private class DigitalWalletTelemetryServiceTest {
         User auditorUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud3', 'FinOps_Guard_Auditor');
         FinOpsTestDataFactory.MockSqlQueryGateway mockSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
         String orgId = UserInfo.getOrganizationId();
-        String todayStr = String.valueOf(Date.today());
+        Datetime nowUtc = Datetime.now();
+        Date todayUtcDate = nowUtc.dateGmt();
+        String todayStr = nowUtc.formatGmt('yyyy-MM-dd');
 
         // 4 rows x 5,000 credits = 20,000 aggregated across 2 pages (pageSize = 2)
         mockSql.pagedMockRows = new List<List<Map<String, Object>>>{
@@ -37,8 +39,8 @@ private class DigitalWalletTelemetryServiceTest {
 
             DigitalWalletTelemetryService.TelemetryQueryOptions opts =
                 new DigitalWalletTelemetryService.TelemetryQueryOptions();
-            opts.startDate = Date.today().addDays(-1);
-            opts.endDate = Date.today();
+            opts.startDate = todayUtcDate.addDays(-1);
+            opts.endDate = todayUtcDate;
             opts.orgIdFilter = orgId;
             opts.pageSize = 2;
             opts.maxPages = 5;
@@ -128,6 +130,7 @@ private class DigitalWalletTelemetryServiceTest {
     @IsTest
     static void testExplicitErrorPermissionStaleStatusesAndSqlSecurity() {
         User auditorUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud4', 'FinOps_Guard_Auditor');
+        Date todayUtcDate = Datetime.now().dateGmt();
 
         System.runAs(auditorUser) {
             // 1. Gateway exception must NEVER mask as OK / 0 spend
@@ -137,18 +140,18 @@ private class DigitalWalletTelemetryServiceTest {
             DigitalWalletTelemetryService errSvc = new DigitalWalletTelemetryService(errSql);
 
             DigitalWalletTelemetryService.TelemetryResult permRes =
-                errSvc.queryUsageTelemetry(Date.today().addDays(-7), Date.today(), null);
+                errSvc.queryUsageTelemetry(todayUtcDate.addDays(-7), todayUtcDate, null);
             Assert.areEqual('INSUFFICIENT_PERMISSION', permRes.status, 'Permission error must return INSUFFICIENT_PERMISSION, never OK/0.');
 
             errSql.sqlErrorMessage = 'Transient Data Cloud SQL timeout';
             DigitalWalletTelemetryService.TelemetryResult genErr =
-                errSvc.queryUsageTelemetry(Date.today().addDays(-7), Date.today(), null);
+                errSvc.queryUsageTelemetry(todayUtcDate.addDays(-7), todayUtcDate, null);
             Assert.areEqual('ERROR', genErr.status, 'Runtime exception must return ERROR, never OK/0.');
 
             // 2. STALE_DATA and NO_DATA classification
             FinOpsTestDataFactory.MockSqlQueryGateway staleSql = new FinOpsTestDataFactory.MockSqlQueryGateway();
             DigitalWalletTelemetryService staleSvc = new DigitalWalletTelemetryService(staleSql);
-            Assert.areEqual('NO_DATA', staleSvc.queryUsageTelemetry(Date.today().addDays(-1), Date.today(), null).status, 'Empty result must return NO_DATA.');
+            Assert.areEqual('NO_DATA', staleSvc.queryUsageTelemetry(todayUtcDate.addDays(-1), todayUtcDate, null).status, 'Empty result must return NO_DATA.');
 
             staleSql.mockRows = new List<Map<String, Object>>{
                 buildRefRow('2025-01-01T00:00:00Z', 'Old_Bot|' + UserInfo.getOrganizationId(), 100)
@@ -156,7 +159,7 @@ private class DigitalWalletTelemetryServiceTest {
             DigitalWalletTelemetryService.TelemetryQueryOptions staleOpts =
                 new DigitalWalletTelemetryService.TelemetryQueryOptions();
             staleOpts.startDate = Date.newInstance(2025, 1, 1);
-            staleOpts.endDate = Date.today();
+            staleOpts.endDate = todayUtcDate;
             staleOpts.maxStalenessHours = 24;
             Assert.areEqual('STALE_DATA', staleSvc.queryUsageTelemetry(staleOpts).status, 'Old telemetry timestamp must return STALE_DATA.');
 
@@ -165,7 +168,7 @@ private class DigitalWalletTelemetryServiceTest {
             DigitalWalletTelemetryService prodSvc = new DigitalWalletTelemetryService(prodGateway);
             Boolean filterBlocked = false;
             try {
-                prodSvc.getUsageTelemetryFromDlo(Date.today().addDays(-7), Date.today(), 'Bot\' OR 1=1; --');
+                prodSvc.getUsageTelemetryFromDlo(todayUtcDate.addDays(-7), todayUtcDate, 'Bot\' OR 1=1; --');
             } catch (DefaultSqlQueryGateway.SqlSecurityException ex) {
                 filterBlocked = true;
             }
@@ -173,7 +176,7 @@ private class DigitalWalletTelemetryServiceTest {
 
             // 4. Default gateway in scratch org reports ERROR/INSUFFICIENT_PERMISSION honestly instead of OK
             DigitalWalletTelemetryService.TelemetryResult prodRes =
-                prodSvc.queryUsageTelemetry(Date.today().addDays(-1), Date.today(), null);
+                prodSvc.queryUsageTelemetry(todayUtcDate.addDays(-1), todayUtcDate, null);
             Assert.isTrue(
                 prodRes.status == 'ERROR' || prodRes.status == 'INSUFFICIENT_PERMISSION' || prodRes.status == 'NO_DATA',
                 'Default gateway without Data 360 must report an explicit non-fabricating status.'
@@ -185,7 +188,9 @@ private class DigitalWalletTelemetryServiceTest {
     static void testCompositeOrderingPartialTruncatedAndContinuationDrain() {
         User auditorUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud7', 'FinOps_Guard_Auditor');
         String orgId = UserInfo.getOrganizationId();
-        String todayUtc = Datetime.now().formatGmt('yyyy-MM-dd');
+        Datetime nowUtc = Datetime.now();
+        Date todayUtcDate = nowUtc.dateGmt();
+        String todayUtc = nowUtc.formatGmt('yyyy-MM-dd');
         String sameTs = todayUtc + 'T00:00:00Z';
 
         System.runAs(auditorUser) {
@@ -197,14 +202,14 @@ private class DigitalWalletTelemetryServiceTest {
                 new List<Map<String, Object>>{ buildRefRow(sameTs, 'Bot_E|' + orgId, 50000) }
             };
             DigitalWalletTelemetryService svc = new DigitalWalletTelemetryService(truncSql);
-            DigitalWalletTelemetryService.TelemetryQueryOptions opts =
+            DigitalWalletTelemetryService.TelemetryQueryOptions partialOpts =
                 new DigitalWalletTelemetryService.TelemetryQueryOptions();
-            opts.startDate = Date.today().addDays(-1);
-            opts.endDate = Date.today();
-            opts.pageSize = 2;
-            opts.maxPages = 2;
+            partialOpts.startDate = todayUtcDate.addDays(-1);
+            partialOpts.endDate = todayUtcDate;
+            partialOpts.pageSize = 2;
+            partialOpts.maxPages = 2;
 
-            DigitalWalletTelemetryService.TelemetryResult partial = svc.queryUsageTelemetry(opts);
+            DigitalWalletTelemetryService.TelemetryResult partial = svc.queryUsageTelemetry(partialOpts);
             Assert.areEqual('PARTIAL_TRUNCATED', partial.status, 'Truncated read hitting maxPages must return PARTIAL_TRUNCATED.');
             Assert.isTrue(partial.hasMore, 'Truncated read must report hasMore=true.');
             Assert.isFalse(partial.isComplete, 'Truncated read must report isComplete=false.');
@@ -213,7 +218,14 @@ private class DigitalWalletTelemetryServiceTest {
                 'SQL must enforce deterministic composite tie-breaker ordering.'
             );
 
-            // 2. queryCompleteUsageTelemetry drains continuation batches cleanly to capture final row
+            // 2. queryCompleteUsageTelemetry drains continuation batches cleanly using fresh UTC options
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 12:00:00');
+            DigitalWalletTelemetryService.TelemetryQueryOptions fullOpts =
+                new DigitalWalletTelemetryService.TelemetryQueryOptions();
+            fullOpts.startDate = todayUtcDate.addDays(-1);
+            fullOpts.endDate = todayUtcDate;
+            fullOpts.pageSize = 2;
+            fullOpts.maxPages = 2;
             DynamicMutatingSqlGateway fullTieSql = new DynamicMutatingSqlGateway(
                 new List<Map<String, Object>>{
                     buildRefRow(sameTs, 'Bot_A|' + orgId, 100),
@@ -226,7 +238,7 @@ private class DigitalWalletTelemetryServiceTest {
                 false
             );
             DigitalWalletTelemetryService fullSvc = new DigitalWalletTelemetryService(fullTieSql);
-            DigitalWalletTelemetryService.TelemetryResult full = fullSvc.queryCompleteUsageTelemetry(opts, 4);
+            DigitalWalletTelemetryService.TelemetryResult full = fullSvc.queryCompleteUsageTelemetry(fullOpts, 4);
             Assert.areEqual('OK', full.status, 'Complete continuation drain must return OK.');
             Assert.isTrue(full.isComplete, 'Complete continuation drain must set isComplete=true.');
             Assert.isTrue(full.tieConsistencyVerified, 'Stable full-page tie group must verify tieConsistencyVerified=true.');
@@ -241,79 +253,85 @@ private class DigitalWalletTelemetryServiceTest {
             DigitalWalletTelemetryService dynSvc = new DigitalWalletTelemetryService(dynSql);
             DigitalWalletTelemetryService.TelemetryQueryOptions dynOpts =
                 new DigitalWalletTelemetryService.TelemetryQueryOptions();
-            dynOpts.startDate = Date.today().addDays(-1);
-            dynOpts.endDate = Date.today();
+            dynOpts.startDate = todayUtcDate.addDays(-1);
+            dynOpts.endDate = todayUtcDate;
             dynOpts.pageSize = 2;
             dynOpts.maxPages = 5;
             dynOpts.reconcileLateArrivals = true;
 
             DigitalWalletTelemetryService.TelemetryResult dynRes = dynSvc.queryCompleteUsageTelemetry(dynOpts, 3);
             Assert.areEqual('OK', dynRes.status, 'Dynamic keyset scan with reconciliation must complete OK.');
+            Assert.areEqual(todayUtc + 'T20:00:00Z', dynRes.snapshotCutoffUtc, 'Dynamic scan must apply fresh 20:00 UTC cutoff.');
             Assert.isTrue(dynRes.isComplete, 'Dynamic scan must report isComplete=true.');
             Assert.areEqual(6, dynRes.rows.size(), '5 initial rows + 1 late earlier arrival must yield exactly 6 distinct rows (0 duplicates).');
             Assert.isTrue(dynRes.duplicatesFilteredCount >= 1, 'Overlap boundary row must be deduplicated cleanly.');
             Assert.areEqual(1, dynRes.lateArrivalsRecoveredCount, 'Late-arriving earlier row must be recovered by reconciliation pass.');
 
-            // 4. MW-07 REV-0004/0005 regression: Clock-independent full-page timestamp tie OFFSET shift!
-            //    Verified under BOTH 12:00 UTC and 20:00 UTC deterministic cutoffs (events at T00:00:00Z / T00:00:01Z),
-            //    proving non-vacuous Page 2 OFFSET + tie re-read execution in primary pass AND late-arrival sweep!
+            // 4. MW-07 REV-0004/0005/0006 regression: Strict UTC date options (never local Date.today()),
+            //    fresh TelemetryQueryOptions per scenario, bound-intersection SQL mock, and cross-midnight UTC proof!
             String tieT = todayUtc + 'T00:00:00Z';
             String tieT2 = todayUtc + 'T00:00:01Z';
-            List<Map<String, Object>> tieSeed = new List<Map<String, Object>>();
-            for (Integer idx = 0; idx < 199; idx++) {
-                tieSeed.add(buildRefRow(tieT, 'Tie_Bot|' + orgId, 4));
-            }
-            tieSeed.add(buildRefRow(tieT, 'Tie_Bot|' + orgId, 1200));
-            tieSeed.add(buildRefRow(tieT2, 'Tie_Bot|' + orgId, 1));
+            List<Map<String, Object>> tieSeed = buildTieSeedRows(tieT, tieT2, orgId);
             Map<String, Object> lateTieRow = buildRefRow(tieT, 'Tie_Bot|' + orgId, 1);
-
-            DigitalWalletTelemetryService.TelemetryQueryOptions tieOpts =
-                new DigitalWalletTelemetryService.TelemetryQueryOptions();
-            tieOpts.startDate = Date.today().addDays(-1);
-            tieOpts.endDate = Date.today();
-            tieOpts.pageSize = 200;
-            tieOpts.maxPages = 5;
-            tieOpts.reconcileLateArrivals = true;
 
             // (a) Primary-pass mutation with reconcileLateArrivals=true at 12:00 UTC cutoff -> exact 202 rows / 1,998 cr
             DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 12:00:00');
             DynamicMutatingSqlGateway primaryMutGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, false);
             DigitalWalletTelemetryService.TelemetryResult primaryRes =
-                new DigitalWalletTelemetryService(primaryMutGw).queryCompleteUsageTelemetry(tieOpts, 4);
+                new DigitalWalletTelemetryService(primaryMutGw).queryCompleteUsageTelemetry(buildTieOptions(todayUtcDate), 4);
+            Assert.areEqual(todayUtc + 'T12:00:00Z', primaryRes.snapshotCutoffUtc, 'Primary scenario must stamp effective 12:00 UTC cutoff.');
             Assert.areEqual('OK', primaryRes.status, 'Stabilized primary tie mutation with sweep ON must converge to OK.');
             Assert.isTrue(primaryRes.isComplete && primaryRes.tieConsistencyVerified, 'Converged primary tie must be complete & verified.');
             Assert.isTrue(primaryMutGw.offsetQueryCount >= 1, 'Must execute Page 2 OFFSET query (non-vacuous).');
             Assert.isTrue(primaryMutGw.tieReadQueryCount >= 2, 'Must execute tie-group verification re-reads.');
             assertExactTieTotal(primaryRes, 202, 1998);
 
-            // (b) Sweep-phase mutation (REV-0005 exact SQLite repro): primary stabilizes cleanly, then late 1@T arrives
-            //     right after Page 1 of the late-arrival sweep (call #6)! Verified at 20:00 UTC cutoff.
+            // (b) Sweep-phase mutation (REV-0005 exact SQLite repro) with FRESH options at 20:00 UTC cutoff!
             DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 20:00:00');
             DynamicMutatingSqlGateway sweepMutGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, false);
             sweepMutGw.injectAtCall = 6;
             DigitalWalletTelemetryService.TelemetryResult sweepRes =
-                new DigitalWalletTelemetryService(sweepMutGw).queryCompleteUsageTelemetry(tieOpts, 4);
+                new DigitalWalletTelemetryService(sweepMutGw).queryCompleteUsageTelemetry(buildTieOptions(todayUtcDate), 4);
+            Assert.areEqual(todayUtc + 'T20:00:00Z', sweepRes.snapshotCutoffUtc, 'Sweep scenario must stamp fresh effective 20:00 UTC cutoff.');
             Assert.areEqual('OK', sweepRes.status, 'Sweep-phase tie mutation that stabilizes must converge to OK.');
             Assert.isTrue(sweepRes.isComplete && sweepRes.tieConsistencyVerified, 'Sweep-phase stabilized reconciliation must verify cleanly.');
             Assert.isTrue(sweepMutGw.offsetQueryCount >= 2, 'Both primary and sweep must execute OFFSET pagination.');
             Assert.isTrue(sweepMutGw.tieReadQueryCount >= 4, 'Sweep must verify its own tie group cleanly.');
             assertExactTieTotal(sweepRes, 202, 1998);
 
-            // (c) Ongoing mutation in sweep phase -> MUST fail closed to PARTIAL_TRUNCATED / isComplete=false!
+            // (c) Cross-midnight UTC scenario (00:30 UTC on Dec 30 while America/New_York user local date is Dec 29):
+            //     proves UTC date window + bound intersection yield exact 202 rows / 1,998 credits (never 0!).
+            Date crossDay = Date.newInstance(2026, 12, 30);
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt('2026-12-30 00:30:00');
+            List<Map<String, Object>> crossSeed = buildTieSeedRows('2026-12-30T00:00:00Z', '2026-12-30T00:00:01Z', orgId);
+            DynamicMutatingSqlGateway crossGw = new DynamicMutatingSqlGateway(
+                crossSeed,
+                buildRefRow('2026-12-30T00:00:00Z', 'Tie_Bot|' + orgId, 1),
+                false
+            );
+            crossGw.injectAtCall = 6;
+            DigitalWalletTelemetryService.TelemetryResult crossRes =
+                new DigitalWalletTelemetryService(crossGw).queryCompleteUsageTelemetry(buildTieOptions(crossDay), 4);
+            Assert.areEqual('2026-12-30T00:30:00Z', crossRes.snapshotCutoffUtc, 'Cross-midnight scenario must stamp exact 00:30 UTC cutoff.');
+            Assert.areEqual('OK', crossRes.status, 'Cross-midnight UTC sweep reconciliation must converge to OK.');
+            assertExactTieTotal(crossRes, 202, 1998);
+
+            // (d) Ongoing mutation in sweep phase -> MUST fail closed to PARTIAL_TRUNCATED / isComplete=false!
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 20:00:00');
             DynamicMutatingSqlGateway unstableSweepGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, true);
             unstableSweepGw.injectAtCall = 6;
             DigitalWalletTelemetryService.TelemetryResult unstableSweepRes =
-                new DigitalWalletTelemetryService(unstableSweepGw).queryCompleteUsageTelemetry(tieOpts, 4);
+                new DigitalWalletTelemetryService(unstableSweepGw).queryCompleteUsageTelemetry(buildTieOptions(todayUtcDate), 4);
             Assert.areEqual('PARTIAL_TRUNCATED', unstableSweepRes.status, 'Persisting sweep tie mutation must return PARTIAL_TRUNCATED.');
             Assert.isFalse(unstableSweepRes.isComplete, 'Persisting sweep tie mutation must mark isComplete=false.');
             Assert.isFalse(unstableSweepRes.tieConsistencyVerified, 'Persisting sweep tie mutation must mark tieConsistencyVerified=false.');
 
-            // (d) Explicit ERROR and INSUFFICIENT_PERMISSION during tie verification / sweep MUST NOT be overwritten to PARTIAL_TRUNCATED!
+            // (e) Explicit ERROR and INSUFFICIENT_PERMISSION during tie verification / sweep MUST NOT be overwritten!
             DynamicMutatingSqlGateway errTieGw = new DynamicMutatingSqlGateway(tieSeed, null, false);
             errTieGw.failAtCall = 3;
             errTieGw.failMessage = 'Transient Data Cloud tie check timeout';
             DigitalWalletTelemetryService.TelemetryResult errTieRes =
-                new DigitalWalletTelemetryService(errTieGw).queryCompleteUsageTelemetry(tieOpts, 4);
+                new DigitalWalletTelemetryService(errTieGw).queryCompleteUsageTelemetry(buildTieOptions(todayUtcDate), 4);
             Assert.areEqual('ERROR', errTieRes.status, 'Runtime error during tie verification must preserve ERROR status verbatim.');
             Assert.isFalse(errTieRes.isComplete, 'Error during tie verification must mark isComplete=false.');
 
@@ -321,12 +339,33 @@ private class DigitalWalletTelemetryServiceTest {
             permSweepGw.failAtCall = 5;
             permSweepGw.failMessage = 'Insufficient permission during late-arrival sweep';
             DigitalWalletTelemetryService.TelemetryResult permSweepRes =
-                new DigitalWalletTelemetryService(permSweepGw).queryCompleteUsageTelemetry(tieOpts, 4);
+                new DigitalWalletTelemetryService(permSweepGw).queryCompleteUsageTelemetry(buildTieOptions(todayUtcDate), 4);
             Assert.areEqual('INSUFFICIENT_PERMISSION', permSweepRes.status, 'Permission failure during sweep must preserve INSUFFICIENT_PERMISSION verbatim.');
             Assert.isFalse(permSweepRes.isComplete, 'Permission failure during sweep must mark isComplete=false.');
 
             DigitalWalletTelemetryService.testNowUtcOverride = null;
         }
+    }
+
+    private static DigitalWalletTelemetryService.TelemetryQueryOptions buildTieOptions(Date endUtcDate) {
+        DigitalWalletTelemetryService.TelemetryQueryOptions opts =
+            new DigitalWalletTelemetryService.TelemetryQueryOptions();
+        opts.startDate = endUtcDate.addDays(-1);
+        opts.endDate = endUtcDate;
+        opts.pageSize = 200;
+        opts.maxPages = 5;
+        opts.reconcileLateArrivals = true;
+        return opts;
+    }
+
+    private static List<Map<String, Object>> buildTieSeedRows(String tieT, String tieT2, String orgId) {
+        List<Map<String, Object>> seed = new List<Map<String, Object>>();
+        for (Integer idx = 0; idx < 199; idx++) {
+            seed.add(buildRefRow(tieT, 'Tie_Bot|' + orgId, 4));
+        }
+        seed.add(buildRefRow(tieT, 'Tie_Bot|' + orgId, 1200));
+        seed.add(buildRefRow(tieT2, 'Tie_Bot|' + orgId, 1));
+        return seed;
     }
 
     private static void assertExactTieTotal(
@@ -450,11 +489,15 @@ private class DigitalWalletTelemetryServiceTest {
 
         private String extractTimestampBound(String sql, String op) {
             Matcher m = Pattern.compile('eventtime__c\\s*' + op + '\\s*\'([^\']+)\'').matcher(sql);
-            String lastVal = null;
+            String best = null;
+            Boolean isLower = '>='.equals(op);
             while (m.find()) {
-                lastVal = m.group(1);
+                String candidate = m.group(1);
+                if (best == null || (isLower ? candidate > best : candidate < best)) {
+                    best = candidate;
+                }
             }
-            return lastVal;
+            return best;
         }
 
         private Integer extractIntToken(String sql, String prefix, Integer fallback) {

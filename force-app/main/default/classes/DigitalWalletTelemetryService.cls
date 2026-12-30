@@ -543,7 +543,11 @@ public with sharing class DigitalWalletTelemetryService {
         DigitalWalletTelemetryHelper.replaceRowsUpToTimestamp(state.firstPageLastTs, sweepResult.rows, state, result);
     }
 
-    private static Datetime resolveNowUtc() {
+    /**
+     * @description Returns current UTC timestamp (or deterministic test override when running Apex tests).
+     * @return Current UTC Datetime.
+     */
+    public static Datetime resolveNowUtc() {
         return (Test.isRunningTest() && testNowUtcOverride != null) ? testNowUtcOverride : Datetime.now();
     }
 
