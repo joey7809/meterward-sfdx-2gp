@@ -1508,6 +1508,84 @@ try {
         const liveReplaceInv = vmScanLiveOrg('mock-org');
         const liveReplaceAnalysis = vmAnalyzeInventory(liveReplaceInv, vmLoadRateCard(ds360File));
         assert.equal(liveReplaceAnalysis.totalMonthlyMarginalCashUsd, 1800, 'scanLiveOrg REPLACE DataStream MUST equal USD 1,800');
+
+        // MW-16 & MW-17 REV-0011 regressions:
+        // (1) HOURLY missing mode -> Scanner null AND CI null/WARN; HOURLY REPLACE -> HOURLY missing mode -> null delta, 0 RESOLVED, WARN (NEVER -USD 1,296 / PASS!)
+        const makeCustomDsDir = (suffix, freqTag, modeTag) => {
+            const d = path.join(tmpBase, `mw17-rev11-${suffix}`);
+            fs.mkdirSync(path.join(d, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(d, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  ${freqTag}\n  ${modeTag}\n</DataStream>\n`,
+                'utf8'
+            );
+            return d;
+        };
+        const dsHourlyReplaceDir = makeCustomDsDir('hourly-replace', '<refreshFrequency>HOURLY</refreshFrequency>', '<refreshMode>REPLACE</refreshMode>');
+        const dsHourlyMissingDir = makeCustomDsDir('hourly-missing', '<refreshFrequency>HOURLY</refreshFrequency>', '');
+        const dsIngestReplaceDir = makeCustomDsDir('ingest-replace', '<refreshFrequency>EVERY_15_MINUTES</refreshFrequency>', '<ingestMode>REPLACE</ingestMode>');
+
+        const rHourlyMissing = runBothDs(dsHourlyMissingDir, 'hourly-missing');
+        assert.equal(rHourlyMissing.scan.estimatedMonthlyCredits, null, 'HOURLY missing mode scanner credits must be null');
+        assert.equal(rHourlyMissing.scan.estimatedMonthlyMarginalCashUsd, null, 'HOURLY missing mode scanner USD must be null');
+        assert.equal(rHourlyMissing.diff.summary.netMonthlyDeltaCredits, null, 'HOURLY missing mode CI credits must be null (parity with scanner)');
+        assert.equal(rHourlyMissing.diff.summary.verdict, 'WARN', 'HOURLY missing mode CI verdict must be WARN');
+        assert.equal(rHourlyMissing.diff.summary.hasUnquantifiedFindings, true, 'HOURLY missing mode CI must flag hasUnquantifiedFindings');
+
+        // Direction A: HOURLY REPLACE -> HOURLY missing mode (MUST NOT claim -259,200 cr / -USD 1,296 savings or 1 RESOLVED!)
+        const dirAJson = path.join(tmpBase, 'mw16-rev11-hourly-replace-to-missing.json');
+        const dirAEnf = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', dsHourlyReplaceDir, '--after-dir', dsHourlyMissingDir, '--rate-card', ds360File, '--mode', 'enforce', '--strict', '--json', dirAJson],
+            { encoding: 'utf8' }
+        );
+        const dirARep = JSON.parse(fs.readFileSync(dirAJson, 'utf8'));
+        assert.equal(dirARep.summary.netMonthlyDeltaCredits, null, 'HOURLY REPLACE -> missing mode delta must be null (never -259,200)');
+        assert.equal(dirARep.summary.netMonthlyMarginalCashDeltaUsd, null, 'HOURLY REPLACE -> missing mode USD delta must be null (never -1,296)');
+        assert.equal(dirARep.summary.resolvedFindingsCount, 0, 'Missing mode must NEVER mark finding RESOLVED');
+        assert.equal(dirARep.summary.verdict, 'WARN', 'HOURLY REPLACE -> missing mode verdict must be WARN (never PASS)');
+        assert.equal(dirARep.summary.hasUnquantifiedFindings, true);
+        assert.equal(dirAEnf.status, 1, '--mode enforce --strict must fail on unquantified WARN');
+
+        // Direction B: 15m missing mode -> 15m REPLACE (MUST keep delta null AND preserve final BLOCK verdict — NEVER Safe to Deploy!)
+        const dirBJson = path.join(tmpBase, 'mw16-rev11-missing-to-replace.json');
+        const dirBAdv = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', dsMissingDir, '--after-dir', dsReplaceDir, '--rate-card', ds360File, '--json', dirBJson],
+            { encoding: 'utf8' }
+        );
+        assert.equal(dirBAdv.status, 0, 'advisory mode exits 0');
+        const dirBRep = JSON.parse(fs.readFileSync(dirBJson, 'utf8'));
+        assert.equal(dirBRep.summary.netMonthlyDeltaCredits, null, '15m missing -> REPLACE delta must remain null (no invented delta)');
+        assert.equal(dirBRep.summary.verdict, 'BLOCK', '15m missing -> REPLACE MUST preserve final BLOCK risk (never PASS / Safe to Deploy)');
+        assert.equal(dirBRep.summary.blockCount, 1, '15m missing -> REPLACE MUST keep 1 active BLOCK finding');
+        assert.equal(dirBRep.summary.hasUnquantifiedFindings, true);
+        const dirBEnf = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', dsMissingDir, '--after-dir', dsReplaceDir, '--rate-card', ds360File, '--mode', 'enforce'],
+            { encoding: 'utf8' }
+        );
+        assert.equal(dirBEnf.status, 1, '--mode enforce on 15m missing -> REPLACE MUST exit 1');
+
+        // (2) ingestMode=REPLACE tag parity across Scanner AND CI Diff
+        const rIngest = runBothDs(dsIngestReplaceDir, 'ingest-replace');
+        assert.equal(rIngest.scan.estimatedMonthlyMarginalCashUsd, 1800, 'ingestMode=REPLACE scanner = USD 1,800');
+        assert.equal(rIngest.diff.summary.netMonthlyMarginalCashDeltaUsd, 5184, 'ingestMode=REPLACE diff = USD 5,184 (parity with scanner)');
+        assert.equal(rIngest.diff.summary.verdict, 'BLOCK', 'ingestMode=REPLACE diff verdict = BLOCK');
+
+        // (3) VM scanLiveOrg single unknown-mode DataStream with empty other queries (FIN-003 + FIN-005 unpriced control gaps)
+        //     MUST yield totalMonthlyCredits=null & totalMonthlyMarginalCashUsd=null (NEVER USD 0 partial!)
+        mockedQueryHandler = (soql) => {
+            if (soql.includes('FROM DataStream')) {
+                return { ok: true, records: [{ Id: 'dsUnk', Name: 'UnkModeStream', RefreshFrequency: 'HOURLY', RefreshMode: null, Status: 'Active' }] };
+            }
+            return { ok: true, records: [] };
+        };
+        const liveUnkInv = vmScanLiveOrg('mock-org');
+        const liveUnkAnalysis = vmAnalyzeInventory(liveUnkInv, vmLoadRateCard(ds360File));
+        assert.equal(liveUnkAnalysis.totalMonthlyCredits, null, 'scanLiveOrg single unknown-mode stream total credits must be null (FIN-003/FIN-005 unpriced gaps must not count as quantified)');
+        assert.equal(liveUnkAnalysis.totalMonthlyMarginalCashUsd, null, 'scanLiveOrg single unknown-mode stream total USD must be null (NEVER USD 0 partial)');
+        assert.equal(liveUnkAnalysis.totalsPartial, false, 'scanLiveOrg single unknown-mode stream totalsPartial must be false');
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

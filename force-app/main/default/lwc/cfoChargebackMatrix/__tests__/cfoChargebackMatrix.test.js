@@ -426,4 +426,32 @@ describe('c-cfo-chargeback-matrix', () => {
             URL.createObjectURL = origCreate;
         }
     });
+
+    it('MW-18 REV-0011 regression: renders N/A when totalActions is null instead of conflating with measured 0', async () => {
+        const element = createElement('c-cfo-chargeback-matrix', {
+            is: CfoChargebackMatrix
+        });
+        document.body.appendChild(element);
+
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: null,
+            rows: [
+                {
+                    id: 'row-unmeasured',
+                    departmentCostCenter: 'UNATTRIBUTED',
+                    businessUnit: 'Unattributed (Pending Allocation)',
+                    botApiName: 'Agentforce_Service_Agent',
+                    totalActions: null,
+                    totalFlexCredits: 160000,
+                    allocatedCostUsd: 800,
+                    budgetUsd: 1000,
+                    varianceUsd: -200
+                }
+            ]
+        });
+        await flushPromises();
+
+        expect(element.shadowRoot.textContent).toContain('N/A');
+    });
 });

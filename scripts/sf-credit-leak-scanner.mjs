@@ -2403,10 +2403,10 @@ function analyzeInventory(inv, rateCard) {
         'Live org queries confirmed 0 active Digital Wallet threshold alerts while active AI/Data workloads exist. No dollar waste is fabricated without metered consumption telemetry.',
       estimateBasis: 'CONTROL_GAP_UNPRICED_WITHOUT_TELEMETRY',
       consumptionProven: false,
-      estimatedMonthlyCredits: 0,
+      estimatedMonthlyCredits: null,
       estimatedMonthlyLeakUsd: null,
       p95SpikeUsd: null,
-      monthlyCredits: 0,
+      monthlyCredits: null,
       monthlyUsd: null,
       p95Usd: null,
       remediation:
@@ -2615,10 +2615,10 @@ function analyzeInventory(inv, rateCard) {
         'Live org DataSpaceMember query returned 0 mappings for TenantEnrichedUsageEvent__dll. Without mapping, granular SQL reconciliation by resource/environment is blocked. No dollar waste is fabricated without billed consumption data.',
       estimateBasis: 'CONTROL_GAP_UNPRICED_WITHOUT_TELEMETRY',
       consumptionProven: false,
-      estimatedMonthlyCredits: 0,
+      estimatedMonthlyCredits: null,
       estimatedMonthlyLeakUsd: null,
       p95SpikeUsd: null,
-      monthlyCredits: 0,
+      monthlyCredits: null,
       monthlyUsd: null,
       p95Usd: null,
       remediation:
@@ -2662,10 +2662,10 @@ function analyzeInventory(inv, rateCard) {
         'Confirm your contract entitlements and production Digital Wallet rollup; actual sandbox USD exposure depends on measured sandbox volume.',
       estimateBasis: 'CONTROL_GAP_UNPRICED_WITHOUT_TELEMETRY',
       consumptionProven: false,
-      estimatedMonthlyCredits: 0,
+      estimatedMonthlyCredits: null,
       estimatedMonthlyLeakUsd: null,
       p95SpikeUsd: null,
-      monthlyCredits: 0,
+      monthlyCredits: null,
       monthlyUsd: null,
       p95Usd: null,
       remediation:
@@ -2698,8 +2698,13 @@ function analyzeInventory(inv, rateCard) {
   const unquantifiedDetectedCount = findings.filter(
     (f) => f.status === 'DETECTED' && f.monthlyCredits === null && String(f.estimateBasis || '').includes('UNQUANTIFIED')
   ).length;
+  // Separate unpriced control gaps (FIN-003, FIN-005, FIN-006) from genuinely quantified spend findings (MW-17 REV-0011)
   const quantifiedDetectedCount = findings.filter(
-    (f) => f.status === 'DETECTED' && typeof f.monthlyCredits === 'number'
+    (f) =>
+      f.status === 'DETECTED' &&
+      f.estimateBasis !== 'CONTROL_GAP_UNPRICED_WITHOUT_TELEMETRY' &&
+      typeof f.monthlyCredits === 'number' &&
+      (typeof f.monthlyConsumptionValueUsd === 'number' || typeof f.monthlyUsd === 'number')
   ).length;
   const onlyUnquantifiedDetected = unquantifiedDetectedCount > 0 && quantifiedDetectedCount === 0;
   const totalsPartial =

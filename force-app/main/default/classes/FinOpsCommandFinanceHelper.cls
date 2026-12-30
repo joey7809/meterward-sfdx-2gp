@@ -187,6 +187,7 @@ public with sharing class FinOpsCommandFinanceHelper {
         List<FinOps_Chargeback_Snapshot__c> cleanSnapshots
     ) {
         Decimal actions = 0;
+        Boolean hasMeasuredActions = false;
         Decimal credits = 0;
         Decimal usd = 0;
         Decimal budget = 0;
@@ -197,7 +198,10 @@ public with sharing class FinOpsCommandFinanceHelper {
         for (FinOps_Chargeback_Snapshot__c snap : cleanSnapshots) {
             FinOpsChargebackRowDto row = mapChargebackRow(snap);
             summary.rows.add(row);
-            actions += row.totalActions;
+            if (row.totalActions != null) {
+                actions += row.totalActions;
+                hasMeasuredActions = true;
+            }
             credits += row.totalFlexCredits;
             usd += row.allocatedCostUsd;
             budget += row.budgetUsd;
@@ -208,7 +212,7 @@ public with sharing class FinOpsCommandFinanceHelper {
             }
         }
 
-        summary.totalActions = actions;
+        summary.totalActions = hasMeasuredActions ? actions : null;
         summary.totalFlexCredits = credits;
         summary.totalAllocatedCostUsd = usd;
         summary.totalBudgetUsd = budget;
@@ -276,7 +280,7 @@ public with sharing class FinOpsCommandFinanceHelper {
             : snap.Department_Cost_Center__c;
         row.businessUnit = snap.Business_Unit__c;
         row.botApiName = snap.Bot_Api_Name__c;
-        row.totalActions = zeroIfNull(snap.Total_Actions__c);
+        row.totalActions = snap.Total_Actions__c;
         row.totalFlexCredits = zeroIfNull(snap.Total_Flex_Credits__c);
         row.allocatedCostUsd = zeroIfNull(snap.Allocated_Cost_USD__c);
         row.budgetUsd = zeroIfNull(snap.Budget_USD__c);

@@ -9,6 +9,7 @@ public with sharing class InvoiceDisputeAuditHelper {
 
     private static final Pattern FLEX_UNIT_PATTERN = Pattern.compile('FLEX|CREDIT');
     private static final Pattern NON_FLEX_UNIT_PATTERN = Pattern.compile('DATA|STORAGE|MINUTE|CXI|QUERY|ROW|MB|GB');
+    private static final Pattern NON_CREDIT_UNIT_PATTERN = Pattern.compile('MINUTE|SECOND|HOUR|STORAGE|MB|GB|TB|BYTE|ROW|QUERY|SEAT|USER|LICENSE');
     private static final Pattern SANDBOX_ACTION_PATTERN = Pattern.compile('SANDBOX|STANDARD_ACTION|VOICE|AGENTFORCE|PROMPT');
     private static final Pattern GENERIC_UNIT_ONLY_PATTERN = Pattern.compile('^(FLEX_CREDITS?|FLEX CREDITS?|CREDITS?)$');
     private static final Decimal DEFAULT_SIMPLE_BASE_CREDITS = 2.0;
@@ -168,6 +169,23 @@ public with sharing class InvoiceDisputeAuditHelper {
         if (m.billedRate == null || m.billedRate <= (ctx.rates.usdPerCredit * 1.01)) {
             return;
         }
+        // MW-20 REV-0011: Require a comparable credit unit before applying per-credit Order Form tariff!
+        if (isExplicitNonCreditUnit(m.row)) {
+            return;
+        }
+        if (!hasDemonstrableCreditUnit(m.row)) {
+            if (m.billedCredits > 0) {
+                addUnquantifiedReviewItem(
+                    m,
+                    ctx,
+                    'DATA360_REGRESSION',
+                    'Unquantified pending evidence: unit rate USD ' + m.billedRate.setScale(6)
+                        + ' exceeds per-credit Order Form baseline USD ' + ctx.rates.usdPerCredit.setScale(6)
+                        + '/credit, but row lacks demonstrable credit unitType. Variance NOT quantified until meter unit is verified.'
+                );
+            }
+            return;
+        }
         Decimal overchargeUsd = (m.billedCredits * (m.billedRate - ctx.rates.usdPerCredit)).setScale(2);
         Decimal excessCredits = (overchargeUsd / ctx.rates.usdPerCredit).setScale(4);
         InvoiceDisputeEvidenceHelper.DiscrepancyInput input = initRowInput(m, ctx, 'DATA360_REGRESSION');
@@ -281,6 +299,22 @@ public with sharing class InvoiceDisputeAuditHelper {
         }
         Decimal multiplier = cascaded ? DEFAULT_SIMPLE_CASCADE_MULTIPLIER : 1.0;
         return (DEFAULT_SIMPLE_BASE_CREDITS * multiplier * m.actions).setScale(4);
+    }
+
+    private static Boolean isExplicitNonCreditUnit(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+        if (String.isBlank(row.unitType)) {
+            return false;
+        }
+        String u = row.unitType.trim().toUpperCase();
+        return NON_CREDIT_UNIT_PATTERN.matcher(u).find();
+    }
+
+    private static Boolean hasDemonstrableCreditUnit(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+        if (isExplicitNonCreditUnit(row) || String.isBlank(row.unitType)) {
+            return false;
+        }
+        String u = row.unitType.trim().toUpperCase();
+        return FLEX_UNIT_PATTERN.matcher(u).find() && !NON_CREDIT_UNIT_PATTERN.matcher(u).find();
     }
 
     private static Boolean isExplicitNonFlexUnit(DigitalWalletTelemetryService.TelemetryUsageRow row) {

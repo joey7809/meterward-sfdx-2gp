@@ -1448,12 +1448,24 @@ function classifyDataStreamRefreshMode(rawMode) {
     return 'UNKNOWN';
 }
 
+function normalizeDataStreamFrequency(rawFreq) {
+    const f = String(rawFreq || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (f === 'REALTIME' || f === 'REAL_TIME') return 'REAL_TIME';
+    if (f === '5_MIN' || f === 'EVERY_5_MINUTES' || f === 'FIVE_MINUTES') return 'EVERY_5_MINUTES';
+    if (f === '15_MIN' || f === 'EVERY_15_MINUTES' || f === 'FIFTEEN_MINUTES') return 'EVERY_15_MINUTES';
+    if (f === '30_MIN' || f === 'EVERY_30_MINUTES' || f === 'THIRTY_MINUTES') return 'EVERY_30_MINUTES';
+    if (f === 'HOURLY' || f === 'EVERY_HOUR' || f === 'ONE_HOUR') return 'HOURLY';
+    if (f === 'DAILY' || f === 'EVERY_DAY') return 'DAILY';
+    if (f === 'WEEKLY') return 'WEEKLY';
+    return f;
+}
+
 function analyzeDataStream(content, relPath, options, rateCard) {
     const findings = [];
     const executable = stripCommentsAndDescriptions(content, 'DataStream');
-    const freqMatch = /<refreshFrequency>([^<]+)<\/refreshFrequency>/i.exec(executable);
-    const modeMatch = /<refreshMode>([^<]+)<\/refreshMode>/i.exec(executable);
-    const freq = (freqMatch ? freqMatch[1] : '').trim().toUpperCase();
+    const freqMatch = /<(?:refreshFrequency|scheduleFrequency|frequency)>([^<]+)<\/(?:refreshFrequency|scheduleFrequency|frequency)>/i.exec(executable);
+    const modeMatch = /<(?:refreshMode|ingestMode)>([^<]+)<\/(?:refreshMode|ingestMode)>/i.exec(executable);
+    const freq = normalizeDataStreamFrequency(freqMatch ? freqMatch[1] : '');
     const mode = (modeMatch ? modeMatch[1] : '').trim().toUpperCase();
     const modeClassification = classifyDataStreamRefreshMode(mode);
 
@@ -1472,8 +1484,8 @@ function analyzeDataStream(content, relPath, options, rateCard) {
     const isFullRefresh = modeClassification === 'FULL_REFRESH';
     const isUnknownMode = modeClassification === 'UNKNOWN';
 
-    if (isAggressiveFreq && (isFullRefresh || runsPerMonth >= 1440)) {
-        const loc = findLineNumber(executable, /<refreshFrequency>|<refreshMode>/i);
+    if (isAggressiveFreq && (isFullRefresh || isUnknownMode || runsPerMonth >= 1440)) {
+        const loc = findLineNumber(executable, /<(?:refreshFrequency|scheduleFrequency|frequency|refreshMode|ingestMode)>/i);
         const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
         const d360Rate = rateCard.DATA_360_USD_PER_CREDIT ?? rateCard.USD_PER_CREDIT;
 
@@ -1709,8 +1721,25 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
 
     const beforeRuleIds = new Set(beforeAnalysis.findings.map((f) => f.ruleId));
     const afterRuleIds = new Set(afterAnalysis.findings.map((f) => f.ruleId));
-    const newlyIntroducedFindings = afterAnalysis.findings.filter((f) => !beforeRuleIds.has(f.ruleId));
-    const resolvedFindings = beforeAnalysis.findings.filter((f) => !afterRuleIds.has(f.ruleId));
+    const beforeSeverityByRule = new Map();
+    for (const f of beforeAnalysis.findings) {
+        const cur = beforeSeverityByRule.get(f.ruleId);
+        if (!cur || SEVERITY_RANK[f.severity] > SEVERITY_RANK[cur]) {
+            beforeSeverityByRule.set(f.ruleId, f.severity);
+        }
+    }
+    const newlyIntroducedFindings = afterAnalysis.findings.filter((f) => {
+        if (!beforeRuleIds.has(f.ruleId)) return true;
+        const prevSev = beforeSeverityByRule.get(f.ruleId);
+        return prevSev && SEVERITY_RANK[f.severity] > SEVERITY_RANK[prevSev];
+    });
+    // Missing/unknown mode on `after` NEVER proves a previously quantified risk was resolved (MW-16)
+    const resolvedFindings = afterAnalysis.hasUnquantifiedFindings
+        ? []
+        : beforeAnalysis.findings.filter((f) => !afterRuleIds.has(f.ruleId));
+    const hasUnquantifiedFindings = Boolean(
+        beforeAnalysis.hasUnquantifiedFindings || afterAnalysis.hasUnquantifiedFindings
+    );
 
     let activeFindings;
     let severity = 'PASS';
@@ -1721,16 +1750,17 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
     } else if (entry.changeType === 'DELETED' || entry.changeType === 'UNCHANGED') {
         activeFindings = [];
         severity = 'PASS';
-    } else if (entry.changeType === 'RENAMED' && per1kNet !== null && per1kNet <= 0 && newlyIntroducedFindings.length === 0) {
+    } else if (entry.changeType === 'RENAMED' && !hasUnquantifiedFindings && per1kNet !== null && per1kNet <= 0 && newlyIntroducedFindings.length === 0) {
         activeFindings = [];
         severity = 'PASS';
-    } else if (per1kNet !== null && per1kNet < 0 && newlyIntroducedFindings.length === 0) {
+    } else if (!hasUnquantifiedFindings && per1kNet !== null && per1kNet < 0 && newlyIntroducedFindings.length === 0) {
         activeFindings = [];
         severity = 'PASS';
     } else if (entry.changeType === 'ADDED') {
         activeFindings = afterAnalysis.findings;
         severity = afterAnalysis.severity;
-    } else if (afterAnalysis.hasUnquantifiedFindings) {
+    } else if (hasUnquantifiedFindings) {
+        // Non-comparable transition (either before or after lacks mode evidence): keep delta null AND preserve final risk!
         activeFindings = afterAnalysis.findings;
         severity = afterAnalysis.severity;
     } else {
@@ -1743,9 +1773,6 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
     }
 
     const sandboxCredits = invalidQty ? null : severity !== 'PASS' ? afterAnalysis.sandboxTestRunCredits : 0;
-    const hasUnquantifiedFindings = Boolean(
-        beforeAnalysis.hasUnquantifiedFindings || afterAnalysis.hasUnquantifiedFindings
-    );
 
     return {
         file: entry.file,

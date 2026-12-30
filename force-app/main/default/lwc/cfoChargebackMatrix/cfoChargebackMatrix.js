@@ -191,7 +191,9 @@ export default class CfoChargebackMatrix extends LightningElement {
     }
 
     get formattedTotalActions() {
-        return formatNumber(this.matrix?.totalActions, 0);
+        const val = this.matrix?.totalActions;
+        if (val === null || val === undefined || val === '') return 'N/A';
+        return formatNumber(val, 0);
     }
 
     get formattedTotalBudgetUsd() {
@@ -282,7 +284,9 @@ export default class CfoChargebackMatrix extends LightningElement {
                 row.departmentCostCenter || row.departmentName || row.costCenter || 'UNATTRIBUTED';
             const businessUnit = row.businessUnit || (department === 'UNATTRIBUTED' ? 'Unattributed (Pending Allocation)' : 'Enterprise Platform');
             const botApiName = row.botApiName || 'GENERAL_PLATFORM';
-            const actions = Number(row.actionCount ?? row.totalActions ?? 0);
+            const rawActions = row.actionCount ?? row.totalActions;
+            const hasMeasuredActions = rawActions !== null && rawActions !== undefined && rawActions !== '';
+            const actions = hasMeasuredActions ? Number(rawActions) : null;
             const credits = Number(row.totalFlexCredits ?? row.flexCredits ?? row.totalCredits ?? 0);
             const costUsd = Number(row.allocatedCostUsd ?? row.usdCost ?? 0);
             const budgetUsd = Number(row.budgetUsd ?? 0);
@@ -308,7 +312,7 @@ export default class CfoChargebackMatrix extends LightningElement {
                 profileAnnualUsd: Number(row.profileAnnualUsd ?? this.matrix?.profilePricingAnnualUsd ?? 0),
                 aelaFloorUsd: Number(row.aelaFloorUsd ?? this.matrix?.aelaThresholdAnnualUsd ?? 0),
                 recommendedContractModel: row.recommendedContractModel || this.recommendedModelLabel,
-                formattedActions: formatNumber(actions, 0),
+                formattedActions: actions === null ? 'N/A' : formatNumber(actions, 0),
                 formattedCredits: formatNumber(credits, 0),
                 formattedCostUsd: formatUsd(costUsd),
                 formattedBudgetUsd: formatUsd(budgetUsd),

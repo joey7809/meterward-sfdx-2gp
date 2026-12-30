@@ -288,17 +288,21 @@ function main() {
         // MW-17 REV-0010 Linux proofs: DataStream refreshMode unity (REPLACE, UPSERT, UNKNOWN, MISSING) + scanLiveOrg prompt parity
         const ds360RcPath = path.join(dirs.rcDir, 'sens_ds360.json');
         const dsModeSpecs = [
-            { tag: 'ds_mode_replace', modeTag: '<refreshMode>REPLACE</refreshMode>' },
-            { tag: 'ds_mode_upsert', modeTag: '<refreshMode>UPSERT</refreshMode>' },
-            { tag: 'ds_mode_unknown', modeTag: '<refreshMode>CUSTOM_SYNC_MODE</refreshMode>' },
-            { tag: 'ds_mode_missing', modeTag: '' }
+            { tag: 'ds_mode_replace', freqTag: '<refreshFrequency>EVERY_15_MINUTES</refreshFrequency>', modeTag: '<refreshMode>REPLACE</refreshMode>' },
+            { tag: 'ds_mode_ingest_replace', freqTag: '<refreshFrequency>EVERY_15_MINUTES</refreshFrequency>', modeTag: '<ingestMode>REPLACE</ingestMode>' },
+            { tag: 'ds_mode_upsert', freqTag: '<refreshFrequency>EVERY_15_MINUTES</refreshFrequency>', modeTag: '<refreshMode>UPSERT</refreshMode>' },
+            { tag: 'ds_mode_unknown', freqTag: '<refreshFrequency>EVERY_15_MINUTES</refreshFrequency>', modeTag: '<refreshMode>CUSTOM_SYNC_MODE</refreshMode>' },
+            { tag: 'ds_mode_missing', freqTag: '<refreshFrequency>EVERY_15_MINUTES</refreshFrequency>', modeTag: '' },
+            { tag: 'ds_mode_hourly_missing', freqTag: '<refreshFrequency>HOURLY</refreshFrequency>', modeTag: '' }
         ];
+        const dsModeDirs = {};
         for (const spec of dsModeSpecs) {
             const mDir = path.join(tmpRoot, spec.tag);
+            dsModeDirs[spec.tag] = mDir;
             fs.mkdirSync(path.join(mDir, 'dataStreams'), { recursive: true });
             fs.writeFileSync(
                 path.join(mDir, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
-                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>EVERY_15_MINUTES</refreshFrequency>\n  ${spec.modeTag}\n</DataStream>\n`,
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  ${spec.freqTag}\n  ${spec.modeTag}\n</DataStream>\n`,
                 'utf8'
             );
             runNodeScript('scripts/sf-credit-leak-scanner.mjs', [
@@ -315,6 +319,29 @@ function main() {
                 '--output', path.join(opts.outDir, `linux_mw17_diff_${spec.tag}.md`)
             ]);
         }
+
+        // MW-16 REV-0011 bidirectional pair diffs (HOURLY REPLACE -> missing mode & 15m missing mode -> REPLACE)
+        const dsHourlyReplaceDir = path.join(tmpRoot, 'ds_mode_hourly_replace');
+        fs.mkdirSync(path.join(dsHourlyReplaceDir, 'dataStreams'), { recursive: true });
+        fs.writeFileSync(
+            path.join(dsHourlyReplaceDir, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>HOURLY</refreshFrequency>\n  <refreshMode>REPLACE</refreshMode>\n</DataStream>\n`,
+            'utf8'
+        );
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsHourlyReplaceDir,
+            '--after-dir', dsModeDirs.ds_mode_hourly_missing,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_hourly_replace_to_missing.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_hourly_replace_to_missing.md')
+        ]);
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsModeDirs.ds_mode_missing,
+            '--after-dir', dsModeDirs.ds_mode_replace,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_15m_missing_to_replace.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_15m_missing_to_replace.md')
+        ]);
 
         const p20RcPath = path.join(dirs.rcDir, 'sens_prompt20_ctrl.json');
         fs.writeFileSync(p20RcPath, `${JSON.stringify({ ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', promptActionCredits: 20 })}\n`, 'utf8');
@@ -359,6 +386,11 @@ function main() {
             : { ok: true, records: [] };
         const liveReplaceUsd = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), vmExp.loadRateCard(ds360RcPath)).totalMonthlyMarginalCashUsd;
 
+        vmMockQuery = (soql) => soql.includes('FROM DataStream')
+            ? { ok: true, records: [{ Id: 'dsUnk', Name: 'UnkModeStream', RefreshFrequency: 'HOURLY', RefreshMode: null, Status: 'Active' }] }
+            : { ok: true, records: [] };
+        const liveUnkAnalysis = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), vmExp.loadRateCard(ds360RcPath));
+
         const parityProof = {
             promptTrigger: {
                 localPrompt20Usd: evalLocal(trigPromptDir, p20RcPath),
@@ -372,7 +404,12 @@ function main() {
                 localPrompt40Usd: evalLocal(trigCtrlDir, p40RcPath),
                 liveOrgPrompt40Usd: evalVmOrg('DemoCtrl', ctrlTrigBody, p40RcPath)
             },
-            liveOrgDataStreamReplaceUsd: liveReplaceUsd
+            liveOrgDataStreamReplaceUsd: liveReplaceUsd,
+            liveOrgUnknownModeStream: {
+                totalMonthlyCredits: liveUnkAnalysis.totalMonthlyCredits,
+                totalMonthlyMarginalCashUsd: liveUnkAnalysis.totalMonthlyMarginalCashUsd,
+                totalsPartial: liveUnkAnalysis.totalsPartial
+            }
         };
         fs.writeFileSync(path.join(opts.outDir, 'linux_mw17_live_org_parity.json'), `${JSON.stringify(parityProof, null, 2)}\n`, 'utf8');
 

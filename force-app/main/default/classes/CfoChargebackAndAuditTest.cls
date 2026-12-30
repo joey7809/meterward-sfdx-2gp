@@ -229,6 +229,7 @@ private class CfoChargebackAndAuditTest {
             new Map<String, Object>{
                 'EventDate__c' => '2026-03-11',
                 'ResourceApiName__c' => 'Data360_CXI_Enrichment_Agent',
+                'unittype__c' => 'DATA_CREDITS',
                 'ActionType__c' => 'DATA360_CXI_QUERY',
                 'CostCenter__c' => 'CC-4100-REVOPS',
                 'UsageCategory__c' => 'DATA360_QUERY',
@@ -284,6 +285,7 @@ private class CfoChargebackAndAuditTest {
             new Map<String, Object>{
                 'EventDate__c' => '2026-03-14',
                 'ResourceApiName__c' => 'Data360_CXI_Enrichment_Agent',
+                'unittype__c' => 'DATA_CREDITS',
                 'ActionType__c' => 'DATA360_CXI_QUERY',
                 'CostCenter__c' => 'CC-2100-SERVICE',
                 'UsageCategory__c' => 'CXI_DATA360',
@@ -545,6 +547,55 @@ private class CfoChargebackAndAuditTest {
                     .auditPeriodAgainstOrderForm('2026-03', contract, false);
             Assert.areEqual(1, unitFindings.size(), 'Blank unitType yields 1 unquantified row while MINUTES is excluded.');
             Assert.isNull(unitFindings[0].Disputed_Amount_USD__c, 'Blank unitType must NOT quantify USD 200.00.');
+
+            // 6. MW-20 REV-0011: checkRateRegression requires comparable credit unitType (UnitPriceUsd=0.006 vs 0.005)
+            //    - MINUTES -> excluded cleanly (0 discrepancies, never USD 200)
+            //    - Blank unitType -> UNQUANTIFIED (null USD, never USD 200)
+            //    - Valid FLEX_CREDITS control -> exact DATA360_REGRESSION USD 200.00 (40,000 excess cr)
+            FinOpsTestDataFactory.MockSqlQueryGateway rateUnitGw = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            rateUnitGw.mockRows = new List<Map<String, Object>>{
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-15T10:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Voice_Agent',
+                    'unitsconsumed__c' => 200000,
+                    'unittype__c' => 'MINUTES',
+                    'environmenttype__c' => 'SANDBOX',
+                    'ActionType__c' => 'SANDBOX_VOICE',
+                    'TotalActions' => 10000,
+                    'UnitPriceUsd' => 0.006
+                },
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-15T11:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Service_Agent',
+                    'unitsconsumed__c' => 200000,
+                    'environmenttype__c' => 'PRODUCTION',
+                    'ActionType__c' => 'STANDARD_ACTION',
+                    'TotalActions' => 10000,
+                    'UnitPriceUsd' => 0.006
+                },
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-15T12:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Service_Agent',
+                    'unitsconsumed__c' => 200000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'PRODUCTION',
+                    'ActionType__c' => 'STANDARD_ACTION',
+                    'TotalActions' => 10000,
+                    'UnitPriceUsd' => 0.006
+                }
+            };
+            List<FinOps_Invoice_Discrepancy__c> rateUnitFindings =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(rateUnitGw))
+                    .auditPeriodAgainstOrderForm('2026-03', contract, false);
+            Assert.areEqual(2, rateUnitFindings.size(), 'MINUTES must be excluded; blank unitType -> unquantified; FLEX_CREDITS -> quantified USD 200.');
+            Assert.areEqual('DATA360_REGRESSION', rateUnitFindings[0].Discrepancy_Type__c, 'Blank unitType rate deviation flags DATA360_REGRESSION review.');
+            Assert.isNull(rateUnitFindings[0].Disputed_Amount_USD__c, 'Blank unitType rate deviation must remain UNQUANTIFIED (never USD 200).');
+            Assert.areEqual('DATA360_REGRESSION', rateUnitFindings[1].Discrepancy_Type__c, 'Valid FLEX_CREDITS control flags DATA360_REGRESSION.');
+            Assert.areEqual(200.00, rateUnitFindings[1].Disputed_Amount_USD__c, 'Valid FLEX_CREDITS control at USD 0.006 vs 0.005 must quantify exact USD 200.00.');
+            Assert.areEqual(40000, rateUnitFindings[1].Variance_Credits__c, 'Valid FLEX_CREDITS excess credits must equal exact 40,000.');
         }
     }
 
