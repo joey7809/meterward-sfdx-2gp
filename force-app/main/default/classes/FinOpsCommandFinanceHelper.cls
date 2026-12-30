@@ -187,7 +187,10 @@ public with sharing class FinOpsCommandFinanceHelper {
         List<FinOps_Chargeback_Snapshot__c> cleanSnapshots
     ) {
         Decimal actions = 0;
-        Boolean hasMeasuredActions = false;
+        Boolean hasAnyNonNullActions = false;
+        Decimal measuredCostUsd = 0;
+        Integer measuredRowCount = 0;
+        Integer unmeasuredRowCount = 0;
         Decimal credits = 0;
         Decimal usd = 0;
         Decimal budget = 0;
@@ -200,7 +203,13 @@ public with sharing class FinOpsCommandFinanceHelper {
             summary.rows.add(row);
             if (row.totalActions != null) {
                 actions += row.totalActions;
-                hasMeasuredActions = true;
+                hasAnyNonNullActions = true;
+            }
+            if (row.totalActions != null && row.totalActions > 0) {
+                measuredCostUsd += row.allocatedCostUsd;
+                measuredRowCount += 1;
+            } else {
+                unmeasuredRowCount += 1;
             }
             credits += row.totalFlexCredits;
             usd += row.allocatedCostUsd;
@@ -212,7 +221,10 @@ public with sharing class FinOpsCommandFinanceHelper {
             }
         }
 
-        summary.totalActions = hasMeasuredActions ? actions : null;
+        summary.totalActions = hasAnyNonNullActions ? actions : null;
+        summary.measuredActionsCostUsd = measuredCostUsd.setScale(2);
+        summary.measuredActionRowCount = measuredRowCount;
+        summary.unmeasuredActionRowCount = unmeasuredRowCount;
         summary.totalFlexCredits = credits;
         summary.totalAllocatedCostUsd = usd;
         summary.totalBudgetUsd = budget;

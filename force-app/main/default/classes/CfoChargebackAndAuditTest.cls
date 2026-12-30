@@ -548,10 +548,8 @@ private class CfoChargebackAndAuditTest {
             Assert.areEqual(1, unitFindings.size(), 'Blank unitType yields 1 unquantified row while MINUTES is excluded.');
             Assert.isNull(unitFindings[0].Disputed_Amount_USD__c, 'Blank unitType must NOT quantify USD 200.00.');
 
-            // 6. MW-20 REV-0011: checkRateRegression requires comparable credit unitType (UnitPriceUsd=0.006 vs 0.005)
-            //    - MINUTES -> excluded cleanly (0 discrepancies, never USD 200)
-            //    - Blank unitType -> UNQUANTIFIED (null USD, never USD 200)
-            //    - Valid FLEX_CREDITS control -> exact DATA360_REGRESSION USD 200.00 (40,000 excess cr)
+            // 6. MW-20 REV-0011 & REV-0012: checkRateRegression requires comparable credit unitType (UnitPriceUsd=0.006 vs 0.005)
+            //    AND preserves exact measured Billed_Credits__c (200,000 — NEVER inflated to 240,000!)
             FinOpsTestDataFactory.MockSqlQueryGateway rateUnitGw = new FinOpsTestDataFactory.MockSqlQueryGateway();
             rateUnitGw.mockRows = new List<Map<String, Object>>{
                 new Map<String, Object>{
@@ -587,15 +585,91 @@ private class CfoChargebackAndAuditTest {
                     'UnitPriceUsd' => 0.006
                 }
             };
+            InvoiceDisputeAuditService rateUnitSvc =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(rateUnitGw));
             List<FinOps_Invoice_Discrepancy__c> rateUnitFindings =
-                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(rateUnitGw))
-                    .auditPeriodAgainstOrderForm('2026-03', contract, false);
+                rateUnitSvc.auditPeriodAgainstOrderForm('2026-03', contract, true);
             Assert.areEqual(2, rateUnitFindings.size(), 'MINUTES must be excluded; blank unitType -> unquantified; FLEX_CREDITS -> quantified USD 200.');
             Assert.areEqual('DATA360_REGRESSION', rateUnitFindings[0].Discrepancy_Type__c, 'Blank unitType rate deviation flags DATA360_REGRESSION review.');
             Assert.isNull(rateUnitFindings[0].Disputed_Amount_USD__c, 'Blank unitType rate deviation must remain UNQUANTIFIED (never USD 200).');
             Assert.areEqual('DATA360_REGRESSION', rateUnitFindings[1].Discrepancy_Type__c, 'Valid FLEX_CREDITS control flags DATA360_REGRESSION.');
+            Assert.areEqual(200000, rateUnitFindings[1].Billed_Credits__c, 'Monetary rate variance MUST preserve exact measured Billed_Credits__c = 200,000 (never 240,000).');
+            Assert.areEqual(200000, rateUnitFindings[1].Contracted_Credits__c, 'Monetary rate variance MUST preserve Contracted_Credits__c = 200,000.');
+            Assert.areEqual(0, rateUnitFindings[1].Variance_Credits__c, 'Monetary rate variance MUST record Variance_Credits__c = 0 (monetary price delta, not extra credits).');
             Assert.areEqual(200.00, rateUnitFindings[1].Disputed_Amount_USD__c, 'Valid FLEX_CREDITS control at USD 0.006 vs 0.005 must quantify exact USD 200.00.');
-            Assert.areEqual(40000, rateUnitFindings[1].Variance_Credits__c, 'Valid FLEX_CREDITS excess credits must equal exact 40,000.');
+            InvoiceDisputeAuditService.DisputeEvidencePacket ratePkt = rateUnitSvc.generateDisputeEvidencePacket(
+                new List<Id>{ rateUnitFindings[1].Id },
+                'OF-2026-MW20-CHECK'
+            );
+            Assert.isTrue(ratePkt.jsonPayload.contains('"billedCredits" : 200000'), 'Packet JSON must preserve exact measured billedCredits = 200000.');
+            Assert.isTrue(ratePkt.jsonPayload.contains('"varianceBasis" : "MONETARY_UNIT_PRICE_VARIANCE"'), 'Packet JSON must tag monetary unit-price variance explicitly.');
+
+            // 7. MW-20 REV-0012: Period control total vs row-level detail reconciliation (ZERO double-counting!)
+            //    (7A) Exact overlap: 1 sandbox row (10k actions -> 200k vs 160k = 40k cr = USD 200) + period totals 160k -> 200k => exact USD 200 (NEVER USD 400!)
+            InvoiceDisputeAuditService.OrderFormContract overlapContract = new InvoiceDisputeAuditService.OrderFormContract();
+            overlapContract.orderFormReference = 'OF-2026-OVERLAP';
+            overlapContract.contractedUsdPerCredit = 0.005;
+            overlapContract.sandboxCreditsPerAction = 16.0;
+            overlapContract.cxiBundledWithAgentforce = false;
+            overlapContract.contractedPeriodCredits = 160000;
+            overlapContract.billedPeriodCredits = 200000;
+
+            InvoiceDisputeAuditService overlapSvc =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(genuineGw));
+            List<FinOps_Invoice_Discrepancy__c> overlapFindings =
+                overlapSvc.auditPeriodAgainstOrderForm('2026-06', overlapContract, true);
+            Assert.areEqual(1, overlapFindings.size(), 'Exact overlap between row detail and period totals must NOT emit duplicate PERIOD_INVOICE_RECONCILIATION.');
+            Assert.areEqual(200.00, overlapFindings[0].Disputed_Amount_USD__c, 'Exact overlap must total USD 200.00.');
+            InvoiceDisputeAuditService.DisputeEvidencePacket overlapPkt = overlapSvc.generateDisputeEvidencePacket(
+                new List<Id>{ overlapFindings[0].Id },
+                'OF-2026-OVERLAP'
+            );
+            Assert.areEqual(200.00, overlapPkt.totalDisputedUsd, 'Exact overlap evidence packet must total USD 200.00 (never USD 400.00).');
+
+            //    (7B) Partial overlap / residual unexplained charge: sandbox row explains 40k cr (USD 200) while period excess is 70k cr (USD 350) -> residual 30k cr (USD 150) => total USD 350.00!
+            InvoiceDisputeAuditService.OrderFormContract residualContract = new InvoiceDisputeAuditService.OrderFormContract();
+            residualContract.orderFormReference = 'OF-2026-RESIDUAL';
+            residualContract.contractedUsdPerCredit = 0.005;
+            residualContract.sandboxCreditsPerAction = 16.0;
+            residualContract.cxiBundledWithAgentforce = false;
+            residualContract.contractedPeriodCredits = 160000;
+            residualContract.billedPeriodCredits = 230000;
+
+            InvoiceDisputeAuditService residualSvc =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(genuineGw));
+            List<FinOps_Invoice_Discrepancy__c> residualFindings =
+                residualSvc.auditPeriodAgainstOrderForm('2026-07', residualContract, true);
+            Assert.areEqual(2, residualFindings.size(), 'Residual unexplained period excess must emit row detail + net unexplained residual.');
+            Assert.areEqual(30000, residualFindings[1].Variance_Credits__c, 'Net residual variance must equal 30,000 credits (70k - 40k).');
+            Assert.areEqual(150.00, residualFindings[1].Disputed_Amount_USD__c, 'Net residual USD must equal USD 150.00.');
+            InvoiceDisputeAuditService.DisputeEvidencePacket residualPkt = residualSvc.generateDisputeEvidencePacket(
+                new List<Id>{ residualFindings[0].Id, residualFindings[1].Id },
+                'OF-2026-RESIDUAL'
+            );
+            Assert.areEqual(350.00, residualPkt.totalDisputedUsd, 'Row detail (USD 200) + net residual (USD 150) must total exact USD 350.00.');
+
+            //    (7C) Clean invoice control: 160k contracted vs 160k billed + clean telemetry -> 0 findings!
+            InvoiceDisputeAuditService.OrderFormContract cleanTotalsContract = new InvoiceDisputeAuditService.OrderFormContract();
+            cleanTotalsContract.orderFormReference = 'OF-2026-CLEAN';
+            cleanTotalsContract.contractedUsdPerCredit = 0.005;
+            cleanTotalsContract.sandboxCreditsPerAction = 16.0;
+            cleanTotalsContract.cxiBundledWithAgentforce = false;
+            cleanTotalsContract.contractedPeriodCredits = 160000;
+            cleanTotalsContract.billedPeriodCredits = 160000;
+            List<FinOps_Invoice_Discrepancy__c> zeroFindings =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(cleanGw))
+                    .auditPeriodAgainstOrderForm('2026-08', cleanTotalsContract, false);
+            Assert.areEqual(0, zeroFindings.size(), 'Clean invoice with matching period totals must emit 0 findings.');
+
+            //    (7D) Defense-in-depth packet check: co-selecting a standalone un-netted PERIOD_INVOICE_RECONCILIATION with same-period row detail MUST NOT double-count!
+            FinOps_Invoice_Discrepancy__c legacyCtrl = overlapSvc.auditContractTotalsOnly('2026-06', overlapContract);
+            insert legacyCtrl;
+            InvoiceDisputeAuditService.DisputeEvidencePacket separatedPkt = overlapSvc.generateDisputeEvidencePacket(
+                new List<Id>{ overlapFindings[0].Id, legacyCtrl.Id },
+                'OF-2026-OVERLAP'
+            );
+            Assert.areEqual(200.00, separatedPkt.totalDisputedUsd, 'Co-selected un-netted control total MUST be separated from row subtotal (USD 200, NEVER USD 400).');
+            Assert.isTrue(separatedPkt.jsonPayload.contains('"separatedControlTotalCount" : 1'), 'Packet JSON must disclose separatedControlTotalCount = 1.');
         }
     }
 
@@ -649,8 +723,49 @@ private class CfoChargebackAndAuditTest {
     private static void assertAdminChargebackAndReconciliationEndpoints(Id seededDiscrepancyId) {
         FinOpsChargebackMatrixDto matrix = FinOpsCommandController.getChargebackMatrix('2026-03');
         Assert.areEqual(1, matrix.rows.size(), 'Chargeback matrix must return the seeded snapshot row.');
+        Assert.areEqual(1000.00, matrix.measuredActionsCostUsd, 'Measured action subset cost must equal USD 1000.00.');
+        Assert.areEqual(1, matrix.measuredActionRowCount, 'Exactly 1 row has measured actions.');
+        Assert.areEqual(0, matrix.unmeasuredActionRowCount, '0 rows lack measured actions.');
         Assert.areEqual('2026-04-01T00:00:00Z', matrix.billingPeriodEnd, 'Chargeback matrix must expose exclusive UTC BillingPeriodEnd.');
         Assert.areEqual('ILLUSTRATIVE_ESTIMATE', matrix.comparisonBasis, 'Contract optimizer must be tagged ILLUSTRATIVE_ESTIMATE.');
+
+        // MW-18 REV-0012: Mixed period with 1 measured row (USD 250 / 10k actions) + 1 null-action row (USD 250 / null)
+        insert new List<FinOps_Chargeback_Snapshot__c>{
+            new FinOps_Chargeback_Snapshot__c(
+                Snapshot_Period__c = '2026-09',
+                Department_Cost_Center__c = 'CC-2100-SERVICE',
+                Business_Unit__c = 'Customer Operations',
+                Bot_Api_Name__c = 'Agentforce_Service_Agent',
+                Total_Actions__c = 10000,
+                Total_Flex_Credits__c = 50000,
+                Allocated_Cost_USD__c = 250.00,
+                Budget_USD__c = 500.00,
+                Variance_USD__c = -250.00,
+                Recommended_Contract_Model__c = 'FLEX_CREDITS_PAYGO',
+                Focus_Export_Key__c = '2026-09|CC-2100-SERVICE|Agentforce_Service_Agent',
+                Generated_At__c = Datetime.now()
+            ),
+            new FinOps_Chargeback_Snapshot__c(
+                Snapshot_Period__c = '2026-09',
+                Department_Cost_Center__c = 'UNATTRIBUTED',
+                Business_Unit__c = 'Unattributed (Pending Allocation)',
+                Bot_Api_Name__c = 'Agentforce_Legacy_Agent',
+                Total_Actions__c = null,
+                Total_Flex_Credits__c = 50000,
+                Allocated_Cost_USD__c = 250.00,
+                Budget_USD__c = 500.00,
+                Variance_USD__c = -250.00,
+                Recommended_Contract_Model__c = 'FLEX_CREDITS_PAYGO',
+                Focus_Export_Key__c = '2026-09|UNATTRIBUTED|Agentforce_Legacy_Agent',
+                Generated_At__c = Datetime.now()
+            )
+        };
+        FinOpsChargebackMatrixDto mixedMatrix = FinOpsCommandController.getChargebackMatrix('2026-09');
+        Assert.areEqual(500.00, mixedMatrix.totalAllocatedCostUsd, 'Mixed matrix total cost must remain USD 500.00.');
+        Assert.areEqual(10000, mixedMatrix.totalActions, 'Mixed matrix measured actions must equal 10,000.');
+        Assert.areEqual(250.00, mixedMatrix.measuredActionsCostUsd, 'Measured action subset cost must strictly equal USD 250.00 (never USD 500.00).');
+        Assert.areEqual(1, mixedMatrix.measuredActionRowCount, 'Mixed matrix must report 1 measured row.');
+        Assert.areEqual(1, mixedMatrix.unmeasuredActionRowCount, 'Mixed matrix must report 1 unmeasured row.');
 
         String csvOut = FinOpsCommandController.exportChargebackCsv('2026-03');
         Assert.isTrue(csvOut.contains('BillingPeriodEnd'), 'Exported CSV must include FOCUS 1.0 BillingPeriodEnd column.');

@@ -146,9 +146,9 @@ public with sharing class InvoiceDisputeAuditService {
             findings.addAll(evaluateTelemetryRows(safePeriod, telResult.rows, safeContract));
         }
 
-        // 2. Independent Contracted-vs-Billed Totals Check — evaluated separately from DLO row completeness.
+        // 2. Contracted-vs-Billed Period Totals Check — nets out row-attributed credit variances when DLO rows ran (MW-20 REV-0012).
         FinOps_Invoice_Discrepancy__c periodVariance =
-            InvoiceDisputeAuditHelper.evaluateInvoiceTotalsVariance(safePeriod, safeContract);
+            InvoiceDisputeAuditHelper.evaluateInvoiceTotalsVariance(safePeriod, safeContract, findings);
         if (periodVariance != null) {
             findings.add(periodVariance);
         }

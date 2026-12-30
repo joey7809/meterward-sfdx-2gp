@@ -1448,16 +1448,29 @@ function classifyDataStreamRefreshMode(rawMode) {
     return 'UNKNOWN';
 }
 
+const AGGRESSIVE_DATASTREAM_FREQUENCIES = new Set([
+    'REAL_TIME',
+    'EVERY_5_MINUTES',
+    'EVERY_15_MINUTES',
+    'EVERY_30_MINUTES',
+    'HOURLY'
+]);
+
 function normalizeDataStreamFrequency(rawFreq) {
     const f = String(rawFreq || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (!f || f === 'UNKNOWN' || f === 'UNSPECIFIED' || f === 'DEFAULT') {
+        return 'UNKNOWN';
+    }
     if (f === 'REALTIME' || f === 'REAL_TIME') return 'REAL_TIME';
     if (f === '5_MIN' || f === 'EVERY_5_MINUTES' || f === 'FIVE_MINUTES') return 'EVERY_5_MINUTES';
-    if (f === '15_MIN' || f === 'EVERY_15_MINUTES' || f === 'FIFTEEN_MINUTES') return 'EVERY_15_MINUTES';
+    if (f === '15_MIN' || f === 'EVERY_15_MINUTES' || f === 'FIFTEEN_MINUTES' || f === 'SUB_HOURLY') return 'EVERY_15_MINUTES';
     if (f === '30_MIN' || f === 'EVERY_30_MINUTES' || f === 'THIRTY_MINUTES') return 'EVERY_30_MINUTES';
-    if (f === 'HOURLY' || f === 'EVERY_HOUR' || f === 'ONE_HOUR') return 'HOURLY';
+    if (f === 'HOURLY' || f === 'EVERY_HOUR' || f === 'ONE_HOUR' || f === '1_HOUR' || f === '60_MIN' || f === 'EVERY_60_MINUTES') return 'HOURLY';
     if (f === 'DAILY' || f === 'EVERY_DAY') return 'DAILY';
-    if (f === 'WEEKLY') return 'WEEKLY';
-    return f;
+    if (f === 'WEEKLY' || f === 'EVERY_WEEK') return 'WEEKLY';
+    if (f === 'MONTHLY' || f === 'EVERY_MONTH') return 'MONTHLY';
+    if (f === 'NONE' || f === 'MANUAL' || f === 'ON_DEMAND') return 'NONE';
+    return 'UNKNOWN';
 }
 
 function analyzeDataStream(content, relPath, options, rateCard) {
@@ -1465,7 +1478,8 @@ function analyzeDataStream(content, relPath, options, rateCard) {
     const executable = stripCommentsAndDescriptions(content, 'DataStream');
     const freqMatch = /<(?:refreshFrequency|scheduleFrequency|frequency)>([^<]+)<\/(?:refreshFrequency|scheduleFrequency|frequency)>/i.exec(executable);
     const modeMatch = /<(?:refreshMode|ingestMode)>([^<]+)<\/(?:refreshMode|ingestMode)>/i.exec(executable);
-    const freq = normalizeDataStreamFrequency(freqMatch ? freqMatch[1] : '');
+    const rawFreqText = freqMatch ? freqMatch[1].trim() : '';
+    const freq = normalizeDataStreamFrequency(rawFreqText);
     const mode = (modeMatch ? modeMatch[1] : '').trim().toUpperCase();
     const modeClassification = classifyDataStreamRefreshMode(mode);
 
@@ -1476,35 +1490,46 @@ function analyzeDataStream(content, relPath, options, rateCard) {
         EVERY_30_MINUTES: 1440,
         HOURLY: 720,
         DAILY: 30,
-        WEEKLY: 4
+        WEEKLY: 4,
+        MONTHLY: 1,
+        NONE: 0
     };
 
     const runsPerMonth = runsPerMonthByFreq[freq] || 0;
-    const isAggressiveFreq = ['REAL_TIME', 'EVERY_5_MINUTES', 'EVERY_15_MINUTES', 'EVERY_30_MINUTES', 'HOURLY'].includes(freq);
+    const isUnknownFreq = freq === 'UNKNOWN';
+    const isAggressiveFreq = AGGRESSIVE_DATASTREAM_FREQUENCIES.has(freq);
     const isFullRefresh = modeClassification === 'FULL_REFRESH';
     const isUnknownMode = modeClassification === 'UNKNOWN';
 
-    if (isAggressiveFreq && (isFullRefresh || isUnknownMode || runsPerMonth >= 1440)) {
+    if (isUnknownFreq || (isAggressiveFreq && (isFullRefresh || isUnknownMode || runsPerMonth >= 1440))) {
         const loc = findLineNumber(executable, /<(?:refreshFrequency|scheduleFrequency|frequency|refreshMode|ingestMode)>/i);
         const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
         const d360Rate = rateCard.DATA_360_USD_PER_CREDIT ?? rateCard.USD_PER_CREDIT;
 
-        if (isUnknownMode) {
+        if (isUnknownFreq || isUnknownMode) {
+            const freqLabel = isUnknownFreq ? (rawFreqText || 'MISSING_FREQUENCY') : freq;
+            const modeLabel = isUnknownMode ? (mode || 'MISSING_MODE') : `${mode} -> ${modeClassification}`;
+            const reasonClause =
+                isUnknownFreq && isUnknownMode
+                    ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') and <refreshMode> ('${mode || 'ABSENT'}')`
+                    : isUnknownFreq
+                      ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') alongside <refreshMode> '${mode}' (${modeClassification})`
+                      : `~${formatNumber(runsPerMonth)} runs/month (${freq}) with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}')`;
             findings.push(
                 buildFinding(rateCard, options.monthlyVolume, {
                     ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
                     severity: 'WARN',
                     line: loc.line,
                     excerpt: loc.excerpt,
-                    title: `Aggressive Data 360 DataStream Schedule (${freq || 'HIGH_FREQ'} / ${mode || 'MISSING_MODE'} — UNQUANTIFIED)`,
+                    title: `Data 360 DataStream Schedule Unquantified (${freqLabel} / ${modeLabel} — UNQUANTIFIED)`,
                     detail:
-                        `DataStream executes ~${formatNumber(runsPerMonth)} runs/month with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}'). ` +
-                        `Exposure is UNQUANTIFIED (NOT verified USD 0) until <refreshMode> is explicitly set to FULL_REFRESH/REPLACE or UPSERT/INCREMENTAL. ` +
+                        `DataStream has ${reasonClause}. ` +
+                        `Exposure is UNQUANTIFIED (NOT verified USD 0 or resolved savings) until both <refreshFrequency> and <refreshMode> are explicitly valid. ` +
                         `Data 360 tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}.`,
                     per1kInvocationsCredits: null,
                     fixedMonthlyCredits: null,
                     unitUsdRate: d360Rate,
-                    remediation: `Explicitly declare <refreshMode>UPSERT</refreshMode> (incremental) and throttle <refreshFrequency> to DAILY or business-hours scheduling.`
+                    remediation: `Explicitly declare valid <refreshFrequency> (e.g. DAILY) and <refreshMode>UPSERT</refreshMode> (incremental) rather than omitting or using unrecognized schedule tags.`
                 })
             );
         } else {

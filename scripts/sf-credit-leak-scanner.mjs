@@ -946,6 +946,31 @@ function classifyDataStreamRefreshMode(rawMode) {
   return 'UNKNOWN';
 }
 
+const AGGRESSIVE_DATASTREAM_FREQUENCIES = new Set([
+  'REAL_TIME',
+  'EVERY_5_MINUTES',
+  'EVERY_15_MINUTES',
+  'EVERY_30_MINUTES',
+  'HOURLY'
+]);
+
+function normalizeDataStreamFrequency(rawFreq) {
+  const f = String(rawFreq || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!f || f === 'UNKNOWN' || f === 'UNSPECIFIED' || f === 'DEFAULT') {
+    return 'UNKNOWN';
+  }
+  if (f === 'REALTIME' || f === 'REAL_TIME') return 'REAL_TIME';
+  if (f === '5_MIN' || f === 'EVERY_5_MINUTES' || f === 'FIVE_MINUTES') return 'EVERY_5_MINUTES';
+  if (f === '15_MIN' || f === 'EVERY_15_MINUTES' || f === 'FIFTEEN_MINUTES' || f === 'SUB_HOURLY') return 'EVERY_15_MINUTES';
+  if (f === '30_MIN' || f === 'EVERY_30_MINUTES' || f === 'THIRTY_MINUTES') return 'EVERY_30_MINUTES';
+  if (f === 'HOURLY' || f === 'EVERY_HOUR' || f === 'ONE_HOUR' || f === '1_HOUR' || f === '60_MIN' || f === 'EVERY_60_MINUTES') return 'HOURLY';
+  if (f === 'DAILY' || f === 'EVERY_DAY') return 'DAILY';
+  if (f === 'WEEKLY' || f === 'EVERY_WEEK') return 'WEEKLY';
+  if (f === 'MONTHLY' || f === 'EVERY_MONTH') return 'MONTHLY';
+  if (f === 'NONE' || f === 'MANUAL' || f === 'ON_DEMAND') return 'NONE';
+  return 'UNKNOWN';
+}
+
 function scanLocalProject(projectDir) {
   const resolved = path.resolve(projectDir);
   if (!fs.existsSync(resolved)) {
@@ -1396,22 +1421,24 @@ function scanLocalProject(projectDir) {
       continue;
     }
 
-    // (d) Data 360 Data Streams & Calculated Insights
+    // (d) Data 360 Data Streams & Calculated Insights (MW-16 / MW-17 unified schedule & mode normalizers)
     if (lower.includes('datastream') && lower.endsWith('.xml')) {
       inventory.customerWorkloadFiles += 1;
-      const freqMatch = content.match(/<(?:refreshFrequency|scheduleFrequency|frequency)>([^<]+)<\/(?:refreshFrequency|scheduleFrequency|frequency)>/i);
-      const modeMatch = content.match(/<(?:refreshMode|ingestMode)>([^<]+)<\/(?:refreshMode|ingestMode)>/i);
+      const freqMatch = executable.match(/<(?:refreshFrequency|scheduleFrequency|frequency)>([^<]+)<\/(?:refreshFrequency|scheduleFrequency|frequency)>/i);
+      const modeMatch = executable.match(/<(?:refreshMode|ingestMode)>([^<]+)<\/(?:refreshMode|ingestMode)>/i);
       const freq = freqMatch ? freqMatch[1].trim() : 'UNKNOWN';
       const mode = modeMatch ? modeMatch[1].trim() : 'UNKNOWN';
+      const normalizedSchedule = normalizeDataStreamFrequency(freq);
       const modeClassification = classifyDataStreamRefreshMode(mode);
-      const aggressive =
-        /(15|30|MINUTE|HOURLY|EVERY_HOUR|SUB_HOURLY|REALTIME|REAL_TIME)/i.test(freq) ||
-        modeClassification === 'FULL_REFRESH';
+      const isAggressiveFreq = AGGRESSIVE_DATASTREAM_FREQUENCIES.has(normalizedSchedule);
+      const isUnknownFreq = normalizedSchedule === 'UNKNOWN';
+      const aggressive = isAggressiveFreq || isUnknownFreq || modeClassification === 'FULL_REFRESH';
       if (aggressive) {
         inventory.aggressiveDataStreams.push({
           name: path.basename(file).replace(/\.[^.]+-meta\.xml$/i, ''),
           file: relPath,
           schedule: freq,
+          normalizedSchedule,
           mode,
           modeClassification
         });
@@ -1838,14 +1865,18 @@ function scanLiveOrg(targetOrg) {
   if (dsRes.ok) {
     for (const r of dsRes.records) {
       inventory.customerWorkloadFiles += 1;
-      const freq = String(r.RefreshFrequency || 'UNKNOWN');
-      const mode = String(r.RefreshMode || 'UNKNOWN');
+      const freq = String(r.RefreshFrequency || 'UNKNOWN').trim() || 'UNKNOWN';
+      const mode = String(r.RefreshMode || 'UNKNOWN').trim() || 'UNKNOWN';
+      const normalizedSchedule = normalizeDataStreamFrequency(freq);
       const modeClassification = classifyDataStreamRefreshMode(mode);
-      if (/(15|30|Hour|Minute|Real)/i.test(freq) || modeClassification === 'FULL_REFRESH') {
+      const isAggressiveFreq = AGGRESSIVE_DATASTREAM_FREQUENCIES.has(normalizedSchedule);
+      const isUnknownFreq = normalizedSchedule === 'UNKNOWN';
+      if (isAggressiveFreq || isUnknownFreq || modeClassification === 'FULL_REFRESH') {
         inventory.aggressiveDataStreams.push({
           name: r.Name || r.Id,
           file: `DataStream:${r.Id}`,
           schedule: freq,
+          normalizedSchedule,
           mode,
           modeClassification
         });
@@ -2434,20 +2465,27 @@ function analyzeInventory(inv, rateCard) {
   }
   scoreBreakdown.push({ label: 'Digital Wallet Alert Coverage', points: alertPts, max: 20 });
 
-  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights (MW-17 unified mode classifier) — max 15 pts
+  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights (MW-16 / MW-17 unified schedule & mode classifiers) — max 15 pts
   const d360Count = inv.aggressiveDataStreams.length + inv.aggressiveCalculatedInsights.length;
   let d360Pts = 0;
   let unquantifiedDataStreamCount = 0;
   if (d360Count > 0) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
-    const classifiedStreams = inv.aggressiveDataStreams.map((d) => ({
-      ...d,
-      modeClassification: d.modeClassification || classifyDataStreamRefreshMode(d.mode)
-    }));
-    const fullRefreshStreams = classifiedStreams.filter((d) => d.modeClassification === 'FULL_REFRESH');
-    const incStreams = classifiedStreams.filter((d) => d.modeClassification === 'INCREMENTAL');
-    const unknownModeStreams = classifiedStreams.filter((d) => d.modeClassification === 'UNKNOWN');
-    unquantifiedDataStreamCount = unknownModeStreams.length;
+    const classifiedStreams = inv.aggressiveDataStreams.map((d) => {
+      const normalizedSchedule = d.normalizedSchedule || normalizeDataStreamFrequency(d.schedule);
+      const modeClassification = d.modeClassification || classifyDataStreamRefreshMode(d.mode);
+      const isUnquantified = modeClassification === 'UNKNOWN' || normalizedSchedule === 'UNKNOWN';
+      return {
+        ...d,
+        normalizedSchedule,
+        modeClassification,
+        isUnquantified
+      };
+    });
+    const fullRefreshStreams = classifiedStreams.filter((d) => !d.isUnquantified && d.modeClassification === 'FULL_REFRESH');
+    const incStreams = classifiedStreams.filter((d) => !d.isUnquantified && d.modeClassification === 'INCREMENTAL');
+    const unknownStreams = classifiedStreams.filter((d) => d.isUnquantified);
+    unquantifiedDataStreamCount = unknownStreams.length;
     const quantifiedD360Units =
       fullRefreshStreams.length + incStreams.length + inv.aggressiveCalculatedInsights.length;
 
@@ -2459,8 +2497,8 @@ function analyzeInventory(inv, rateCard) {
       appliedRateCardParams.add('marginalCashFactor');
     }
 
-    const isAllUnknownMode = unknownModeStreams.length > 0 && quantifiedD360Units === 0;
-    const isPartialMode = unknownModeStreams.length > 0 && quantifiedD360Units > 0;
+    const isAllUnknownMode = unknownStreams.length > 0 && quantifiedD360Units === 0;
+    const isPartialMode = unknownStreams.length > 0 && quantifiedD360Units > 0;
     const estMonthlyCredits =
       hasInvalidQuantities || isAllUnknownMode
         ? null
@@ -2476,18 +2514,21 @@ function analyzeInventory(inv, rateCard) {
     const dsFullLabel = dsFullRate === null ? 'N/A' : String(dsFullRate);
     const dsIncLabel = dsIncRate === null ? 'N/A' : String(dsIncRate);
     const unknownModeDetail = isAllUnknownMode
-      ? ` ${unknownModeStreams.length} Data Stream(s) have missing or unrecognized refreshMode and are UNQUANTIFIED (NOT verified USD 0) until refreshMode is confirmed as FULL_REFRESH/REPLACE or UPSERT/INCREMENTAL.`
+      ? ` ${unknownStreams.length} Data Stream(s) have missing or unrecognized refreshFrequency or refreshMode and are UNQUANTIFIED (NOT verified USD 0) until both schedule and refreshMode are explicitly confirmed.`
       : isPartialMode
-        ? ` Partial subtotal: ${unknownModeStreams.length} additional Data Stream(s) with missing or unrecognized refreshMode were excluded from totals (unquantified — NOT verified USD 0).`
+        ? ` Partial subtotal: ${unknownStreams.length} additional Data Stream(s) with missing or unrecognized refreshFrequency or refreshMode were excluded from totals (unquantified — NOT verified USD 0).`
         : '';
     findings.push({
       id: 'FIN-004',
       severity: 'P1 HIGH',
       status: 'DETECTED',
       category: 'Data 360 Idle & High-Frequency Schedules',
-      title: `${d360Count} Data Stream(s) / Calculated Insight(s) running aggressive Full-Refresh/Replace or sub-hourly/hourly schedules`,
+      title: `${d360Count} Data Stream(s) / Calculated Insight(s) running aggressive Full-Refresh/Replace, unverified, or sub-hourly/hourly schedules`,
       components: [
-        ...classifiedStreams.map((d) => `${d.name} [DataStream: ${d.schedule} / ${d.mode} -> ${d.modeClassification}]`),
+        ...classifiedStreams.map(
+          (d) =>
+            `${d.name} [DataStream: ${d.schedule} (${d.normalizedSchedule}) / ${d.mode} -> ${d.modeClassification}]`
+        ),
         ...inv.aggressiveCalculatedInsights.map((x) => `${x.name} [CXI: ${x.schedule}]`)
       ],
       evidence:
@@ -2497,12 +2538,12 @@ function analyzeInventory(inv, rateCard) {
       findingType: 'HIGH_FREQUENCY_SCHEDULE_RISK',
       pricingModel: 'TIERED_DATA360_CONSUMPTION',
       data360TierModel: rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE',
-      unquantifiedStreamsCount: unknownModeStreams.length,
+      unquantifiedStreamsCount: unknownStreams.length,
       partialQuantification: isPartialMode,
       estimateBasis: isAllUnknownMode
-        ? 'UNQUANTIFIED_UNKNOWN_REFRESH_MODE — Verify <refreshMode> Before Quantifying'
+        ? 'UNQUANTIFIED_UNKNOWN_SCHEDULE_OR_MODE — Verify <refreshFrequency> and <refreshMode> Before Quantifying'
         : isPartialMode
-          ? `${estimateLabel} (PARTIAL — ${unknownModeStreams.length} Unknown-Mode Stream(s) Excluded)`
+          ? `${estimateLabel} (PARTIAL — ${unknownStreams.length} Unquantified Stream(s) Excluded)`
           : estimateLabel,
       consumptionProven: false,
       estimatedMonthlyCredits: estMonthlyCredits,

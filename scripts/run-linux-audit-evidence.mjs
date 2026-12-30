@@ -343,6 +343,38 @@ function main() {
             '--output', path.join(opts.outDir, 'linux_mw16_15m_missing_to_replace.md')
         ]);
 
+        // MW-16 REV-0012 Linux proofs: missing <refreshFrequency> with REPLACE (both directions) + real file deletion control
+        const dsMissingFreqReplaceDir = path.join(tmpRoot, 'ds_missing_freq_replace');
+        const dsEmptyDeletedDir = path.join(tmpRoot, 'ds_empty_deleted');
+        fs.mkdirSync(path.join(dsMissingFreqReplaceDir, 'dataStreams'), { recursive: true });
+        fs.mkdirSync(dsEmptyDeletedDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(dsMissingFreqReplaceDir, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshMode>REPLACE</refreshMode>\n</DataStream>\n`,
+            'utf8'
+        );
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsHourlyReplaceDir,
+            '--after-dir', dsMissingFreqReplaceDir,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_hourly_replace_to_missing_freq.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_hourly_replace_to_missing_freq.md')
+        ]);
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsMissingFreqReplaceDir,
+            '--after-dir', dsHourlyReplaceDir,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_missing_freq_to_hourly_replace.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_missing_freq_to_hourly_replace.md')
+        ]);
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsHourlyReplaceDir,
+            '--after-dir', dsEmptyDeletedDir,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_hourly_replace_deleted.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_hourly_replace_deleted.md')
+        ]);
+
         const p20RcPath = path.join(dirs.rcDir, 'sens_prompt20_ctrl.json');
         fs.writeFileSync(p20RcPath, `${JSON.stringify({ ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', promptActionCredits: 20 })}\n`, 'utf8');
         const p40RcPath = path.join(dirs.rcDir, 'sens_prompt40.json');
@@ -412,6 +444,80 @@ function main() {
             }
         };
         fs.writeFileSync(path.join(opts.outDir, 'linux_mw17_live_org_parity.json'), `${JSON.stringify(parityProof, null, 2)}\n`, 'utf8');
+
+        // MW-17 REV-0012 Linux proof: ALL 17 frequencies x 3 modes = 51 combinations across Local Scanner, VM scanLiveOrg, and CI Diff
+        const rc51Path = path.join(dirs.rcDir, 'mw17_51combo_rc.json');
+        fs.writeFileSync(
+            rc51Path,
+            `${JSON.stringify({ ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 3 })}\n`,
+            'utf8'
+        );
+        const rc51Obj = vmExp.loadRateCard(rc51Path);
+        const freqGroups51 = [
+            { canonical: 'REAL_TIME', aliases: ['REALTIME', 'REAL_TIME'] },
+            { canonical: 'EVERY_5_MINUTES', aliases: ['5_MIN', 'EVERY_5_MINUTES', 'FIVE_MINUTES'] },
+            { canonical: 'EVERY_15_MINUTES', aliases: ['15_MIN', 'EVERY_15_MINUTES', 'FIFTEEN_MINUTES'] },
+            { canonical: 'EVERY_30_MINUTES', aliases: ['30_MIN', 'EVERY_30_MINUTES', 'THIRTY_MINUTES'] },
+            { canonical: 'HOURLY', aliases: ['HOURLY', 'EVERY_HOUR', 'ONE_HOUR'] },
+            { canonical: 'DAILY', aliases: ['DAILY', 'EVERY_DAY'] },
+            { canonical: 'WEEKLY', aliases: ['WEEKLY'] }
+        ];
+        const modes51 = ['UPSERT', 'REPLACE', null];
+        const matrix51 = [];
+        let mismatchCount51 = 0;
+        for (const grp of freqGroups51) {
+            for (const modeVal of modes51) {
+                let firstLocalUsd;
+                let firstLiveUsd;
+                let firstDiffCredits;
+                let firstDiffVerdict;
+                for (let idx = 0; idx < grp.aliases.length; idx += 1) {
+                    const alias = grp.aliases[idx];
+                    const comboDir = path.join(tmpRoot, `combo51_${alias}_${modeVal || 'missing'}`);
+                    fs.mkdirSync(path.join(comboDir, 'dataStreams'), { recursive: true });
+                    fs.writeFileSync(
+                        path.join(comboDir, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+                        `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${alias}</refreshFrequency>\n  ${modeVal ? `<refreshMode>${modeVal}</refreshMode>` : ''}\n</DataStream>\n`,
+                        'utf8'
+                    );
+                    const locUsd = vmExp.analyzeInventory(vmExp.scanLocalProject(comboDir), rc51Obj).totalMonthlyMarginalCashUsd;
+                    vmMockQuery = (soql) => soql.includes('FROM DataStream')
+                        ? { ok: true, records: [{ Id: 'ds51', Name: 'Aggressive_Stream', RefreshFrequency: alias, RefreshMode: modeVal, Status: 'Active' }] }
+                        : { ok: true, records: [] };
+                    const liveUsd = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), rc51Obj).totalMonthlyMarginalCashUsd;
+                    const diffTmpJson = path.join(tmpRoot, `combo51_diff_${alias}_${modeVal || 'missing'}.json`);
+                    runNodeScript('scripts/cicd-credit-diff.mjs', ['--dir', comboDir, '--rate-card', rc51Path, '--json', diffTmpJson]);
+                    const diffObj = JSON.parse(fs.readFileSync(diffTmpJson, 'utf8'));
+                    const diffCr = diffObj.summary.netMonthlyDeltaCredits;
+                    const diffVerdict = diffObj.summary.verdict;
+                    if (locUsd !== liveUsd) mismatchCount51 += 1;
+                    if (idx === 0) {
+                        firstLocalUsd = locUsd;
+                        firstLiveUsd = liveUsd;
+                        firstDiffCredits = diffCr;
+                        firstDiffVerdict = diffVerdict;
+                    } else if (locUsd !== firstLocalUsd || liveUsd !== firstLiveUsd || diffCr !== firstDiffCredits || diffVerdict !== firstDiffVerdict) {
+                        mismatchCount51 += 1;
+                    }
+                    matrix51.push({
+                        canonicalFrequency: grp.canonical,
+                        frequencyAlias: alias,
+                        refreshMode: modeVal || 'MISSING',
+                        scannerLocalUsd: locUsd,
+                        scannerLiveOrgUsd: liveUsd,
+                        ciDiffMonthlyDeltaCredits: diffCr,
+                        ciDiffVerdict: diffVerdict
+                    });
+                }
+            }
+        }
+        const combo51Proof = {
+            totalCombinationsTested: matrix51.length,
+            mismatchCount: mismatchCount51,
+            rateCard: { datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 3, usdPerCredit: 0.005 },
+            combinations: matrix51
+        };
+        fs.writeFileSync(path.join(opts.outDir, 'linux_mw17_51_combo_parity.json'), `${JSON.stringify(combo51Proof, null, 2)}\n`, 'utf8');
 
         const buildMeta = {
             buildId: opts.buildId,

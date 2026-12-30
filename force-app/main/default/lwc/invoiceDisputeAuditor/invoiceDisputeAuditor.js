@@ -65,42 +65,98 @@ function formatOptionalUsd(val) {
     return formatUsd(val);
 }
 
+function partitionAdditiveItems(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+        return { additiveItems: [], separatedControlCount: 0 };
+    }
+    const rowDetailPeriods = new Set();
+    for (const item of items) {
+        if (
+            item?.resourceApiName !== 'PERIOD_INVOICE_RECONCILIATION' &&
+            item?.auditPeriod &&
+            isQuantifiedNumber(item?.varianceCredits) &&
+            Number(item.varianceCredits) > 0
+        ) {
+            rowDetailPeriods.add(item.auditPeriod);
+        }
+    }
+    const additiveItems = [];
+    let separatedControlCount = 0;
+    for (const item of items) {
+        const isUnnettedControl =
+            item?.resourceApiName === 'PERIOD_INVOICE_RECONCILIATION' &&
+            item?.auditPeriod &&
+            rowDetailPeriods.has(item.auditPeriod) &&
+            !String(item?.evidenceSummary || '')
+                .toLowerCase()
+                .includes('net unexplained residual');
+        if (isUnnettedControl) {
+            separatedControlCount += 1;
+        } else {
+            additiveItems.push(item);
+        }
+    }
+    return { additiveItems, separatedControlCount };
+}
+
 function formatSubtotalUsd(items) {
     if (!Array.isArray(items) || items.length === 0) return formatUsd(0);
+    const { additiveItems, separatedControlCount } = partitionAdditiveItems(items);
     let sum = 0;
     let quantified = 0;
-    for (const item of items) {
+    for (const item of additiveItems) {
         if (isQuantifiedNumber(item?.disputedAmountUsd)) {
             sum += Number(item.disputedAmountUsd);
             quantified += 1;
         }
     }
-    const unquantified = items.length - quantified;
+    const unquantified = additiveItems.length - quantified;
+    const notes = [];
+    if (unquantified > 0) {
+        notes.push(`${unquantified} unquantified`);
+    }
+    if (separatedControlCount > 0) {
+        notes.push(`excludes ${separatedControlCount} control total`);
+    }
     if (quantified === 0 && unquantified > 0) {
-        return `N/A (${unquantified} unquantified)`;
+        return `N/A (${notes.join('; ')})`;
     }
     if (unquantified > 0) {
-        return `${formatUsd(sum)} (partial; ${unquantified} unquantified)`;
+        return `${formatUsd(sum)} (partial; ${notes.join('; ')})`;
+    }
+    if (separatedControlCount > 0) {
+        return `${formatUsd(sum)} (excludes ${separatedControlCount} control total)`;
     }
     return formatUsd(sum);
 }
 
 function formatSubtotalCredits(items) {
     if (!Array.isArray(items) || items.length === 0) return '0 cr';
+    const { additiveItems, separatedControlCount } = partitionAdditiveItems(items);
     let sum = 0;
     let quantified = 0;
-    for (const item of items) {
+    for (const item of additiveItems) {
         if (isQuantifiedNumber(item?.varianceCredits)) {
             sum += Number(item.varianceCredits);
             quantified += 1;
         }
     }
-    const unquantified = items.length - quantified;
+    const unquantified = additiveItems.length - quantified;
+    const notes = [];
+    if (unquantified > 0) {
+        notes.push(`${unquantified} unquantified`);
+    }
+    if (separatedControlCount > 0) {
+        notes.push(`excludes ${separatedControlCount} control total`);
+    }
     if (quantified === 0 && unquantified > 0) {
-        return `N/A (${unquantified} unquantified)`;
+        return `N/A (${notes.join('; ')})`;
     }
     if (unquantified > 0) {
-        return `${formatNumber(sum, 0)} cr (partial; ${unquantified} unquantified)`;
+        return `${formatNumber(sum, 0)} cr (partial; ${notes.join('; ')})`;
+    }
+    if (separatedControlCount > 0) {
+        return `${formatNumber(sum, 0)} cr (excludes ${separatedControlCount} control total)`;
     }
     return `${formatNumber(sum, 0)} cr`;
 }
@@ -538,7 +594,7 @@ export default class InvoiceDisputeAuditor extends LightningElement {
             this.dispatchEvent(
                 new ShowToastEvent({
                     title: 'Review Evidence Packet Ready',
-                    message: `Packet ${packet.packetId} assembled (${formatUsd(packet.totalDisputedUsd)} pending human review).`,
+                    message: `Packet ${packet.packetId} assembled (${this.formattedPacketClaimUsd} pending human review).`,
                     variant: 'success'
                 })
             );

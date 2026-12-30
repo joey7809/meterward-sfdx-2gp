@@ -543,10 +543,12 @@ describe('c-invoice-dispute-auditor', () => {
         }
     });
 
-    it('MW-20 & MW-22 REV-0010 regression: renders N/A and partial subtotals for [null] and [null, 200] without misleading USD 0.00', async () => {
+    it('MW-20 & MW-22 REV-0010 & REV-0012 regression: renders identical panel and ShowToastEvent labels for [null], [0], [200], [null, 200] and prevents period control-total double-counting', async () => {
+        const toasts = [];
         const element = createElement('c-invoice-dispute-auditor', {
             is: InvoiceDisputeAuditor
         });
+        element.addEventListener(SHOW_TOAST_EVENT, (evt) => toasts.push(evt.detail));
         document.body.appendChild(element);
 
         const unqRow = {
@@ -566,6 +568,23 @@ describe('c-invoice-dispute-auditor', () => {
             evidenceHash: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
             evidenceSummary: 'Unquantified pending evidence: Sandbox row lacks verified action count.'
         };
+        const zeroRow = {
+            id: 'a01000000000098AAA',
+            name: 'DISC-ZERO-001',
+            auditPeriod: '2026-03',
+            discrepancyType: 'SANDBOX_BILLED_AS_PROD',
+            severity: 'LOW',
+            status: 'DETECTED',
+            resourceApiName: 'Agentforce_Service_Agent',
+            departmentCostCenter: 'CC-2100-SERVICE',
+            contractedCredits: 160000,
+            billedCredits: 160000,
+            varianceCredits: 0,
+            disputedAmountUsd: 0,
+            orderFormReference: 'OF-2026-MW20',
+            evidenceHash: '0000000000000000000000000000000000000000000000000000000000000000',
+            evidenceSummary: 'Zero variance verified.'
+        };
         const quantRow = {
             id: 'a01000000000100AAA',
             name: 'DISC-QNT-002',
@@ -584,7 +603,7 @@ describe('c-invoice-dispute-auditor', () => {
             evidenceSummary: 'Verified sandbox overcharge.'
         };
 
-        // Case 1: [null] -> totals & selected MUST show N/A (1 unquantified), NEVER plain USD 0.00!
+        // Case 1: [null] -> BOTH panel AND ShowToastEvent MUST show N/A (1 unquantified), NEVER USD 0.00!
         getInvoiceDiscrepancies.emit([unqRow]);
         await flushPromises();
 
@@ -610,8 +629,50 @@ describe('c-invoice-dispute-auditor', () => {
         element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="dispute-packet-panel"]').textContent).toContain('N/A (1 unquantified)');
+        expect(toasts[0].message).toContain('N/A (1 unquantified)');
+        expect(toasts[0].message).not.toContain('USD 0.00');
 
-        // Case 2: [null, 200] -> totals, selected & packet MUST disclose partial subtotal!
+        // Case 2: [0] -> BOTH panel AND ShowToastEvent MUST show exact USD 0.00 (measured zero)
+        getInvoiceDiscrepancies.emit([zeroRow]);
+        await flushPromises();
+        generateDisputeEvidencePacket.mockResolvedValueOnce({
+            packetId: 'REV-ZERO-001',
+            orderFormRef: 'OF-2026-MW20',
+            discrepancyCount: 1,
+            quantifiedCount: 1,
+            unquantifiedCount: 0,
+            totalDisputedUsd: 0,
+            combinedEvidenceHash: '0000aaaa',
+            markdownReport: '# Zero measured',
+            jsonPayload: '{}'
+        });
+        element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="dispute-packet-panel"]').textContent).toContain('USD 0.00');
+        expect(toasts[1].message).toContain('USD 0.00 pending human review');
+        expect(toasts[1].message).not.toContain('N/A');
+
+        // Case 3: [200] -> BOTH panel AND ShowToastEvent MUST show exact USD 200.00
+        getInvoiceDiscrepancies.emit([quantRow]);
+        await flushPromises();
+        generateDisputeEvidencePacket.mockResolvedValueOnce({
+            packetId: 'REV-QNT-200',
+            orderFormRef: 'OF-2026-MW20',
+            discrepancyCount: 1,
+            quantifiedCount: 1,
+            unquantifiedCount: 0,
+            totalDisputedUsd: 200,
+            combinedEvidenceHash: '2000bbbb',
+            markdownReport: '# Quantified 200',
+            jsonPayload: '{}'
+        });
+        element.shadowRoot.querySelector('[data-testid="generate-packet-btn"]').click();
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="dispute-packet-panel"]').textContent).toContain('USD 200.00');
+        expect(toasts[2].message).toContain('USD 200.00 pending human review');
+        expect(toasts[2].message).not.toContain('partial');
+
+        // Case 4: [null, 200] -> BOTH panel AND ShowToastEvent MUST disclose partial subtotal!
         getInvoiceDiscrepancies.emit([unqRow, quantRow]);
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="total-disputed-usd"]').textContent).toBe(
@@ -640,5 +701,46 @@ describe('c-invoice-dispute-auditor', () => {
         expect(element.shadowRoot.querySelector('[data-testid="dispute-packet-panel"]').textContent).toContain(
             'USD 200.00 (partial; 1 unquantified)'
         );
+        expect(toasts[3].message).toContain('USD 200.00 (partial; 1 unquantified)');
+
+        // Case 5 (MW-20 REV-0012): Un-netted PERIOD_INVOICE_RECONCILIATION co-present with same-period row detail MUST NOT double-count (USD 200, NEVER USD 400)!
+        const unnettedControl = {
+            id: 'a01000000000101AAA',
+            name: 'DISC-CTRL-003',
+            auditPeriod: '2026-03',
+            discrepancyType: 'RATE_CARD_MISMATCH',
+            severity: 'MEDIUM',
+            status: 'DETECTED',
+            resourceApiName: 'PERIOD_INVOICE_RECONCILIATION',
+            departmentCostCenter: 'UNATTRIBUTED',
+            contractedCredits: 160000,
+            billedCredits: 200000,
+            varianceCredits: 40000,
+            disputedAmountUsd: 200,
+            orderFormReference: 'OF-2026-MW20',
+            evidenceHash: '3333cccc',
+            evidenceSummary: 'Possible variance pending human review — period control total: period billed credits (200000) exceeded Order Form baseline (160000) by 40000 credits.'
+        };
+        getInvoiceDiscrepancies.emit([quantRow, unnettedControl]);
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-disputed-usd"]').textContent).toBe(
+            'USD 200.00 (excludes 1 control total)'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="total-variance-credits"]').textContent).toBe(
+            '40,000 cr (excludes 1 control total)'
+        );
+
+        // Case 6 (MW-20 REV-0012): Netted residual PERIOD_INVOICE_RECONCILIATION adds cleanly (USD 200 + USD 150 = USD 350.00)
+        const nettedResidual = {
+            ...unnettedControl,
+            id: 'a01000000000102AAA',
+            varianceCredits: 30000,
+            disputedAmountUsd: 150,
+            evidenceSummary: 'Possible variance pending human review — net unexplained residual after row-level reconciliation: 30000 net unexplained residual credits.'
+        };
+        getInvoiceDiscrepancies.emit([quantRow, nettedResidual]);
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-disputed-usd"]').textContent).toBe('USD 350.00');
+        expect(element.shadowRoot.querySelector('[data-testid="total-variance-credits"]').textContent).toBe('70,000 cr');
     });
 });

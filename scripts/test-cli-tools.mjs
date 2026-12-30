@@ -1470,7 +1470,7 @@ try {
             .replace(/^#!.*\r?\n/, '')
             .replace(/^import\s+.*?;\s*$/gm, '')
             .replace(/fileURLToPath\(import\.meta\.url\)/g, JSON.stringify(SCANNER))
-            .replace(/main\(\)\.catch\([\s\S]*?\);\s*$/, '\n;globalThis.__exports = { scanLiveOrg, analyzeInventory, loadRateCard };\n');
+            .replace(/main\(\)\.catch\([\s\S]*?\);\s*$/, '\n;globalThis.__exports = { scanLocalProject, scanLiveOrg, analyzeInventory, loadRateCard };\n');
         let mockedQueryHandler = () => ({ ok: true, records: [] });
         const vmCtx = vm.createContext({
             fs, path, os, process, console, URL, Math, Date, JSON, Number, String, Boolean, Array, Object, RegExp, Map, Set, Error, Intl,
@@ -1586,6 +1586,161 @@ try {
         assert.equal(liveUnkAnalysis.totalMonthlyCredits, null, 'scanLiveOrg single unknown-mode stream total credits must be null (FIN-003/FIN-005 unpriced gaps must not count as quantified)');
         assert.equal(liveUnkAnalysis.totalMonthlyMarginalCashUsd, null, 'scanLiveOrg single unknown-mode stream total USD must be null (NEVER USD 0 partial)');
         assert.equal(liveUnkAnalysis.totalsPartial, false, 'scanLiveOrg single unknown-mode stream totalsPartial must be false');
+
+        // MW-16 REV-0012 regressions: Missing or invalid <refreshFrequency> with <refreshMode>REPLACE</refreshMode>
+        // MUST NEVER yield 0 runs / PASS / 1 RESOLVED / -USD 1,296 savings; must yield null delta, WARN, 0 RESOLVED in BOTH directions,
+        // while real file deletion STILL yields negative savings (-USD 1,296) and 1 RESOLVED!
+        const dsMissingFreqReplaceDir = makeCustomDsDir('missing-freq-replace', '', '<refreshMode>REPLACE</refreshMode>');
+        const dsInvalidFreqReplaceDir = makeCustomDsDir('invalid-freq-replace', '<refreshFrequency>CUSTOM_CRON</refreshFrequency>', '<refreshMode>REPLACE</refreshMode>');
+        const emptyDeletedAfterDir = path.join(tmpBase, 'mw16-rev12-deleted-after');
+        fs.mkdirSync(emptyDeletedAfterDir, { recursive: true });
+
+        // (A) HOURLY REPLACE -> missing <refreshFrequency> + REPLACE (exact REV-0012 repro!)
+        const mfAJson = path.join(tmpBase, 'mw16-rev12-hourly-to-missing-freq.json');
+        const mfAEnf = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', dsHourlyReplaceDir, '--after-dir', dsMissingFreqReplaceDir, '--rate-card', ds360File, '--mode', 'enforce', '--strict', '--json', mfAJson],
+            { encoding: 'utf8' }
+        );
+        const mfARep = JSON.parse(fs.readFileSync(mfAJson, 'utf8'));
+        assert.equal(mfARep.summary.netMonthlyDeltaCredits, null, 'HOURLY REPLACE -> missing freq delta must be null (NEVER -259,200)');
+        assert.equal(mfARep.summary.netMonthlyMarginalCashDeltaUsd, null, 'HOURLY REPLACE -> missing freq USD must be null (NEVER -USD 1,296)');
+        assert.equal(mfARep.summary.resolvedFindingsCount, 0, 'Missing freq must NEVER mark finding RESOLVED');
+        assert.equal(mfARep.summary.verdict, 'WARN', 'HOURLY REPLACE -> missing freq verdict must be WARN (NEVER PASS)');
+        assert.equal(mfARep.summary.hasUnquantifiedFindings, true);
+        assert.equal(mfAEnf.status, 1, '--mode enforce --strict must exit 1 on missing freq WARN');
+
+        // (B) Reverse: missing <refreshFrequency> + REPLACE -> HOURLY REPLACE
+        const mfBJson = path.join(tmpBase, 'mw16-rev12-missing-freq-to-hourly.json');
+        const mfBEnf = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', dsMissingFreqReplaceDir, '--after-dir', dsHourlyReplaceDir, '--rate-card', ds360File, '--mode', 'enforce', '--json', mfBJson],
+            { encoding: 'utf8' }
+        );
+        const mfBRep = JSON.parse(fs.readFileSync(mfBJson, 'utf8'));
+        assert.equal(mfBRep.summary.netMonthlyDeltaCredits, null, 'missing freq -> HOURLY REPLACE delta must be null');
+        assert.equal(mfBRep.summary.verdict, 'BLOCK', 'missing freq -> HOURLY REPLACE must preserve final BLOCK verdict');
+        assert.equal(mfBRep.summary.blockCount, 1);
+        assert.equal(mfBRep.summary.hasUnquantifiedFindings, true);
+        assert.equal(mfBEnf.status, 1, '--mode enforce must exit 1 on missing freq -> HOURLY REPLACE BLOCK');
+
+        // (C) Invalid <refreshFrequency>CUSTOM_CRON</refreshFrequency> + REPLACE
+        const mfCJson = path.join(tmpBase, 'mw16-rev12-hourly-to-invalid-freq.json');
+        spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', dsHourlyReplaceDir, '--after-dir', dsInvalidFreqReplaceDir, '--rate-card', ds360File, '--json', mfCJson],
+            { encoding: 'utf8' }
+        );
+        const mfCRep = JSON.parse(fs.readFileSync(mfCJson, 'utf8'));
+        assert.equal(mfCRep.summary.netMonthlyDeltaCredits, null, 'HOURLY REPLACE -> invalid freq delta must be null');
+        assert.equal(mfCRep.summary.resolvedFindingsCount, 0, 'Invalid freq must NEVER mark finding RESOLVED');
+        assert.equal(mfCRep.summary.verdict, 'WARN');
+
+        // (D) Real file deletion control (HOURLY REPLACE deleted -> MUST still preserve -USD 1,296 savings & 1 RESOLVED!)
+        const mfDelJson = path.join(tmpBase, 'mw16-rev12-hourly-deleted.json');
+        const mfDelRes = spawnSync(
+            process.execPath,
+            [CREDIT_DIFF, '--before-dir', dsHourlyReplaceDir, '--after-dir', emptyDeletedAfterDir, '--rate-card', ds360File, '--mode', 'enforce', '--strict', '--json', mfDelJson],
+            { encoding: 'utf8' }
+        );
+        const mfDelRep = JSON.parse(fs.readFileSync(mfDelJson, 'utf8'));
+        assert.equal(mfDelRes.status, 0, 'Real file deletion must pass cleanly');
+        assert.equal(mfDelRep.summary.verdict, 'PASS');
+        assert.equal(mfDelRep.summary.resolvedFindingsCount, 1, 'Real file deletion must report 1 RESOLVED');
+        assert.equal(mfDelRep.summary.netMonthlyDeltaCredits, -259200, 'Real file deletion must report -259,200 cr');
+        assert.equal(mfDelRep.summary.netMonthlyMarginalCashDeltaUsd, -1296, 'Real file deletion must report -USD 1,296');
+
+        // MW-17 REV-0012 FULL 51-COMBINATION PARITY MATRIX (17 frequency strings x 3 modes: UPSERT 3cr, REPLACE 360cr, missing)
+        // Verified identically across Local Scanner, VM scanLiveOrg, and CI Credit-Diff (ZERO synonym or local/live drift)!
+        const rc51File = path.join(tmpBase, 'rc-mw17-51combo.json');
+        fs.writeFileSync(
+            rc51File,
+            JSON.stringify({ ...nullParityBase, datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 3 }),
+            'utf8'
+        );
+        const rc51Loaded = vmLoadRateCard(rc51File);
+        const canonicalFreqGroups = [
+            { canonical: 'REAL_TIME', aliases: ['REALTIME', 'REAL_TIME'], aggressive: true },
+            { canonical: 'EVERY_5_MINUTES', aliases: ['5_MIN', 'EVERY_5_MINUTES', 'FIVE_MINUTES'], aggressive: true },
+            { canonical: 'EVERY_15_MINUTES', aliases: ['15_MIN', 'EVERY_15_MINUTES', 'FIFTEEN_MINUTES'], aggressive: true },
+            { canonical: 'EVERY_30_MINUTES', aliases: ['30_MIN', 'EVERY_30_MINUTES', 'THIRTY_MINUTES'], aggressive: true },
+            { canonical: 'HOURLY', aliases: ['HOURLY', 'EVERY_HOUR', 'ONE_HOUR'], aggressive: true },
+            { canonical: 'DAILY', aliases: ['DAILY', 'EVERY_DAY'], aggressive: false },
+            { canonical: 'WEEKLY', aliases: ['WEEKLY'], aggressive: false }
+        ];
+        const modes51 = ['UPSERT', 'REPLACE', null];
+        let totalCombosChecked = 0;
+
+        for (const group of canonicalFreqGroups) {
+            for (const modeVal of modes51) {
+                const baselineKey = `${group.canonical}|${modeVal || 'MISSING'}`;
+                let baselineLocalUsd;
+                let baselineLiveUsd;
+                let baselineDiffCredits;
+                let baselineDiffVerdict;
+
+                for (let idx = 0; idx < group.aliases.length; idx += 1) {
+                    const alias = group.aliases[idx];
+                    totalCombosChecked += 1;
+                    const cDir = makeCustomDsDir(
+                        `c51-${alias}-${modeVal || 'none'}`.toLowerCase(),
+                        `<refreshFrequency>${alias}</refreshFrequency>`,
+                        modeVal ? `<refreshMode>${modeVal}</refreshMode>` : ''
+                    );
+                    // 1) Local Scanner via VM scanLocalProject (exact CLI parser & analyzer)
+                    const locAnalysis = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject ? vmCtx.__exports.scanLocalProject(cDir) : null, rc51Loaded);
+                    // 2) Live Org Scanner via VM scanLiveOrg
+                    mockedQueryHandler = (soql) => {
+                        if (soql.includes('FROM DataStream')) {
+                            return { ok: true, records: [{ Id: 'ds51', Name: 'Aggressive_Stream', RefreshFrequency: alias, RefreshMode: modeVal, Status: 'Active' }] };
+                        }
+                        return { ok: true, records: [] };
+                    };
+                    const liveAnalysis = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), rc51Loaded);
+                    // 3) CI Credit-Diff
+                    const d51Json = path.join(tmpBase, `c51-diff-${alias}-${modeVal || 'none'}.json`);
+                    spawnSync(process.execPath, [CREDIT_DIFF, '--dir', cDir, '--rate-card', rc51File, '--json', d51Json], { encoding: 'utf8' });
+                    const d51Rep = JSON.parse(fs.readFileSync(d51Json, 'utf8'));
+
+                    // Exact local === live parity on EVERY SINGLE ONE of the 51 combos!
+                    assert.equal(
+                        locAnalysis.totalMonthlyMarginalCashUsd,
+                        liveAnalysis.totalMonthlyMarginalCashUsd,
+                        `51-combo local vs live mismatch for ${alias}/${modeVal || 'MISSING'}`
+                    );
+                    // Expected scanner values by mode & aggressiveness
+                    if (modeVal === 'REPLACE') {
+                        assert.equal(locAnalysis.totalMonthlyMarginalCashUsd, 1800, `${alias}/REPLACE scanner must equal USD 1,800`);
+                    } else if (modeVal === 'UPSERT') {
+                        assert.equal(
+                            locAnalysis.totalMonthlyMarginalCashUsd,
+                            group.aggressive ? 15 : 0,
+                            `${alias}/UPSERT scanner must equal ${group.aggressive ? 'USD 15' : 'USD 0'}`
+                        );
+                    } else {
+                        assert.equal(
+                            locAnalysis.totalMonthlyMarginalCashUsd,
+                            group.aggressive ? null : 0,
+                            `${alias}/MISSING scanner must equal ${group.aggressive ? 'null' : 'USD 0'}`
+                        );
+                    }
+
+                    // Exact synonym equivalence across ALL aliases in this canonical bucket (Local, Live, and CI Diff)
+                    if (idx === 0) {
+                        baselineLocalUsd = locAnalysis.totalMonthlyMarginalCashUsd;
+                        baselineLiveUsd = liveAnalysis.totalMonthlyMarginalCashUsd;
+                        baselineDiffCredits = d51Rep.summary.netMonthlyDeltaCredits;
+                        baselineDiffVerdict = d51Rep.summary.verdict;
+                    } else {
+                        assert.equal(locAnalysis.totalMonthlyMarginalCashUsd, baselineLocalUsd, `Synonym local drift: ${alias} vs ${baselineKey}`);
+                        assert.equal(liveAnalysis.totalMonthlyMarginalCashUsd, baselineLiveUsd, `Synonym live drift: ${alias} vs ${baselineKey}`);
+                        assert.equal(d51Rep.summary.netMonthlyDeltaCredits, baselineDiffCredits, `Synonym diff credits drift: ${alias} vs ${baselineKey}`);
+                        assert.equal(d51Rep.summary.verdict, baselineDiffVerdict, `Synonym diff verdict drift: ${alias} vs ${baselineKey}`);
+                    }
+                }
+            }
+        }
+        assert.equal(totalCombosChecked, 51, 'All 17 frequencies x 3 modes = 51 combinations must be verified');
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

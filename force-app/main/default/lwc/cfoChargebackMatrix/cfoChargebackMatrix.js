@@ -167,11 +167,79 @@ export default class CfoChargebackMatrix extends LightningElement {
         return `${cr} Flex Credits (${usd}) lacked Department Cost Center metadata and are aggregated under UNATTRIBUTED (never coerced to zero).`;
     }
 
+    get actionCoverageStats() {
+        const rows = this.normalizedRows;
+        if (rows.length > 0) {
+            let measuredActions = 0;
+            let measuredCostUsd = 0;
+            let measuredRowCount = 0;
+            let unmeasuredRowCount = 0;
+            let hasAnyNonNullActions = false;
+            for (const row of rows) {
+                if (row.actions !== null && Number.isFinite(row.actions)) {
+                    hasAnyNonNullActions = true;
+                    if (row.actions > 0) {
+                        measuredActions += row.actions;
+                        measuredCostUsd += row.costUsd;
+                        measuredRowCount += 1;
+                    } else {
+                        unmeasuredRowCount += 1;
+                    }
+                } else {
+                    unmeasuredRowCount += 1;
+                }
+            }
+            return {
+                totalRows: rows.length,
+                measuredRowCount,
+                unmeasuredRowCount,
+                hasAnyNonNullActions,
+                measuredActions,
+                measuredCostUsd
+            };
+        }
+        const rawActions = this.matrix?.totalActions;
+        const hasAnyNonNullActions =
+            rawActions !== null &&
+            rawActions !== undefined &&
+            rawActions !== '' &&
+            Number.isFinite(Number(rawActions));
+        const measuredActions = hasAnyNonNullActions ? Number(rawActions) : 0;
+        const hasDtoCounts =
+            this.matrix?.measuredActionRowCount !== undefined ||
+            this.matrix?.unmeasuredActionRowCount !== undefined;
+        const measuredRowCount = hasDtoCounts
+            ? Number(this.matrix?.measuredActionRowCount || 0)
+            : measuredActions > 0
+              ? 1
+              : 0;
+        const unmeasuredRowCount = hasDtoCounts ? Number(this.matrix?.unmeasuredActionRowCount || 0) : 0;
+        const measuredCostUsd =
+            this.matrix?.measuredActionsCostUsd !== null &&
+            this.matrix?.measuredActionsCostUsd !== undefined &&
+            Number.isFinite(Number(this.matrix.measuredActionsCostUsd))
+                ? Number(this.matrix.measuredActionsCostUsd)
+                : Number(this.matrix?.totalAllocatedCostUsd || 0);
+        return {
+            totalRows: measuredRowCount + unmeasuredRowCount,
+            measuredRowCount,
+            unmeasuredRowCount,
+            hasAnyNonNullActions,
+            measuredActions,
+            measuredCostUsd
+        };
+    }
+
     get formattedUnitCostPer1kActions() {
-        const actions = Number(this.matrix?.totalActions || 0);
-        const cost = Number(this.matrix?.totalAllocatedCostUsd || 0);
-        if (actions <= 0) return 'USD 0.00 / 1k';
-        return `${formatUsd((cost / actions) * 1000)} / 1k`;
+        const stats = this.actionCoverageStats;
+        if (!stats.hasAnyNonNullActions || stats.measuredActions <= 0) {
+            return 'N/A';
+        }
+        const unitCost = `${formatUsd((stats.measuredCostUsd / stats.measuredActions) * 1000)} / 1k`;
+        if (stats.unmeasuredRowCount > 0 && stats.totalRows > 0) {
+            return `${unitCost} (partial: ${stats.measuredRowCount}/${stats.totalRows} rows measured)`;
+        }
+        return unitCost;
     }
 
     get isBusy() {
@@ -191,9 +259,13 @@ export default class CfoChargebackMatrix extends LightningElement {
     }
 
     get formattedTotalActions() {
-        const val = this.matrix?.totalActions;
-        if (val === null || val === undefined || val === '') return 'N/A';
-        return formatNumber(val, 0);
+        const stats = this.actionCoverageStats;
+        if (!stats.hasAnyNonNullActions) return 'N/A';
+        const base = formatNumber(stats.measuredActions, 0);
+        if (stats.unmeasuredRowCount > 0 && stats.measuredRowCount > 0 && stats.totalRows > 0) {
+            return `${base} (partial: ${stats.measuredRowCount}/${stats.totalRows} rows)`;
+        }
+        return base;
     }
 
     get formattedTotalBudgetUsd() {

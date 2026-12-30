@@ -9,8 +9,14 @@ public with sharing class FinOpsChargebackMatrixDto {
     @AuraEnabled public String billingPeriodStart { get; set; }
     /** @description Exclusive FOCUS 1.0 UTC end timestamp (first day of next month). */
     @AuraEnabled public String billingPeriodEnd { get; set; }
-    /** @description Total agent actions across all chargeback rows. */
+    /** @description Total agent actions across all chargeback rows (null when no rows have measured actions). */
     @AuraEnabled public Decimal totalActions { get; set; }
+    /** @description Allocated USD cost strictly across rows with positive measured action counts (MW-18). */
+    @AuraEnabled public Decimal measuredActionsCostUsd { get; set; }
+    /** @description Count of chargeback rows with positive measured action counts (MW-18). */
+    @AuraEnabled public Integer measuredActionRowCount { get; set; }
+    /** @description Count of chargeback rows missing measured action counts or zero denominator (MW-18). */
+    @AuraEnabled public Integer unmeasuredActionRowCount { get; set; }
     /** @description Total Flex Credits across all chargeback rows. */
     @AuraEnabled public Decimal totalFlexCredits { get; set; }
     /** @description Total allocated USD spend across all chargeback rows. */

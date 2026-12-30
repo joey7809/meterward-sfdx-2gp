@@ -427,15 +427,17 @@ describe('c-cfo-chargeback-matrix', () => {
         }
     });
 
-    it('MW-18 REV-0011 regression: renders N/A when totalActions is null instead of conflating with measured 0', async () => {
+    it('MW-18 REV-0011 & REV-0012 regression: renders N/A when totalActions is null/0 (never USD 0.00 / 1k) and computes partial measured unit cost for mixed rows', async () => {
         const element = createElement('c-cfo-chargeback-matrix', {
             is: CfoChargebackMatrix
         });
         document.body.appendChild(element);
 
+        // 1. All-null actions (USD 500, totalActions: null) -> N/A actions AND Unit Cost: N/A (NEVER USD 0.00 / 1k!)
         getChargebackMatrix.emit({
             ...MOCK_MATRIX,
             totalActions: null,
+            totalAllocatedCostUsd: 500,
             rows: [
                 {
                     id: 'row-unmeasured',
@@ -443,15 +445,111 @@ describe('c-cfo-chargeback-matrix', () => {
                     businessUnit: 'Unattributed (Pending Allocation)',
                     botApiName: 'Agentforce_Service_Agent',
                     totalActions: null,
-                    totalFlexCredits: 160000,
-                    allocatedCostUsd: 800,
+                    totalFlexCredits: 100000,
+                    allocatedCostUsd: 500,
                     budgetUsd: 1000,
-                    varianceUsd: -200
+                    varianceUsd: -500
                 }
             ]
         });
         await flushPromises();
 
-        expect(element.shadowRoot.textContent).toContain('N/A');
+        const tileNull = element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent;
+        expect(tileNull).toContain('N/A actions');
+        expect(tileNull).toContain('Unit Cost: N/A');
+        expect(tileNull).not.toContain('USD 0.00 / 1k');
+
+        // 2. Mixed rows: Row 1 (10,000 actions, USD 250) + Row 2 (null actions, USD 250) = USD 500 total
+        //    MUST compute unit cost strictly over measured subset: USD 25.00 / 1k (partial: 1/2 rows measured) — NEVER USD 50.00 / 1k!
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: 10000,
+            totalAllocatedCostUsd: 500,
+            measuredActionsCostUsd: 250,
+            measuredActionRowCount: 1,
+            unmeasuredActionRowCount: 1,
+            rows: [
+                {
+                    id: 'row-measured',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    totalActions: 10000,
+                    totalFlexCredits: 50000,
+                    allocatedCostUsd: 250,
+                    budgetUsd: 500,
+                    varianceUsd: -250
+                },
+                {
+                    id: 'row-null-actions',
+                    departmentCostCenter: 'UNATTRIBUTED',
+                    businessUnit: 'Unattributed (Pending Allocation)',
+                    botApiName: 'Agentforce_Legacy_Agent',
+                    totalActions: null,
+                    totalFlexCredits: 50000,
+                    allocatedCostUsd: 250,
+                    budgetUsd: 500,
+                    varianceUsd: -250
+                }
+            ]
+        });
+        await flushPromises();
+
+        const tileMixed = element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent;
+        expect(tileMixed).toContain('10,000 (partial: 1/2 rows) actions');
+        expect(tileMixed).toContain('Unit Cost: USD 25.00 / 1k (partial: 1/2 rows measured)');
+        expect(tileMixed).not.toContain('USD 50.00 / 1k');
+
+        // 3. Fully measured control: USD 500 / 10,000 actions -> exact USD 50.00 / 1k without partial suffix
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: 10000,
+            totalAllocatedCostUsd: 500,
+            rows: [
+                {
+                    id: 'row-full-measured',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    totalActions: 10000,
+                    totalFlexCredits: 100000,
+                    allocatedCostUsd: 500,
+                    budgetUsd: 500,
+                    varianceUsd: 0
+                }
+            ]
+        });
+        await flushPromises();
+
+        const tileFull = element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent;
+        expect(tileFull).toContain('10,000 actions');
+        expect(tileFull).toContain('Unit Cost: USD 50.00 / 1k');
+        expect(tileFull).not.toContain('partial:');
+
+        // 4. DTO fallback (empty rows array) carrying partial counts + zero-denominator fallback
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: 10000,
+            totalAllocatedCostUsd: 500,
+            measuredActionsCostUsd: 250,
+            measuredActionRowCount: 1,
+            unmeasuredActionRowCount: 1,
+            rows: []
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
+            'Unit Cost: USD 25.00 / 1k (partial: 1/2 rows measured)'
+        );
+
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: 0,
+            totalAllocatedCostUsd: 500,
+            rows: []
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
+            'Unit Cost: N/A'
+        );
     });
 });

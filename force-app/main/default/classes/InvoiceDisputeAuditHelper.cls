@@ -94,18 +94,40 @@ public with sharing class InvoiceDisputeAuditHelper {
         String auditPeriod,
         InvoiceDisputeAuditService.OrderFormContract contract
     ) {
+        return evaluateInvoiceTotalsVariance(auditPeriod, contract, null);
+    }
+
+    /**
+     * @description Evaluates an invoice-level Order Form credit comparison while netting out
+     *              already-attributed row-level credit variances so period control totals NEVER
+     *              double-count row-level discrepancies in the same period (MW-20 REV-0012).
+     * @param auditPeriod      Billing period formatted YYYY-MM.
+     * @param contract         OrderFormContract containing optional contractedPeriodCredits and billedPeriodCredits.
+     * @param rowDiscrepancies Row-level discrepancies already attributed from DLO telemetry for this period.
+     * @return FinOps_Invoice_Discrepancy__c finding strictly for net unexplained residual credits, else null.
+     */
+    public static FinOps_Invoice_Discrepancy__c evaluateInvoiceTotalsVariance(
+        String auditPeriod,
+        InvoiceDisputeAuditService.OrderFormContract contract,
+        List<FinOps_Invoice_Discrepancy__c> rowDiscrepancies
+    ) {
         if (contract == null || contract.contractedPeriodCredits == null || contract.billedPeriodCredits == null) {
             return null;
         }
-        Decimal varianceCredits = (contract.billedPeriodCredits - contract.contractedPeriodCredits).setScale(4);
-        if (contract.contractedPeriodCredits < 0 || varianceCredits <= 0) {
+        Decimal totalExcessCredits = (contract.billedPeriodCredits - contract.contractedPeriodCredits).setScale(4);
+        if (contract.contractedPeriodCredits < 0 || totalExcessCredits <= 0) {
+            return null;
+        }
+        Decimal attributedRowCredits = sumAttributedRowCredits(rowDiscrepancies);
+        Decimal residualCredits = Math.max(0, totalExcessCredits - attributedRowCredits).setScale(4);
+        if (residualCredits <= 0) {
             return null;
         }
         Decimal rate = positiveOrDefault(
             contract.contractedUsdPerCredit,
             InvoiceDisputeAuditService.DEFAULT_CONTRACT_USD_PER_CREDIT
         );
-        Decimal varianceUsd = (varianceCredits * rate).setScale(2);
+        Decimal varianceUsd = (residualCredits * rate).setScale(2);
 
         InvoiceDisputeEvidenceHelper.DiscrepancyInput input = new InvoiceDisputeEvidenceHelper.DiscrepancyInput();
         input.auditPeriod = auditPeriod;
@@ -113,18 +135,59 @@ public with sharing class InvoiceDisputeAuditHelper {
         input.severity = varianceUsd >= 1000 ? 'HIGH' : 'MEDIUM';
         input.resourceName = 'PERIOD_INVOICE_RECONCILIATION';
         input.costCenter = 'UNATTRIBUTED';
-        input.contractedCredits = contract.contractedPeriodCredits.setScale(4);
+        input.contractedCredits = (contract.contractedPeriodCredits + attributedRowCredits).setScale(4);
         input.billedCredits = contract.billedPeriodCredits.setScale(4);
-        input.varianceCredits = varianceCredits;
+        input.varianceCredits = residualCredits;
         input.disputedUsd = varianceUsd;
         input.orderFormRef = contract.orderFormReference;
         input.sourceRecordIds = new List<String>{ 'INVOICE_TOTAL|' + auditPeriod + '|' + contract.orderFormReference };
-        input.summary = 'Possible variance pending human review: period billed credits ('
-            + contract.billedPeriodCredits.setScale(0) + ') exceeded Order Form baseline ('
-            + contract.contractedPeriodCredits.setScale(0) + ') by ' + varianceCredits.setScale(0)
-            + ' credits at USD ' + rate.setScale(6) + '/credit. Verify invoice credits and adjustments.';
+        input.summary = buildPeriodTotalsSummary(
+            contract,
+            totalExcessCredits,
+            attributedRowCredits,
+            residualCredits,
+            rate
+        );
         input.detectedAt = Datetime.now();
         return InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input);
+    }
+
+    private static Decimal sumAttributedRowCredits(List<FinOps_Invoice_Discrepancy__c> rowDiscrepancies) {
+        Decimal total = 0;
+        if (rowDiscrepancies == null) {
+            return total;
+        }
+        for (FinOps_Invoice_Discrepancy__c rec : rowDiscrepancies) {
+            if (rec != null
+                && !'PERIOD_INVOICE_RECONCILIATION'.equals(rec.Resource_Api_Name__c)
+                && rec.Variance_Credits__c != null
+                && rec.Variance_Credits__c > 0) {
+                total += rec.Variance_Credits__c;
+            }
+        }
+        return total.setScale(4);
+    }
+
+    private static String buildPeriodTotalsSummary(
+        InvoiceDisputeAuditService.OrderFormContract contract,
+        Decimal totalExcessCredits,
+        Decimal attributedRowCredits,
+        Decimal residualCredits,
+        Decimal rate
+    ) {
+        if (attributedRowCredits > 0) {
+            return 'Possible variance pending human review — net unexplained residual after row-level reconciliation: '
+                + 'period billed credits (' + contract.billedPeriodCredits.setScale(0) + ') exceeded Order Form baseline ('
+                + contract.contractedPeriodCredits.setScale(0) + ') by ' + totalExcessCredits.setScale(0)
+                + ' total excess credits; ' + attributedRowCredits.setScale(0)
+                + ' credits are already attributed to row-level findings, leaving ' + residualCredits.setScale(0)
+                + ' net unexplained residual credits at USD ' + rate.setScale(6)
+                + '/credit. Verify invoice credits and adjustments.';
+        }
+        return 'Possible variance pending human review — period control total: period billed credits ('
+            + contract.billedPeriodCredits.setScale(0) + ') exceeded Order Form baseline ('
+            + contract.contractedPeriodCredits.setScale(0) + ') by ' + residualCredits.setScale(0)
+            + ' credits at USD ' + rate.setScale(6) + '/credit. Verify invoice credits and adjustments.';
     }
 
     private static ContractRates resolveContractRates(InvoiceDisputeAuditService.OrderFormContract contract) {
@@ -187,16 +250,20 @@ public with sharing class InvoiceDisputeAuditHelper {
             return;
         }
         Decimal overchargeUsd = (m.billedCredits * (m.billedRate - ctx.rates.usdPerCredit)).setScale(2);
-        Decimal excessCredits = (overchargeUsd / ctx.rates.usdPerCredit).setScale(4);
+        Decimal equivalentCreditsAtContractRate = (overchargeUsd / ctx.rates.usdPerCredit).setScale(4);
         InvoiceDisputeEvidenceHelper.DiscrepancyInput input = initRowInput(m, ctx, 'DATA360_REGRESSION');
         input.severity = overchargeUsd >= 1000 ? 'CRITICAL' : 'HIGH';
-        input.contractedCredits = m.billedCredits;
-        input.billedCredits = m.billedCredits + excessCredits;
-        input.varianceCredits = excessCredits;
+        // MW-20 REV-0012: Preserve exact measured billed credits; record monetary unit-price overcharge separately (0 credit quantity variance).
+        input.contractedCredits = m.billedCredits.setScale(4);
+        input.billedCredits = m.billedCredits.setScale(4);
+        input.varianceCredits = 0;
         input.disputedUsd = overchargeUsd;
-        input.summary = 'Possible variance pending human review — unit rate deviation: telemetry rate USD '
-            + m.billedRate.setScale(6) + '/credit vs Order Form baseline USD ' + ctx.rates.usdPerCredit.setScale(6)
-            + '/credit on ' + m.row.eventDate + ' (' + m.billedCredits.setScale(0) + ' credits).';
+        input.summary = 'Possible variance pending human review — monetary unit-rate deviation (0 credit quantity variance): '
+            + 'telemetry rate USD ' + m.billedRate.setScale(6) + '/credit vs Order Form baseline USD '
+            + ctx.rates.usdPerCredit.setScale(6) + '/credit on ' + m.row.eventDate + ' across '
+            + m.billedCredits.setScale(0) + ' measured billed credits (monetary overcharge USD '
+            + overchargeUsd.setScale(2) + '; reference credit-equivalent at contract rate: '
+            + equivalentCreditsAtContractRate.setScale(0) + ' credits).';
         ctx.discrepancies.add(InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input));
     }
 

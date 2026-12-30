@@ -70,6 +70,9 @@ public with sharing class InvoiceDisputeEvidenceHelper {
         public Decimal totalDisputedUsd = 0;
         public Integer quantifiedCount = 0;
         public Integer unquantifiedCount = 0;
+        public Integer separatedControlTotalCount = 0;
+        public Decimal separatedControlTotalReferenceUsd = 0;
+        public Set<String> rowDetailPeriods = new Set<String>();
         public List<String> sourceRecordIds = new List<String>();
         public List<String> canonicalLineTokens = new List<String>();
         public List<String> mdLines = new List<String>();
@@ -187,6 +190,7 @@ public with sharing class InvoiceDisputeEvidenceHelper {
         List<FinOps_Invoice_Discrepancy__c> sortedRecords = sortDiscrepanciesDeterministically(readableRecords);
 
         PacketAccumulator acc = new PacketAccumulator();
+        acc.rowDetailPeriods = collectRowDetailPeriods(sortedRecords);
         appendPacketHeader(acc, resolvedOrderRef, generatedIso);
         for (FinOps_Invoice_Discrepancy__c rec : sortedRecords) {
             appendPacketRow(rec, acc);
@@ -245,13 +249,18 @@ public with sharing class InvoiceDisputeEvidenceHelper {
         } else {
             totalLine = '- **Total Estimated Variance Pending Review:** USD ' + acc.totalDisputedUsd.setScale(2);
         }
+        String controlNote = acc.separatedControlTotalCount > 0
+            ? ' | Separated Un-Netted Control Totals: ' + acc.separatedControlTotalCount
+              + ' (reference USD ' + acc.separatedControlTotalReferenceUsd.setScale(2)
+              + ' — excluded from additive row subtotal to prevent double-counting)'
+            : '';
         acc.mdLines.addAll(new List<String>{
             '',
             '## Summary Totals (Pending Human Sign-Off)',
             '- **Packet Id:** `' + packetId + '`',
             '- **Source Record Count:** ' + acc.sourceRecordIds.size()
                 + ' (Quantified: ' + acc.quantifiedCount + ' | Unquantified Pending Evidence: '
-                + acc.unquantifiedCount + ')',
+                + acc.unquantifiedCount + controlNote + ')',
             '- **Source Record IDs:** ' + String.join(acc.sourceRecordIds, ', '),
             totalLine,
             '- **' + INTEGRITY_DIGEST_LABEL + ':** `' + combinedHash + '`'
@@ -295,6 +304,8 @@ public with sharing class InvoiceDisputeEvidenceHelper {
             'sourceRecordCount' => acc.sourceRecordIds.size(),
             'quantifiedCount' => acc.quantifiedCount,
             'unquantifiedCount' => acc.unquantifiedCount,
+            'separatedControlTotalCount' => acc.separatedControlTotalCount,
+            'separatedControlTotalReferenceUsd' => acc.separatedControlTotalReferenceUsd.setScale(2),
             'isPartialSubtotal' => (acc.quantifiedCount > 0 && acc.unquantifiedCount > 0),
             'sourceRecordIds' => acc.sourceRecordIds,
             'totalDisputedUsd' => packet.totalDisputedUsd,
@@ -374,26 +385,87 @@ public with sharing class InvoiceDisputeEvidenceHelper {
         summary.costCenter = defaultText(summary.costCenter, gRow.departmentCostCenter);
     }
 
+    private static Set<String> collectRowDetailPeriods(List<FinOps_Invoice_Discrepancy__c> records) {
+        Set<String> periods = new Set<String>();
+        for (FinOps_Invoice_Discrepancy__c rec : records) {
+            if (rec != null
+                && !'PERIOD_INVOICE_RECONCILIATION'.equals(rec.Resource_Api_Name__c)
+                && String.isNotBlank(rec.Audit_Period__c)
+                && rec.Variance_Credits__c != null
+                && rec.Variance_Credits__c > 0) {
+                periods.add(rec.Audit_Period__c);
+            }
+        }
+        return periods;
+    }
+
+    private static Boolean isSeparatedControlTotal(
+        FinOps_Invoice_Discrepancy__c rec,
+        Set<String> rowDetailPeriods
+    ) {
+        if (!'PERIOD_INVOICE_RECONCILIATION'.equals(rec.Resource_Api_Name__c)) {
+            return false;
+        }
+        if (String.isBlank(rec.Audit_Period__c) || !rowDetailPeriods.contains(rec.Audit_Period__c)) {
+            return false;
+        }
+        String summaryLower = defaultText(rec.Evidence_Summary__c, '').toLowerCase();
+        return !summaryLower.contains('net unexplained residual');
+    }
+
+    private static String classifyVarianceBasis(FinOps_Invoice_Discrepancy__c rec) {
+        if ('PERIOD_INVOICE_RECONCILIATION'.equals(rec.Resource_Api_Name__c)) {
+            String summaryLower = defaultText(rec.Evidence_Summary__c, '').toLowerCase();
+            return summaryLower.contains('net unexplained residual')
+                ? 'PERIOD_NET_RESIDUAL_VARIANCE'
+                : 'PERIOD_CONTROL_TOTAL';
+        }
+        if ('DATA360_REGRESSION'.equals(rec.Discrepancy_Type__c)
+            && rec.Variance_Credits__c != null
+            && rec.Variance_Credits__c == 0
+            && rec.Disputed_Amount_USD__c != null) {
+            return 'MONETARY_UNIT_PRICE_VARIANCE';
+        }
+        return 'CREDIT_QUANTITY_VARIANCE';
+    }
+
     private static void appendPacketRow(FinOps_Invoice_Discrepancy__c rec, PacketAccumulator acc) {
         Boolean isQuantified = (rec.Disputed_Amount_USD__c != null);
-        if (isQuantified) {
+        Boolean separatedControl = isSeparatedControlTotal(rec, acc.rowDetailPeriods);
+        if (separatedControl) {
+            acc.separatedControlTotalCount += 1;
+            if (isQuantified) {
+                acc.separatedControlTotalReferenceUsd += rec.Disputed_Amount_USD__c;
+            }
+        } else if (isQuantified) {
             acc.quantifiedCount += 1;
             acc.totalDisputedUsd += rec.Disputed_Amount_USD__c;
         } else {
             acc.unquantifiedCount += 1;
         }
+        String varianceBasis = classifyVarianceBasis(rec);
         String recordKey = defaultText(String.valueOf(rec.Id), rec.Name);
         acc.sourceRecordIds.add(recordKey);
         String hashVal = computeRecordCanonicalHash(rec, rec.Disputed_Amount_USD__c, recordKey);
         String usdCanonical = isQuantified ? String.valueOf(rec.Disputed_Amount_USD__c.setScale(2)) : 'UNQUANTIFIED';
         acc.canonicalLineTokens.add(recordKey + '|' + defaultText(rec.Audit_Period__c, '') + '|'
             + defaultText(rec.Discrepancy_Type__c, '') + '|' + usdCanonical + '|' + hashVal);
-        String varLabel = rec.Variance_Credits__c == null ? 'Unquantified' : String.valueOf(rec.Variance_Credits__c.setScale(2));
-        String usdLabel = isQuantified ? ('USD ' + rec.Disputed_Amount_USD__c.setScale(2)) : 'Unquantified (N/A)';
+        String varLabel = rec.Variance_Credits__c == null
+            ? 'Unquantified'
+            : ('MONETARY_UNIT_PRICE_VARIANCE'.equals(varianceBasis)
+                ? '0.00 (Rate USD)'
+                : String.valueOf(rec.Variance_Credits__c.setScale(2)));
+        String usdLabel = isQuantified
+            ? ('USD ' + rec.Disputed_Amount_USD__c.setScale(2)
+                + (separatedControl ? ' (Control Total — Excluded)' : ''))
+            : 'Unquantified (N/A)';
         acc.mdLines.add('| ' + defaultText(rec.Name, '') + ' | ' + defaultText(rec.Audit_Period__c, '')
             + ' | ' + defaultText(rec.Discrepancy_Type__c, '') + ' | ' + defaultText(rec.Resource_Api_Name__c, '')
             + ' | ' + varLabel + ' | ' + usdLabel + ' | `' + hashVal.left(16) + '...` |');
-        acc.jsonRows.add(toJsonRow(rec, rec.Disputed_Amount_USD__c, hashVal));
+        Map<String, Object> rowJson = toJsonRow(rec, rec.Disputed_Amount_USD__c, hashVal);
+        rowJson.put('varianceBasis', varianceBasis);
+        rowJson.put('controlTotalExcludedFromAdditiveTotal', separatedControl);
+        acc.jsonRows.add(rowJson);
     }
 
     private static Map<String, Object> toJsonRow(FinOps_Invoice_Discrepancy__c rec, Decimal amount, String hashVal) {
