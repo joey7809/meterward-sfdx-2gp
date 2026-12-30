@@ -354,9 +354,9 @@ public with sharing class InvoiceDisputeEvidenceHelper {
         String recordKey = defaultText(String.valueOf(rec.Id), rec.Name);
         acc.sourceRecordIds.add(recordKey);
         String hashVal = computeRecordCanonicalHash(rec, rec.Disputed_Amount_USD__c, recordKey);
-        String usdToken = isQuantified ? String.valueOf(rec.Disputed_Amount_USD__c.setScale(2)) : 'UNQUANTIFIED';
+        String usdCanonical = isQuantified ? String.valueOf(rec.Disputed_Amount_USD__c.setScale(2)) : 'UNQUANTIFIED';
         acc.canonicalLineTokens.add(recordKey + '|' + defaultText(rec.Audit_Period__c, '') + '|'
-            + defaultText(rec.Discrepancy_Type__c, '') + '|' + usdToken + '|' + hashVal);
+            + defaultText(rec.Discrepancy_Type__c, '') + '|' + usdCanonical + '|' + hashVal);
         String varLabel = rec.Variance_Credits__c == null ? 'Unquantified' : String.valueOf(rec.Variance_Credits__c.setScale(2));
         String usdLabel = isQuantified ? ('USD ' + rec.Disputed_Amount_USD__c.setScale(2)) : 'Unquantified (N/A)';
         acc.mdLines.add('| ' + defaultText(rec.Name, '') + ' | ' + defaultText(rec.Audit_Period__c, '')

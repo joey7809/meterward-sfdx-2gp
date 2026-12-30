@@ -385,17 +385,27 @@ private class CfoChargebackAndAuditTest {
                     'resourceidorapiname__c' => 'Agentforce_SDR_Outbound',
                     'unitsconsumed__c' => 100000,
                     'unittype__c' => 'FLEX_CREDITS',
-                    'environmenttype__c' => 'PRODUCTION',
+                    'environmenttype__c' => 'SANDBOX',
                     'ActionType__c' => 'SIMPLE_TOPIC_FLOW',
                     'TotalActions' => 5000,
                     'UnitPriceUsd' => 0.005,
                     'TriggeredFlow' => true
+                },
+                // Sandbox Data 360 non-Flex-Credit row -> must NOT emit SANDBOX_BILLED_AS_PROD!
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-10T13:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'CRM_Sync_Stream',
+                    'unitsconsumed__c' => 50000,
+                    'unittype__c' => 'DATA_CREDITS',
+                    'UsageCategory__c' => 'DATA360_STREAM',
+                    'environmenttype__c' => 'SANDBOX'
                 }
             };
             List<FinOps_Invoice_Discrepancy__c> cleanFindings =
                 new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(cleanGw))
                     .auditPeriodAgainstOrderForm('2026-03', contract, false);
-            Assert.areEqual(0, cleanFindings.size(), 'Correct sandbox (10k & 1) and cascaded SIMPLE_TOPIC_FLOW (100k) must yield 0 discrepancies.');
+            Assert.areEqual(0, cleanFindings.size(), 'Correct sandbox (10k & 1), cascaded SIMPLE_TOPIC_FLOW (100k), and Sandbox Data 360 must yield 0 discrepancies.');
 
             // 2. Genuine Sandbox discrepancy: 10,000 actions billed 200,000 cr vs 160,000 expected -> exact USD 200.00 (40,000 cr)!
             FinOpsTestDataFactory.MockSqlQueryGateway genuineGw = new FinOpsTestDataFactory.MockSqlQueryGateway();

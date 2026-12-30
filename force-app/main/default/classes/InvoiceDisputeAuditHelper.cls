@@ -186,16 +186,19 @@ public with sharing class InvoiceDisputeAuditHelper {
         if (!String.valueOf(m.row.environmentType).toUpperCase().contains('SANDBOX')) {
             return;
         }
-        Boolean unitOk = isCompatibleFlexCreditUnit(m.row);
+        // Skip rows explicitly classified as non-Flex-Credit (Data 360, CXI, Storage) or non-standard/voice actions.
+        if (!isCompatibleFlexCreditUnit(m.row) || isExplicitNonSandboxActionType(m.row)) {
+            return;
+        }
         Boolean actionOk = isCompatibleSandboxActionType(m.row);
-        if (!m.hasVerifiedActionCount || !unitOk || !actionOk) {
+        if (!m.hasVerifiedActionCount || !actionOk) {
             if (m.billedCredits > 0) {
                 addUnquantifiedReviewItem(
                     m,
                     ctx,
                     'SANDBOX_BILLED_AS_PROD',
                     'Unquantified pending evidence: Sandbox row (' + m.billedCredits.setScale(0)
-                        + ' billed credits) lacks verified action count or compatible Flex Credit action/unit '
+                        + ' billed credits) lacks verified action count or explicit Flex Credit action '
                         + 'classification in DLO SELECT. Variance NOT quantified until TotalActions and ActionType are verified.'
                 );
             }
@@ -290,15 +293,24 @@ public with sharing class InvoiceDisputeAuditHelper {
         return FLEX_UNIT_PATTERN.matcher(u).find() && !NON_FLEX_UNIT_PATTERN.matcher(u).find();
     }
 
+    private static Boolean isExplicitNonSandboxActionType(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+        if (String.isBlank(row.actionType)) {
+            return false;
+        }
+        String a = row.actionType.trim().toUpperCase();
+        return a.contains('SIMPLE')
+            || a.contains('DATA360')
+            || a.contains('CXI')
+            || a.contains('DATA_STREAM')
+            || a.contains('STORAGE');
+    }
+
     private static Boolean isCompatibleSandboxActionType(DigitalWalletTelemetryService.TelemetryUsageRow row) {
         if (String.isBlank(row.actionType)) {
             return false;
         }
         String a = row.actionType.trim().toUpperCase();
-        if (GENERIC_UNIT_ONLY_PATTERN.matcher(a).matches()) {
-            return false;
-        }
-        if (a.contains('DATA360') || a.contains('CXI')) {
+        if (GENERIC_UNIT_ONLY_PATTERN.matcher(a).matches() || isExplicitNonSandboxActionType(row)) {
             return false;
         }
         return SANDBOX_ACTION_PATTERN.matcher(a).find();
