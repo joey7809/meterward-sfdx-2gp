@@ -954,6 +954,18 @@ const AGGRESSIVE_DATASTREAM_FREQUENCIES = new Set([
   'HOURLY'
 ]);
 
+const DATASTREAM_RUNS_PER_MONTH = Object.freeze({
+  REAL_TIME: 43200,
+  EVERY_5_MINUTES: 8640,
+  EVERY_15_MINUTES: 2880,
+  EVERY_30_MINUTES: 1440,
+  HOURLY: 720,
+  DAILY: 30,
+  WEEKLY: 4,
+  MONTHLY: 1,
+  NONE: 0
+});
+
 function normalizeDataStreamFrequency(rawFreq) {
   const f = String(rawFreq || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
   if (!f || f === 'UNKNOWN' || f === 'UNSPECIFIED' || f === 'DEFAULT') {
@@ -2465,86 +2477,152 @@ function analyzeInventory(inv, rateCard) {
   }
   scoreBreakdown.push({ label: 'Digital Wallet Alert Coverage', points: alertPts, max: 20 });
 
-  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights (MW-16 / MW-17 unified schedule & mode classifiers) — max 15 pts
+  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights (MW-16 / MW-17 frequency-driven schedule calendar & separated per-1k reference) — max 15 pts
   const d360Count = inv.aggressiveDataStreams.length + inv.aggressiveCalculatedInsights.length;
   let d360Pts = 0;
   let unquantifiedDataStreamCount = 0;
+  let manualOnDemandDataStreamCount = 0;
   if (d360Count > 0) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
     const classifiedStreams = inv.aggressiveDataStreams.map((d) => {
       const normalizedSchedule = d.normalizedSchedule || normalizeDataStreamFrequency(d.schedule);
       const modeClassification = d.modeClassification || classifyDataStreamRefreshMode(d.mode);
-      const isUnquantified = modeClassification === 'UNKNOWN' || normalizedSchedule === 'UNKNOWN';
+      const isManualNone = normalizedSchedule === 'NONE';
+      const isUnknown = modeClassification === 'UNKNOWN' || normalizedSchedule === 'UNKNOWN';
+      const runsPerMonth =
+        !isUnknown && Object.prototype.hasOwnProperty.call(DATASTREAM_RUNS_PER_MONTH, normalizedSchedule)
+          ? DATASTREAM_RUNS_PER_MONTH[normalizedSchedule]
+          : null;
+      const creditsPerRun = isUnknown
+        ? null
+        : modeClassification === 'FULL_REFRESH'
+          ? dsFullRate
+          : modeClassification === 'INCREMENTAL'
+            ? dsIncRate
+            : null;
+      const scheduledMonthlyCredits =
+        !isUnknown && runsPerMonth !== null && creditsPerRun !== null ? Math.round(runsPerMonth * creditsPerRun) : null;
+      const per1kRunsReferenceCredits =
+        !isUnknown && creditsPerRun !== null ? Math.round(1_000 * creditsPerRun) : null;
       return {
         ...d,
         normalizedSchedule,
         modeClassification,
-        isUnquantified
+        runsPerMonth,
+        isManualNone,
+        isUnknown,
+        isUnquantified: isUnknown || isManualNone,
+        scheduledMonthlyCredits,
+        per1kRunsReferenceCredits
       };
     });
-    const fullRefreshStreams = classifiedStreams.filter((d) => !d.isUnquantified && d.modeClassification === 'FULL_REFRESH');
-    const incStreams = classifiedStreams.filter((d) => !d.isUnquantified && d.modeClassification === 'INCREMENTAL');
-    const unknownStreams = classifiedStreams.filter((d) => d.isUnquantified);
-    unquantifiedDataStreamCount = unknownStreams.length;
-    const quantifiedD360Units =
-      fullRefreshStreams.length + incStreams.length + inv.aggressiveCalculatedInsights.length;
+    const scheduledFullStreams = classifiedStreams.filter(
+      (d) => !d.isUnquantified && d.modeClassification === 'FULL_REFRESH'
+    );
+    const scheduledIncStreams = classifiedStreams.filter(
+      (d) => !d.isUnquantified && d.modeClassification === 'INCREMENTAL'
+    );
+    const manualStreams = classifiedStreams.filter((d) => d.isManualNone && !d.isUnknown);
+    const unknownStreams = classifiedStreams.filter((d) => d.isUnknown);
+    const unquantifiedStreams = classifiedStreams.filter((d) => d.isUnquantified);
+    unquantifiedDataStreamCount = unquantifiedStreams.length;
+    manualOnDemandDataStreamCount = manualStreams.length;
 
-    if (fullRefreshStreams.length > 0) appliedRateCardParams.add('datastreamFullRefreshCreditsPerRun');
-    if (incStreams.length > 0) appliedRateCardParams.add('datastreamIncrementalCreditsPerRun');
+    const quantifiedD360Units =
+      scheduledFullStreams.length + scheduledIncStreams.length + inv.aggressiveCalculatedInsights.length;
+
+    if (scheduledFullStreams.length > 0) appliedRateCardParams.add('datastreamFullRefreshCreditsPerRun');
+    if (scheduledIncStreams.length > 0) appliedRateCardParams.add('datastreamIncrementalCreditsPerRun');
     if (quantifiedD360Units > 0) {
       appliedRateCardParams.add('data360TierModel');
       appliedRateCardParams.add('data360UsdPerCredit');
       appliedRateCardParams.add('marginalCashFactor');
     }
 
-    const isAllUnknownMode = unknownStreams.length > 0 && quantifiedD360Units === 0;
-    const isPartialMode = unknownStreams.length > 0 && quantifiedD360Units > 0;
-    const estMonthlyCredits =
-      hasInvalidQuantities || isAllUnknownMode
-        ? null
-        : Math.round(
-            fullRefreshStreams.length * 1_000 * dsFullRate +
-              incStreams.length * 1_000 * dsIncRate +
-              inv.aggressiveCalculatedInsights.length * 240_000
-          );
+    const scheduledStreamMonthlyCredits = [...scheduledFullStreams, ...scheduledIncStreams].reduce(
+      (sum, s) => sum + (Number(s.scheduledMonthlyCredits) || 0),
+      0
+    );
+    const cxiMonthlyCredits = inv.aggressiveCalculatedInsights.length * 240_000;
+    const per1kRunsRefCreditsList = classifiedStreams
+      .filter((s) => typeof s.per1kRunsReferenceCredits === 'number')
+      .map((s) => s.per1kRunsReferenceCredits);
+    const per1kRunsReferenceCredits =
+      !hasInvalidQuantities && per1kRunsRefCreditsList.length > 0
+        ? per1kRunsRefCreditsList.reduce((sum, n) => sum + n, 0)
+        : null;
+    const per1kRunsReferenceConsumptionUsd =
+      per1kRunsReferenceCredits !== null ? per1kRunsReferenceCredits * d360UnitRate : null;
+    const per1kRunsReferenceUsd =
+      per1kRunsReferenceConsumptionUsd !== null && marginalFactor !== null
+        ? per1kRunsReferenceConsumptionUsd * marginalFactor
+        : null;
+
+    const scheduledMonthlyCreditsTotal = hasInvalidQuantities
+      ? null
+      : scheduledStreamMonthlyCredits + cxiMonthlyCredits;
+    const scheduledMonthlyConsumptionUsd =
+      scheduledMonthlyCreditsTotal !== null ? scheduledMonthlyCreditsTotal * d360UnitRate : null;
+    const scheduledMonthlyMarginalCashUsd =
+      scheduledMonthlyConsumptionUsd !== null && marginalFactor !== null
+        ? scheduledMonthlyConsumptionUsd * marginalFactor
+        : null;
+
+    const isAllManualNone = manualStreams.length > 0 && unknownStreams.length === 0 && quantifiedD360Units === 0;
+    const isAllUnquantified = unquantifiedStreams.length > 0 && quantifiedD360Units === 0;
+    const isPartialMode = unquantifiedStreams.length > 0 && quantifiedD360Units > 0;
+    const estMonthlyCredits = hasInvalidQuantities || isAllUnquantified ? null : scheduledMonthlyCreditsTotal;
     const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * d360UnitRate : null;
     const estMarginalCashUsd =
       estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.5 : null;
     const dsFullLabel = dsFullRate === null ? 'N/A' : String(dsFullRate);
     const dsIncLabel = dsIncRate === null ? 'N/A' : String(dsIncRate);
-    const unknownModeDetail = isAllUnknownMode
-      ? ` ${unknownStreams.length} Data Stream(s) have missing or unrecognized refreshFrequency or refreshMode and are UNQUANTIFIED (NOT verified USD 0) until both schedule and refreshMode are explicitly confirmed.`
-      : isPartialMode
-        ? ` Partial subtotal: ${unknownStreams.length} additional Data Stream(s) with missing or unrecognized refreshFrequency or refreshMode were excluded from totals (unquantified — NOT verified USD 0).`
-        : '';
+    const unquantifiedDetail = isAllManualNone
+      ? ` ${manualStreams.length} Data Stream(s) declare NONE/MANUAL (0 scheduled runs/month -> scheduled monthly credits = 0, scheduled USD = USD 0.00), while manual/on-demand trigger volume is UNKNOWN and therefore UNQUANTIFIED (separate per-1k-runs reference: ${per1kRunsReferenceCredits !== null ? per1kRunsReferenceCredits.toLocaleString('en-US') : 'N/A'} cr / USD ${per1kRunsReferenceUsd !== null ? per1kRunsReferenceUsd.toFixed(2) : 'N/A'} per 1,000 runs).`
+      : isAllUnquantified
+        ? ` ${unquantifiedStreams.length} Data Stream(s) have missing/unrecognized refreshFrequency or refreshMode (or manual NONE schedule with unknown trigger count) and are UNQUANTIFIED (NOT verified USD 0) until schedule and refreshMode are confirmed.`
+        : isPartialMode
+          ? ` Partial subtotal: ${unquantifiedStreams.length} additional Data Stream(s) with unquantified schedule/mode or manual NONE trigger volume were excluded from totals (NOT verified USD 0).`
+          : '';
     findings.push({
       id: 'FIN-004',
       severity: 'P1 HIGH',
       status: 'DETECTED',
       category: 'Data 360 Idle & High-Frequency Schedules',
-      title: `${d360Count} Data Stream(s) / Calculated Insight(s) running aggressive Full-Refresh/Replace, unverified, or sub-hourly/hourly schedules`,
+      title: `${d360Count} Data Stream(s) / Calculated Insight(s) running aggressive Full-Refresh/Replace, unverified, manual, or sub-hourly/hourly schedules`,
       components: [
-        ...classifiedStreams.map(
-          (d) =>
-            `${d.name} [DataStream: ${d.schedule} (${d.normalizedSchedule}) / ${d.mode} -> ${d.modeClassification}]`
+        ...classifiedStreams.map((d) =>
+          d.isManualNone
+            ? `${d.name} [DataStream: ${d.schedule} (NONE — 0 scheduled runs/mo; manual volume unknown) / ${d.mode} -> ${d.modeClassification}]`
+            : `${d.name} [DataStream: ${d.schedule} (${d.normalizedSchedule}, ${d.runsPerMonth !== null ? `${d.runsPerMonth} runs/mo` : 'unknown runs/mo'}) / ${d.mode} -> ${d.modeClassification}]`
         ),
         ...inv.aggressiveCalculatedInsights.map((x) => `${x.name} [CXI: ${x.schedule}]`)
       ],
       evidence:
-        `High-frequency FULL_REFRESH/REPLACE Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk (tier model: ${rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE'}, unit rate: USD ${Number(d360UnitRate).toFixed(4)}/cr, full-refresh/replace rate: ${dsFullLabel} cr/run, incremental rate: ${dsIncLabel} cr/run; CXIs use generic 240,000 cr/mo heuristic when present).` +
-        unknownModeDetail +
+        `Data 360 Data Streams are modeled using each stream's explicit schedule calendar (REAL_TIME=43,200, 5m=8,640, 15m=2,880, 30m=1,440, HOURLY=720, DAILY=30, WEEKLY=4, MONTHLY=1, NONE=0 scheduled runs/month; tier model: ${rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE'}, unit rate: USD ${Number(d360UnitRate).toFixed(4)}/cr, full-refresh/replace rate: ${dsFullLabel} cr/run, incremental rate: ${dsIncLabel} cr/run; separate per-1k-runs reference: ${per1kRunsReferenceCredits !== null ? per1kRunsReferenceCredits.toLocaleString('en-US') : 'N/A'} cr / USD ${per1kRunsReferenceUsd !== null ? per1kRunsReferenceUsd.toFixed(2) : 'N/A'} per 1,000 runs; CXIs use generic 240,000 cr/mo heuristic when present).` +
+        unquantifiedDetail +
         ' Data 360 uses tiered consumption pricing; verify actual billed credits and downstream utilization before quantifying savings.',
       findingType: 'HIGH_FREQUENCY_SCHEDULE_RISK',
       pricingModel: 'TIERED_DATA360_CONSUMPTION',
       data360TierModel: rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE',
-      unquantifiedStreamsCount: unknownStreams.length,
+      scheduleBasis: 'EXPLICIT_SCHEDULE_CALENDAR_720_30_4_1_0',
+      scheduledMonthlyCredits: scheduledMonthlyCreditsTotal,
+      scheduledMonthlyConsumptionValueUsd: scheduledMonthlyConsumptionUsd,
+      scheduledMonthlyMarginalCashUsd,
+      manualOnDemandStreamsCount: manualStreams.length,
+      manualUsageStatus: manualStreams.length > 0 ? 'MANUAL_ON_DEMAND_VOLUME_UNKNOWN' : 'NONE',
+      per1kRunsReferenceCredits,
+      per1kRunsReferenceUsd,
+      unquantifiedStreamsCount: unquantifiedStreams.length,
       partialQuantification: isPartialMode,
-      estimateBasis: isAllUnknownMode
-        ? 'UNQUANTIFIED_UNKNOWN_SCHEDULE_OR_MODE — Verify <refreshFrequency> and <refreshMode> Before Quantifying'
-        : isPartialMode
-          ? `${estimateLabel} (PARTIAL — ${unknownStreams.length} Unquantified Stream(s) Excluded)`
-          : estimateLabel,
+      estimateBasis: isAllManualNone
+        ? 'SCHEDULED_ZERO_MANUAL_VOLUME_UNQUANTIFIED — 0 Scheduled Runs/Mo; Manual/On-Demand Volume Unknown'
+        : isAllUnquantified
+          ? 'UNQUANTIFIED_UNKNOWN_SCHEDULE_OR_MODE — Verify <refreshFrequency> and <refreshMode> Before Quantifying'
+          : isPartialMode
+            ? `${estimateLabel} (PARTIAL — ${unquantifiedStreams.length} Unquantified/Manual Stream(s) Excluded)`
+            : estimateLabel,
       consumptionProven: false,
       estimatedMonthlyCredits: estMonthlyCredits,
       estimatedMonthlyConsumptionValueUsd: estConsumptionUsd,
@@ -2812,10 +2890,15 @@ function analyzeInventory(inv, rateCard) {
   const rateCardUsage = {
     appliedParameters,
     notTriggeredInThisScan,
+    dataStreamScheduleModel:
+      'Monthly DataStream estimates use explicit schedule calendar runs/month (HOURLY=720, DAILY=30, WEEKLY=4, MONTHLY=1, NONE=0 scheduled + manual volume unknown); per-1,000-runs rate is reported separately.',
+    manualOnDemandDataStreamCount,
     genericHeuristicNote:
       inv.aggressiveCalculatedInsights.length > 0
         ? 'Calculated Insights (CXIs) use a generic 240,000 cr/mo baseline independent of DataStream per-run parameters.'
-        : 'All quantified vectors in this scan derive directly from appliedParameters.'
+        : appliedParameters.length === 0 && manualOnDemandDataStreamCount > 0
+          ? 'Unscheduled NONE/MANUAL DataStream(s) have 0 scheduled runs/month and unknown manual volume; monthly totals are unquantified (per-1k-runs reference only).'
+          : 'All quantified monthly vectors in this scan derive directly from appliedParameters and documented schedule frequencies.'
   };
 
   return {

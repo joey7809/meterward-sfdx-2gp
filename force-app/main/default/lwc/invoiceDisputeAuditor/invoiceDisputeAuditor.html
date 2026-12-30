@@ -290,7 +290,14 @@
                                         </div>
                                     </th>
                                     <td>{item.orderFormReference}</td>
-                                    <td>{item.formattedContracted}</td>
+                                    <td>
+                                        <div>{item.formattedContracted}</div>
+                                        <template lwc:if={item.hasAdjustedReconciliationBase}>
+                                            <div class="slds-text-body_small fgd-muted" data-testid="adjusted-base-note">
+                                                {item.formattedAdjustedBaseNote}
+                                            </div>
+                                        </template>
+                                    </td>
                                     <td>{item.formattedBilled}</td>
                                     <td class="fgd-tone-danger">{item.formattedVarianceWithSign}</td>
                                     <td><strong>{item.formattedDisputedUsd}</strong></td>

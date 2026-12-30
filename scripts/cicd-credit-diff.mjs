@@ -1473,6 +1473,18 @@ function normalizeDataStreamFrequency(rawFreq) {
     return 'UNKNOWN';
 }
 
+const DATASTREAM_RUNS_PER_MONTH = Object.freeze({
+    REAL_TIME: 43200,
+    EVERY_5_MINUTES: 8640,
+    EVERY_15_MINUTES: 2880,
+    EVERY_30_MINUTES: 1440,
+    HOURLY: 720,
+    DAILY: 30,
+    WEEKLY: 4,
+    MONTHLY: 1,
+    NONE: 0
+});
+
 function analyzeDataStream(content, relPath, options, rateCard) {
     const findings = [];
     const executable = stripCommentsAndDescriptions(content, 'DataStream');
@@ -1483,89 +1495,118 @@ function analyzeDataStream(content, relPath, options, rateCard) {
     const mode = (modeMatch ? modeMatch[1] : '').trim().toUpperCase();
     const modeClassification = classifyDataStreamRefreshMode(mode);
 
-    const runsPerMonthByFreq = {
-        REAL_TIME: 43200,
-        EVERY_5_MINUTES: 8640,
-        EVERY_15_MINUTES: 2880,
-        EVERY_30_MINUTES: 1440,
-        HOURLY: 720,
-        DAILY: 30,
-        WEEKLY: 4,
-        MONTHLY: 1,
-        NONE: 0
-    };
-
-    const runsPerMonth = runsPerMonthByFreq[freq] || 0;
+    const runsPerMonth = Object.prototype.hasOwnProperty.call(DATASTREAM_RUNS_PER_MONTH, freq)
+        ? DATASTREAM_RUNS_PER_MONTH[freq]
+        : null;
     const isUnknownFreq = freq === 'UNKNOWN';
+    const isManualNone = freq === 'NONE';
     const isAggressiveFreq = AGGRESSIVE_DATASTREAM_FREQUENCIES.has(freq);
     const isFullRefresh = modeClassification === 'FULL_REFRESH';
     const isUnknownMode = modeClassification === 'UNKNOWN';
+    const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
+    const d360Rate = rateCard.DATA_360_USD_PER_CREDIT ?? rateCard.USD_PER_CREDIT;
+    const creditsPerRun = isFullRefresh
+        ? rateCard.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN
+        : modeClassification === 'INCREMENTAL'
+          ? rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN
+          : null;
+    const loc = findLineNumber(executable, /<(?:refreshFrequency|scheduleFrequency|frequency|refreshMode|ingestMode)>/i);
 
-    if (isUnknownFreq || (isAggressiveFreq && (isFullRefresh || isUnknownMode || runsPerMonth >= 1440))) {
-        const loc = findLineNumber(executable, /<(?:refreshFrequency|scheduleFrequency|frequency|refreshMode|ingestMode)>/i);
-        const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
-        const d360Rate = rateCard.DATA_360_USD_PER_CREDIT ?? rateCard.USD_PER_CREDIT;
+    let baseEstimate = null;
 
-        if (isUnknownFreq || isUnknownMode) {
-            const freqLabel = isUnknownFreq ? (rawFreqText || 'MISSING_FREQUENCY') : freq;
-            const modeLabel = isUnknownMode ? (mode || 'MISSING_MODE') : `${mode} -> ${modeClassification}`;
-            const reasonClause =
-                isUnknownFreq && isUnknownMode
-                    ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') and <refreshMode> ('${mode || 'ABSENT'}')`
-                    : isUnknownFreq
-                      ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') alongside <refreshMode> '${mode}' (${modeClassification})`
-                      : `~${formatNumber(runsPerMonth)} runs/month (${freq}) with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}')`;
-            findings.push(
-                buildFinding(rateCard, options.monthlyVolume, {
-                    ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
-                    severity: 'WARN',
-                    line: loc.line,
-                    excerpt: loc.excerpt,
-                    title: `Data 360 DataStream Schedule Unquantified (${freqLabel} / ${modeLabel} — UNQUANTIFIED)`,
-                    detail:
-                        `DataStream has ${reasonClause}. ` +
-                        `Exposure is UNQUANTIFIED (NOT verified USD 0 or resolved savings) until both <refreshFrequency> and <refreshMode> are explicitly valid. ` +
-                        `Data 360 tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}.`,
-                    per1kInvocationsCredits: null,
-                    fixedMonthlyCredits: null,
-                    unitUsdRate: d360Rate,
-                    remediation: `Explicitly declare valid <refreshFrequency> (e.g. DAILY) and <refreshMode>UPSERT</refreshMode> (incremental) rather than omitting or using unrecognized schedule tags.`
-                })
-            );
-        } else {
-            const creditsPerRun = isFullRefresh
-                ? rateCard.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN
-                : rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN;
-            const baselineCredits =
-                !invalidQty && rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN !== null
-                    ? 30 * rateCard.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN
-                    : null;
-            const deltaCredits =
-                !invalidQty && creditsPerRun !== null && baselineCredits !== null
-                    ? Math.max(0, runsPerMonth * creditsPerRun - baselineCredits)
-                    : null;
+    if (isUnknownFreq || isUnknownMode) {
+        const freqLabel = isUnknownFreq ? (rawFreqText || 'MISSING_FREQUENCY') : freq;
+        const modeLabel = isUnknownMode ? (mode || 'MISSING_MODE') : `${mode} -> ${modeClassification}`;
+        const reasonClause =
+            isUnknownFreq && isUnknownMode
+                ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') and <refreshMode> ('${mode || 'ABSENT'}')`
+                : isUnknownFreq
+                  ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') alongside <refreshMode> '${mode}' (${modeClassification})`
+                  : `~${formatNumber(runsPerMonth)} runs/month (${freq}) with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}')`;
+        findings.push(
+            buildFinding(rateCard, options.monthlyVolume, {
+                ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
+                severity: 'WARN',
+                line: loc.line,
+                excerpt: loc.excerpt,
+                title: `Data 360 DataStream Schedule Unquantified (${freqLabel} / ${modeLabel} — UNQUANTIFIED)`,
+                detail:
+                    `DataStream has ${reasonClause}. ` +
+                    `Exposure is UNQUANTIFIED (NOT verified USD 0 or resolved savings) until both <refreshFrequency> and <refreshMode> are explicitly valid. ` +
+                    `Data 360 tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}.`,
+                per1kInvocationsCredits: null,
+                fixedMonthlyCredits: null,
+                unitUsdRate: d360Rate,
+                remediation: `Explicitly declare valid <refreshFrequency> (e.g. DAILY) and <refreshMode>UPSERT</refreshMode> (incremental) rather than omitting or using unrecognized schedule tags.`
+            })
+        );
+    } else if (isManualNone) {
+        // MW-16 / MW-17: NONE has 0 scheduled runs/month while manual/on-demand trigger volume is unknown!
+        const per1kRunCredits = !invalidQty && creditsPerRun !== null ? creditsPerRun * 1000 : null;
+        baseEstimate = {
+            per1kCredits: per1kRunCredits,
+            monthlyCredits: null,
+            scheduledMonthlyCredits: 0,
+            manualUsageUnknown: true
+        };
+        findings.push(
+            buildFinding(rateCard, options.monthlyVolume, {
+                ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
+                severity: 'WARN',
+                line: loc.line,
+                excerpt: loc.excerpt,
+                title: `Manual / On-Demand Data 360 DataStream (${freq} / ${mode} -> ${modeClassification} — 0 Scheduled Runs; Manual Volume Unknown)`,
+                detail:
+                    `DataStream declares <refreshFrequency>${rawFreqText || 'NONE'}</refreshFrequency> (0 scheduled runs/month; scheduled monthly credits = 0), ` +
+                    `but manual/on-demand invocation volume is unmeasured and therefore UNQUANTIFIED (per-1k-runs reference: ${per1kRunCredits !== null ? formatNumber(per1kRunCredits) : 'N/A'} cr / 1,000 runs). ` +
+                    `Data 360 tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}.`,
+                per1kInvocationsCredits: per1kRunCredits,
+                fixedMonthlyCredits: null,
+                unitUsdRate: d360Rate,
+                remediation: `Document expected manual run cadence or verify actual manual executions in TenantEnrichedUsageEvent__dll before assuming zero consumption.`
+            })
+        );
+    } else {
+        // MW-16 REV-0013: ALWAYS compute scheduled monthly consumption for EVERY valid DataStream schedule
+        // (including DAILY/WEEKLY/MONTHLY) so before/after transitions compute true scheduled deltas even when alerts clear!
+        const scheduledMonthlyCredits =
+            !invalidQty && creditsPerRun !== null && runsPerMonth !== null ? runsPerMonth * creditsPerRun : null;
+        const per1kRunCredits = !invalidQty && creditsPerRun !== null ? creditsPerRun * 1000 : null;
+        baseEstimate = {
+            per1kCredits: per1kRunCredits,
+            monthlyCredits: options.monthlyVolume === null ? null : scheduledMonthlyCredits,
+            scheduledMonthlyCredits,
+            manualUsageUnknown: false
+        };
+
+        if (isAggressiveFreq && (isFullRefresh || runsPerMonth >= 1440)) {
             const mf =
                 !invalidQty &&
                 typeof rateCard.MARGINAL_CASH_FACTOR === 'number' &&
                 Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
                     ? rateCard.MARGINAL_CASH_FACTOR
                     : null;
-            const deltaUsd =
-                deltaCredits !== null ? (mf !== null ? deltaCredits * d360Rate * mf : deltaCredits * d360Rate) : null;
+            const modeledUsd =
+                scheduledMonthlyCredits !== null
+                    ? mf !== null
+                        ? scheduledMonthlyCredits * d360Rate * mf
+                        : scheduledMonthlyCredits * d360Rate
+                    : null;
 
             findings.push(
                 buildFinding(rateCard, options.monthlyVolume, {
                     ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
-                    severity: isFullRefresh || (deltaUsd !== null && deltaUsd >= 1500) ? 'BLOCK' : 'WARN',
+                    severity: isFullRefresh || (modeledUsd !== null && modeledUsd >= 1500) ? 'BLOCK' : 'WARN',
                     line: loc.line,
                     excerpt: loc.excerpt,
                     title: `Aggressive Data 360 DataStream Schedule (${freq || 'HIGH_FREQ'} / ${mode} -> ${modeClassification})`,
                     detail:
-                        `DataStream executes ~${formatNumber(runsPerMonth)} runs/month` +
+                        `DataStream executes ~${formatNumber(runsPerMonth)} scheduled runs/month` +
                         `${isFullRefresh ? ` using ${mode} (FULL_REFRESH — re-ingesting full dataset every cycle)` : ` using ${mode} (INCREMENTAL)`}. ` +
+                        `Per-1k-runs reference: ${per1kRunCredits !== null ? formatNumber(per1kRunCredits) : 'N/A'} cr / 1,000 runs. ` +
                         `Data 360 uses tiered consumption pricing (tier model: ${rateCard.DATA_360_TIER_MODEL || 'UNSPECIFIED_ILLUSTRATIVE'}); verify row volume and contract tier before finalizing spend estimates.`,
-                    per1kInvocationsCredits: creditsPerRun !== null ? creditsPerRun * 1000 : null,
-                    fixedMonthlyCredits: options.monthlyVolume === null ? null : deltaCredits,
+                    per1kInvocationsCredits: per1kRunCredits,
+                    fixedMonthlyCredits: options.monthlyVolume === null ? null : scheduledMonthlyCredits,
                     unitUsdRate: d360Rate,
                     remediation: `Switch <refreshMode> to UPSERT (incremental watermark) and throttle <refreshFrequency> to DAILY or business-hours scheduling.`
                 })
@@ -1582,7 +1623,8 @@ function analyzeDataStream(content, relPath, options, rateCard) {
         findings,
         false,
         options,
-        rateCard
+        rateCard,
+        baseEstimate
     );
 }
 
@@ -1595,14 +1637,28 @@ function summarizeSingleAnalysis(
     findings,
     isActionBearing,
     options,
-    rateCard
+    rateCard,
+    baseEstimate = null
 ) {
     const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
-    const hasUnquantifiedFindings = findings.some((f) => f.per1kInvocationsCredits === null);
-    const hasQuantifiedFindings = findings.some((f) => typeof f.per1kInvocationsCredits === 'number');
+    const hasUnquantifiedFindings =
+        findings.some((f) => f.per1kInvocationsCredits === null) ||
+        Boolean(baseEstimate && baseEstimate.manualUsageUnknown);
+    const hasQuantifiedFindings =
+        findings.some((f) => typeof f.per1kInvocationsCredits === 'number' && !baseEstimate?.manualUsageUnknown) ||
+        Boolean(baseEstimate && !baseEstimate.manualUsageUnknown && typeof baseEstimate.monthlyCredits === 'number');
     const onlyUnquantified = hasUnquantifiedFindings && !hasQuantifiedFindings;
-    let per1kCredits = invalidQty || onlyUnquantified ? null : 0;
-    let monthlyCredits = invalidQty || onlyUnquantified || options.monthlyVolume === null ? null : 0;
+    let per1kCredits = invalidQty || (onlyUnquantified && !(baseEstimate && typeof baseEstimate.per1kCredits === 'number'))
+        ? null
+        : baseEstimate && typeof baseEstimate.per1kCredits === 'number'
+          ? baseEstimate.per1kCredits
+          : 0;
+    let monthlyCredits =
+        invalidQty || onlyUnquantified || options.monthlyVolume === null || Boolean(baseEstimate && baseEstimate.manualUsageUnknown)
+            ? null
+            : baseEstimate && typeof baseEstimate.monthlyCredits === 'number'
+              ? baseEstimate.monthlyCredits
+              : 0;
     let severity = 'PASS';
 
     for (const f of findings) {
@@ -1649,6 +1705,8 @@ function summarizeSingleAnalysis(
         guardrailProtected,
         findings,
         unitUsdRate: unitRate,
+        scheduledMonthlyCredits: baseEstimate ? baseEstimate.scheduledMonthlyCredits : monthlyCredits,
+        manualUsageUnknown: Boolean(baseEstimate && baseEstimate.manualUsageUnknown),
         per1kInvocationsCredits: per1kCredits,
         per1kInvocationsConsumptionValueUsd: per1kConsumptionUsd,
         per1kInvocationsUsd: per1kUsd,
@@ -1728,11 +1786,12 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
         Number.isFinite(rateCard.MARGINAL_CASH_FACTOR)
             ? rateCard.MARGINAL_CASH_FACTOR
             : null;
+    const roundClean = (n) => (n === null ? null : Math.round(n * 1e6) / 1e6);
     const netMonthlyConsumptionValueDeltaUsd =
-        netMonthlyDeltaCredits !== null ? netMonthlyDeltaCredits * effectiveUnitRate : null;
+        netMonthlyDeltaCredits !== null ? roundClean(netMonthlyDeltaCredits * effectiveUnitRate) : null;
     const netMonthlyMarginalCashDeltaUsd =
         netMonthlyConsumptionValueDeltaUsd !== null && marginalFactor !== null
-            ? netMonthlyConsumptionValueDeltaUsd * marginalFactor
+            ? roundClean(netMonthlyConsumptionValueDeltaUsd * marginalFactor)
             : null;
     const netMonthlyDeltaUsd = netMonthlyMarginalCashDeltaUsd;
 
@@ -1740,9 +1799,9 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
     const per1kAfter = invalidQty ? null : afterAnalysis.per1kInvocationsCredits;
     const per1kNet =
         !invalidQty && per1kBefore !== null && per1kAfter !== null ? per1kAfter - per1kBefore : null;
-    const per1kNetConsumptionUsd = per1kNet !== null ? per1kNet * effectiveUnitRate : null;
+    const per1kNetConsumptionUsd = per1kNet !== null ? roundClean(per1kNet * effectiveUnitRate) : null;
     const per1kNetUsd =
-        per1kNetConsumptionUsd !== null && marginalFactor !== null ? per1kNetConsumptionUsd * marginalFactor : null;
+        per1kNetConsumptionUsd !== null && marginalFactor !== null ? roundClean(per1kNetConsumptionUsd * marginalFactor) : null;
 
     const beforeRuleIds = new Set(beforeAnalysis.findings.map((f) => f.ruleId));
     const afterRuleIds = new Set(afterAnalysis.findings.map((f) => f.ruleId));
@@ -1768,6 +1827,12 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
 
     let activeFindings;
     let severity = 'PASS';
+    const costDecreased =
+        (per1kNet !== null && per1kNet < 0) ||
+        (netMonthlyDeltaCredits !== null && netMonthlyDeltaCredits < 0);
+    const costIncreased =
+        (per1kNet !== null && per1kNet > 0) ||
+        (netMonthlyDeltaCredits !== null && netMonthlyDeltaCredits > 0);
 
     if (!isTrueDiff) {
         activeFindings = afterAnalysis.findings;
@@ -1775,21 +1840,26 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
     } else if (entry.changeType === 'DELETED' || entry.changeType === 'UNCHANGED') {
         activeFindings = [];
         severity = 'PASS';
-    } else if (entry.changeType === 'RENAMED' && !hasUnquantifiedFindings && per1kNet !== null && per1kNet <= 0 && newlyIntroducedFindings.length === 0) {
+    } else if (
+        entry.changeType === 'RENAMED' &&
+        !hasUnquantifiedFindings &&
+        !costIncreased &&
+        newlyIntroducedFindings.length === 0
+    ) {
         activeFindings = [];
         severity = 'PASS';
-    } else if (!hasUnquantifiedFindings && per1kNet !== null && per1kNet < 0 && newlyIntroducedFindings.length === 0) {
+    } else if (!hasUnquantifiedFindings && costDecreased && newlyIntroducedFindings.length === 0) {
         activeFindings = [];
         severity = 'PASS';
     } else if (entry.changeType === 'ADDED') {
         activeFindings = afterAnalysis.findings;
         severity = afterAnalysis.severity;
     } else if (hasUnquantifiedFindings) {
-        // Non-comparable transition (either before or after lacks mode evidence): keep delta null AND preserve final risk!
+        // Non-comparable transition (either before or after lacks schedule/mode evidence or uses manual NONE): keep delta null AND preserve final risk!
         activeFindings = afterAnalysis.findings;
         severity = afterAnalysis.severity;
     } else {
-        activeFindings = per1kNet !== null && per1kNet > 0 ? afterAnalysis.findings : newlyIntroducedFindings;
+        activeFindings = costIncreased ? afterAnalysis.findings : newlyIntroducedFindings;
         for (const f of activeFindings) {
             if (SEVERITY_RANK[f.severity] > SEVERITY_RANK[severity]) {
                 severity = f.severity;
@@ -1994,7 +2064,7 @@ function renderMarkdownReport(summary, results, options, rateCard) {
     );
     if (summary.hasUnquantifiedFindings) {
         lines.push(
-            `> **Unquantified Findings Disclosure:** ${summary.unquantifiedResultsCount} evaluated file(s) contain missing or unrecognized Data Stream \`<refreshMode>\` and are NOT priced as verified USD 0.`
+            `> **Unquantified Findings Disclosure:** ${summary.unquantifiedResultsCount} evaluated file(s) contain missing/unrecognized Data Stream \`<refreshFrequency>\` or \`<refreshMode>\`, or manual/on-demand (\`NONE\`) schedules whose monthly trigger volume is unknown, and are NOT priced as verified USD 0.`
         );
     }
     lines.push('');

@@ -369,6 +369,21 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>true</editable>
+        <field>FinOps_Chargeback_Snapshot__c.Measured_Actions_Cost_USD__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Chargeback_Snapshot__c.Measured_Action_Rows__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>FinOps_Chargeback_Snapshot__c.Unmeasured_Action_Rows__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
         <field>FinOps_Chargeback_Snapshot__c.Total_Flex_Credits__c</field>
         <readable>true</readable>
     </fieldPermissions>

@@ -730,17 +730,29 @@ describe('c-invoice-dispute-auditor', () => {
             '40,000 cr (excludes 1 control total)'
         );
 
-        // Case 6 (MW-20 REV-0012): Netted residual PERIOD_INVOICE_RECONCILIATION adds cleanly (USD 200 + USD 150 = USD 350.00)
+        // Case 6 (MW-20 REV-0012 & REV-0013): Netted residual PERIOD_INVOICE_RECONCILIATION preserves raw Contracted Cr (160,000),
+        // distinguishes attributed (40,000) & adjusted base (200,000), and adds cleanly (USD 200 + USD 150 = USD 350.00)!
         const nettedResidual = {
             ...unnettedControl,
             id: 'a01000000000102AAA',
+            contractedCredits: 160000,
+            billedCredits: 230000,
             varianceCredits: 30000,
+            attributedRowVarianceCredits: 40000,
+            adjustedReconciliationBaseCredits: 200000,
             disputedAmountUsd: 150,
-            evidenceSummary: 'Possible variance pending human review — net unexplained residual after row-level reconciliation: 30000 net unexplained residual credits.'
+            evidenceSummary: 'Possible variance pending human review — net unexplained residual after row-level reconciliation: period billed credits (230000) exceeded Order Form baseline (160000) by 70000 total excess credits; 40000 credits are already attributed to row-level findings (adjusted reconciliation base 200000), leaving 30000 net unexplained residual credits.'
         };
         getInvoiceDiscrepancies.emit([quantRow, nettedResidual]);
         await flushPromises();
         expect(element.shadowRoot.querySelector('[data-testid="total-disputed-usd"]').textContent).toBe('USD 350.00');
         expect(element.shadowRoot.querySelector('[data-testid="total-variance-credits"]').textContent).toBe('70,000 cr');
+        const rowsCase6 = element.shadowRoot.querySelectorAll('[data-testid="discrepancy-row"]');
+        expect(rowsCase6[1].textContent).toContain('160,000');
+        expect(rowsCase6[1].textContent).toContain('230,000');
+        expect(rowsCase6[1].textContent).toContain('+30,000');
+        const adjBaseNote = rowsCase6[1].querySelector('[data-testid="adjusted-base-note"]');
+        expect(adjBaseNote).not.toBeNull();
+        expect(adjBaseNote.textContent).toBe('+40,000 attributed (adj. base 200,000)');
     });
 });

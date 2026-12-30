@@ -465,6 +465,18 @@ public with sharing class InvoiceDisputeEvidenceHelper {
         Map<String, Object> rowJson = toJsonRow(rec, rec.Disputed_Amount_USD__c, hashVal);
         rowJson.put('varianceBasis', varianceBasis);
         rowJson.put('controlTotalExcludedFromAdditiveTotal', separatedControl);
+        if ('PERIOD_NET_RESIDUAL_VARIANCE'.equals(varianceBasis)
+            && rec.Contracted_Credits__c != null
+            && rec.Billed_Credits__c != null
+            && rec.Variance_Credits__c != null) {
+            Decimal attributedCr = Math.max(
+                0,
+                rec.Billed_Credits__c - rec.Contracted_Credits__c - rec.Variance_Credits__c
+            ).setScale(4);
+            Decimal adjustedBaseCr = (rec.Contracted_Credits__c + attributedCr).setScale(4);
+            rowJson.put('attributedRowVarianceCredits', attributedCr);
+            rowJson.put('adjustedReconciliationBaseCredits', adjustedBaseCr);
+        }
         acc.jsonRows.add(rowJson);
     }
 

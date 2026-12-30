@@ -375,6 +375,51 @@ function main() {
             '--output', path.join(opts.outDir, 'linux_mw16_hourly_replace_deleted.md')
         ]);
 
+        // MW-16 REV-0013 Linux proofs: valid non-alert schedule transitions (HOURLY<->DAILY, DAILY<->WEEKLY)
+        const makeSchedDir = (tag, freqVal) => {
+            const d = path.join(tmpRoot, `ds_sched_${tag}`);
+            fs.mkdirSync(path.join(d, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(d, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${freqVal}</refreshFrequency>\n  <refreshMode>REPLACE</refreshMode>\n</DataStream>\n`,
+                'utf8'
+            );
+            return d;
+        };
+        const dsDailyReplaceDir = makeSchedDir('daily', 'DAILY');
+        const dsWeeklyReplaceDir = makeSchedDir('weekly', 'WEEKLY');
+        const dsMonthlyReplaceDir = makeSchedDir('monthly', 'MONTHLY');
+        const dsNoneReplaceDir = makeSchedDir('none', 'NONE');
+
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsHourlyReplaceDir,
+            '--after-dir', dsDailyReplaceDir,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_hourly_to_daily_replace.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_hourly_to_daily_replace.md')
+        ]);
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsDailyReplaceDir,
+            '--after-dir', dsHourlyReplaceDir,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_daily_to_hourly_replace.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_daily_to_hourly_replace.md')
+        ]);
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsDailyReplaceDir,
+            '--after-dir', dsWeeklyReplaceDir,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_daily_to_weekly_replace.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_daily_to_weekly_replace.md')
+        ]);
+        runNodeScript('scripts/cicd-credit-diff.mjs', [
+            '--before-dir', dsWeeklyReplaceDir,
+            '--after-dir', dsDailyReplaceDir,
+            '--rate-card', ds360RcPath,
+            '--json', path.join(opts.outDir, 'linux_mw16_weekly_to_daily_replace.json'),
+            '--output', path.join(opts.outDir, 'linux_mw16_weekly_to_daily_replace.md')
+        ]);
+
         const p20RcPath = path.join(dirs.rcDir, 'sens_prompt20_ctrl.json');
         fs.writeFileSync(p20RcPath, `${JSON.stringify({ ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', promptActionCredits: 20 })}\n`, 'utf8');
         const p40RcPath = path.join(dirs.rcDir, 'sens_prompt40.json');
@@ -518,6 +563,43 @@ function main() {
             combinations: matrix51
         };
         fs.writeFileSync(path.join(opts.outDir, 'linux_mw17_51_combo_parity.json'), `${JSON.stringify(combo51Proof, null, 2)}\n`, 'utf8');
+
+        // MW-17 REV-0013 Linux proof: schedule calendar across HOURLY, DAILY, WEEKLY, MONTHLY, and NONE (Local + VM scanLiveOrg)
+        const ds360Obj = vmExp.loadRateCard(ds360RcPath);
+        const schedRows = [];
+        for (const spec of [
+            { freq: 'HOURLY', dir: dsHourlyReplaceDir },
+            { freq: 'DAILY', dir: dsDailyReplaceDir },
+            { freq: 'WEEKLY', dir: dsWeeklyReplaceDir },
+            { freq: 'MONTHLY', dir: dsMonthlyReplaceDir },
+            { freq: 'NONE', dir: dsNoneReplaceDir }
+        ]) {
+            const locA = vmExp.analyzeInventory(vmExp.scanLocalProject(spec.dir), ds360Obj);
+            vmMockQuery = (soql) => soql.includes('FROM DataStream')
+                ? { ok: true, records: [{ Id: `ds-${spec.freq}`, Name: 'Aggressive_Stream', RefreshFrequency: spec.freq, RefreshMode: 'REPLACE', Status: 'Active' }] }
+                : { ok: true, records: [] };
+            const liveA = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), ds360Obj);
+            const locFin4 = locA.findings.find((f) => f.id === 'FIN-004');
+            const liveFin4 = liveA.findings.find((f) => f.id === 'FIN-004');
+            schedRows.push({
+                frequency: spec.freq,
+                localMonthlyCredits: locA.totalMonthlyCredits,
+                localMonthlyUsd: locA.totalMonthlyMarginalCashUsd,
+                liveMonthlyCredits: liveA.totalMonthlyCredits,
+                liveMonthlyUsd: liveA.totalMonthlyMarginalCashUsd,
+                localScheduledCredits: locFin4 ? locFin4.scheduledMonthlyCredits : null,
+                liveScheduledCredits: liveFin4 ? liveFin4.scheduledMonthlyCredits : null,
+                manualUsageStatus: locFin4 ? locFin4.manualUsageStatus : null,
+                per1kRunsReferenceCredits: locFin4 ? locFin4.per1kRunsReferenceCredits : null,
+                per1kRunsReferenceUsd: locFin4 ? locFin4.per1kRunsReferenceUsd : null,
+                appliedParameters: locA.rateCardUsage.appliedParameters
+            });
+        }
+        fs.writeFileSync(
+            path.join(opts.outDir, 'linux_mw17_schedule_calendar_parity.json'),
+            `${JSON.stringify({ rateCard: { datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 0, usdPerCredit: 0.005 }, schedules: schedRows }, null, 2)}\n`,
+            'utf8'
+        );
 
         const buildMeta = {
             buildId: opts.buildId,

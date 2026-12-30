@@ -15,6 +15,12 @@ public with sharing class FinOpsChargebackRowDto {
     @AuraEnabled public String botApiName { get; set; }
     /** @description Total agent actions allocated to this row. */
     @AuraEnabled public Decimal totalActions { get; set; }
+    /** @description Allocated USD spend strictly from underlying rows with positive measured actions (MW-18). */
+    @AuraEnabled public Decimal measuredActionsCostUsd { get; set; }
+    /** @description Underlying row count carrying positive measured action counts (MW-18). */
+    @AuraEnabled public Integer measuredActionRows { get; set; }
+    /** @description Underlying row count missing measured action counts or zero denominator (MW-18). */
+    @AuraEnabled public Integer unmeasuredActionRows { get; set; }
     /** @description Total Flex Credits allocated to this row. */
     @AuraEnabled public Decimal totalFlexCredits { get; set; }
     /** @description Allocated USD spend for the billing period. */

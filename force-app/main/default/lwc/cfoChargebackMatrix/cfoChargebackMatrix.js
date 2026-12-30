@@ -175,25 +175,40 @@ export default class CfoChargebackMatrix extends LightningElement {
             let measuredRowCount = 0;
             let unmeasuredRowCount = 0;
             let hasAnyNonNullActions = false;
+            let hasIncompleteBreakdown = false;
             for (const row of rows) {
                 if (row.actions !== null && Number.isFinite(row.actions)) {
                     hasAnyNonNullActions = true;
                     if (row.actions > 0) {
                         measuredActions += row.actions;
-                        measuredCostUsd += row.costUsd;
-                        measuredRowCount += 1;
-                    } else {
-                        unmeasuredRowCount += 1;
                     }
+                }
+                if (row.hasRowCoverageBreakdown) {
+                    const mRows = row.measuredActionRows || 0;
+                    const uRows = row.unmeasuredActionRows || 0;
+                    measuredRowCount += mRows;
+                    unmeasuredRowCount += uRows;
+                    if (row.measuredActionsCostUsd !== null) {
+                        measuredCostUsd += row.measuredActionsCostUsd;
+                    } else if (mRows > 0 && uRows === 0) {
+                        measuredCostUsd += row.costUsd;
+                    } else if (mRows > 0 && uRows > 0) {
+                        hasIncompleteBreakdown = true;
+                    }
+                } else if (row.actions !== null && Number.isFinite(row.actions) && row.actions > 0) {
+                    measuredCostUsd += row.costUsd;
+                    measuredRowCount += 1;
                 } else {
                     unmeasuredRowCount += 1;
                 }
             }
+            const totalRows = measuredRowCount + unmeasuredRowCount;
             return {
-                totalRows: rows.length,
+                totalRows,
                 measuredRowCount,
                 unmeasuredRowCount,
                 hasAnyNonNullActions,
+                hasIncompleteBreakdown,
                 measuredActions,
                 measuredCostUsd
             };
@@ -214,17 +229,20 @@ export default class CfoChargebackMatrix extends LightningElement {
               ? 1
               : 0;
         const unmeasuredRowCount = hasDtoCounts ? Number(this.matrix?.unmeasuredActionRowCount || 0) : 0;
-        const measuredCostUsd =
+        const hasExplicitMeasuredCost =
             this.matrix?.measuredActionsCostUsd !== null &&
             this.matrix?.measuredActionsCostUsd !== undefined &&
-            Number.isFinite(Number(this.matrix.measuredActionsCostUsd))
-                ? Number(this.matrix.measuredActionsCostUsd)
-                : Number(this.matrix?.totalAllocatedCostUsd || 0);
+            Number.isFinite(Number(this.matrix.measuredActionsCostUsd));
+        const hasIncompleteBreakdown = unmeasuredRowCount > 0 && measuredRowCount > 0 && !hasExplicitMeasuredCost;
+        const measuredCostUsd = hasExplicitMeasuredCost
+            ? Number(this.matrix.measuredActionsCostUsd)
+            : Number(this.matrix?.totalAllocatedCostUsd || 0);
         return {
             totalRows: measuredRowCount + unmeasuredRowCount,
             measuredRowCount,
             unmeasuredRowCount,
             hasAnyNonNullActions,
+            hasIncompleteBreakdown,
             measuredActions,
             measuredCostUsd
         };
@@ -232,7 +250,7 @@ export default class CfoChargebackMatrix extends LightningElement {
 
     get formattedUnitCostPer1kActions() {
         const stats = this.actionCoverageStats;
-        if (!stats.hasAnyNonNullActions || stats.measuredActions <= 0) {
+        if (!stats.hasAnyNonNullActions || stats.measuredActions <= 0 || stats.hasIncompleteBreakdown) {
             return 'N/A';
         }
         const unitCost = `${formatUsd((stats.measuredCostUsd / stats.measuredActions) * 1000)} / 1k`;
@@ -359,6 +377,22 @@ export default class CfoChargebackMatrix extends LightningElement {
             const rawActions = row.actionCount ?? row.totalActions;
             const hasMeasuredActions = rawActions !== null && rawActions !== undefined && rawActions !== '';
             const actions = hasMeasuredActions ? Number(rawActions) : null;
+            const hasMeasuredRowsField =
+                row.measuredActionRows !== null && row.measuredActionRows !== undefined && row.measuredActionRows !== '';
+            const hasUnmeasuredRowsField =
+                row.unmeasuredActionRows !== null &&
+                row.unmeasuredActionRows !== undefined &&
+                row.unmeasuredActionRows !== '';
+            const hasRowCoverageBreakdown = hasMeasuredRowsField || hasUnmeasuredRowsField;
+            const measuredActionRows = hasMeasuredRowsField ? Number(row.measuredActionRows) : null;
+            const unmeasuredActionRows = hasUnmeasuredRowsField ? Number(row.unmeasuredActionRows) : null;
+            const measuredActionsCostUsd =
+                row.measuredActionsCostUsd !== null &&
+                row.measuredActionsCostUsd !== undefined &&
+                row.measuredActionsCostUsd !== '' &&
+                Number.isFinite(Number(row.measuredActionsCostUsd))
+                    ? Number(row.measuredActionsCostUsd)
+                    : null;
             const credits = Number(row.totalFlexCredits ?? row.flexCredits ?? row.totalCredits ?? 0);
             const costUsd = Number(row.allocatedCostUsd ?? row.usdCost ?? 0);
             const budgetUsd = Number(row.budgetUsd ?? 0);
@@ -369,12 +403,26 @@ export default class CfoChargebackMatrix extends LightningElement {
                     : totalCost > 0
                       ? (costUsd / totalCost) * 100
                       : 0;
+            const totalUnderlyingRows = (measuredActionRows || 0) + (unmeasuredActionRows || 0);
+            const formattedActions =
+                actions === null
+                    ? 'N/A'
+                    : hasRowCoverageBreakdown &&
+                        (measuredActionRows || 0) > 0 &&
+                        (unmeasuredActionRows || 0) > 0 &&
+                        totalUnderlyingRows > 0
+                      ? `${formatNumber(actions, 0)} (partial: ${measuredActionRows}/${totalUnderlyingRows} rows)`
+                      : formatNumber(actions, 0);
             return {
                 key: row.id || `${department}-${index}`,
                 department,
                 businessUnit,
                 botApiName,
                 actions,
+                hasRowCoverageBreakdown,
+                measuredActionRows,
+                unmeasuredActionRows,
+                measuredActionsCostUsd,
                 credits,
                 costUsd,
                 budgetUsd,
@@ -384,7 +432,7 @@ export default class CfoChargebackMatrix extends LightningElement {
                 profileAnnualUsd: Number(row.profileAnnualUsd ?? this.matrix?.profilePricingAnnualUsd ?? 0),
                 aelaFloorUsd: Number(row.aelaFloorUsd ?? this.matrix?.aelaThresholdAnnualUsd ?? 0),
                 recommendedContractModel: row.recommendedContractModel || this.recommendedModelLabel,
-                formattedActions: actions === null ? 'N/A' : formatNumber(actions, 0),
+                formattedActions,
                 formattedCredits: formatNumber(credits, 0),
                 formattedCostUsd: formatUsd(costUsd),
                 formattedBudgetUsd: formatUsd(budgetUsd),

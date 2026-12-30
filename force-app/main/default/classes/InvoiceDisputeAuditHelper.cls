@@ -135,7 +135,8 @@ public with sharing class InvoiceDisputeAuditHelper {
         input.severity = varianceUsd >= 1000 ? 'HIGH' : 'MEDIUM';
         input.resourceName = 'PERIOD_INVOICE_RECONCILIATION';
         input.costCenter = 'UNATTRIBUTED';
-        input.contractedCredits = (contract.contractedPeriodCredits + attributedRowCredits).setScale(4);
+        // MW-20 REV-0013: Strictly preserve raw contractual Order Form baseline (never overwrite with adjusted reconciliation base!)
+        input.contractedCredits = contract.contractedPeriodCredits.setScale(4);
         input.billedCredits = contract.billedPeriodCredits.setScale(4);
         input.varianceCredits = residualCredits;
         input.disputedUsd = varianceUsd;
@@ -176,11 +177,13 @@ public with sharing class InvoiceDisputeAuditHelper {
         Decimal rate
     ) {
         if (attributedRowCredits > 0) {
+            Decimal adjustedBase = (contract.contractedPeriodCredits + attributedRowCredits).setScale(0);
             return 'Possible variance pending human review — net unexplained residual after row-level reconciliation: '
                 + 'period billed credits (' + contract.billedPeriodCredits.setScale(0) + ') exceeded Order Form baseline ('
                 + contract.contractedPeriodCredits.setScale(0) + ') by ' + totalExcessCredits.setScale(0)
                 + ' total excess credits; ' + attributedRowCredits.setScale(0)
-                + ' credits are already attributed to row-level findings, leaving ' + residualCredits.setScale(0)
+                + ' credits are already attributed to row-level findings (adjusted reconciliation base '
+                + adjustedBase + '), leaving ' + residualCredits.setScale(0)
                 + ' net unexplained residual credits at USD ' + rate.setScale(6)
                 + '/credit. Verify invoice credits and adjustments.';
         }

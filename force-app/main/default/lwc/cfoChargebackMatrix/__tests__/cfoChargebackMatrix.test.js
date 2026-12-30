@@ -551,5 +551,69 @@ describe('c-cfo-chargeback-matrix', () => {
         expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
             'Unit Cost: N/A'
         );
+
+        // 5. MW-18 REV-0013: Single merged snapshot row (same month, cost center & bot aggregating 2 DLO rows:
+        //    10,000 actions / USD 250 + null actions / USD 250 = USD 500 allocated, USD 250 measured)
+        //    MUST preserve USD 500.00 allocated AND show USD 25.00 / 1k (partial: 1/2 rows measured) — identical to 2-bot split!
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: 10000,
+            totalAllocatedCostUsd: 500,
+            measuredActionsCostUsd: 250,
+            measuredActionRowCount: 1,
+            unmeasuredActionRowCount: 1,
+            rows: [
+                {
+                    id: 'row-merged-same-bot',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    totalActions: 10000,
+                    measuredActionsCostUsd: 250,
+                    measuredActionRows: 1,
+                    unmeasuredActionRows: 1,
+                    totalFlexCredits: 100000,
+                    allocatedCostUsd: 500,
+                    budgetUsd: 1000,
+                    varianceUsd: -500
+                }
+            ]
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-allocated-usd"]').textContent).toContain('USD 500.00');
+        const tileMerged = element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent;
+        expect(tileMerged).toContain('10,000 (partial: 1/2 rows) actions');
+        expect(tileMerged).toContain('Unit Cost: USD 25.00 / 1k (partial: 1/2 rows measured)');
+        expect(tileMerged).not.toContain('USD 50.00 / 1k');
+        expect(element.shadowRoot.querySelector('[data-testid="chargeback-row"]').textContent).toContain(
+            '10,000 (partial: 1/2 rows)'
+        );
+
+        // 6. MW-18 REV-0013 fallback: If breakdown cost is missing on a partial merged row, unit cost MUST be N/A (never USD 50.00 / 1k!)
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            totalActions: 10000,
+            totalAllocatedCostUsd: 500,
+            rows: [
+                {
+                    id: 'row-merged-no-cost-breakdown',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    totalActions: 10000,
+                    measuredActionsCostUsd: null,
+                    measuredActionRows: 1,
+                    unmeasuredActionRows: 1,
+                    totalFlexCredits: 100000,
+                    allocatedCostUsd: 500,
+                    budgetUsd: 1000,
+                    varianceUsd: -500
+                }
+            ]
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
+            'Unit Cost: N/A'
+        );
     });
 });

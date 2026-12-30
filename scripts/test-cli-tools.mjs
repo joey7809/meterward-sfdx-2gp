@@ -1335,8 +1335,8 @@ try {
         execFileSync(process.execPath, [SCANNER, '--project-dir', dsFixtureDir, '--rate-card', ds360File, '--no-delay', '--out', ds360SHtml, '--json', ds360SJson], { encoding: 'utf8' });
         const ds180S = JSON.parse(fs.readFileSync(ds180SJson, 'utf8'));
         const ds360S = JSON.parse(fs.readFileSync(ds360SJson, 'utf8'));
-        assert.equal(ds180S.estimatedMonthlyMarginalCashUsd, 900, 'scanner dsFull=180 must yield USD 900');
-        assert.equal(ds360S.estimatedMonthlyMarginalCashUsd, 1800, 'scanner dsFull=360 must double cleanly to USD 1,800');
+        assert.equal(ds180S.estimatedMonthlyMarginalCashUsd, 2592, 'scanner dsFull=180 on EVERY_15_MINUTES (2880 runs) must yield USD 2,592');
+        assert.equal(ds360S.estimatedMonthlyMarginalCashUsd, 5184, 'scanner dsFull=360 on EVERY_15_MINUTES (2880 runs) must double cleanly to USD 5,184 (exact parity with CI)');
         assert.equal(ds360S.analysis.rateCardUsage.appliedParameters.includes('datastreamFullRefreshCreditsPerRun'), true);
         assert.equal(fs.readFileSync(ds360SHtml, 'utf8').includes('360 cr/run'), true, 'scanner HTML must report 360 cr/run');
 
@@ -1402,8 +1402,8 @@ try {
         const rUnknown = runBothDs(dsUnknownDir, 'unknown');
         const rMissing = runBothDs(dsMissingDir, 'missing');
 
-        assert.equal(rFull.scan.estimatedMonthlyMarginalCashUsd, 1800, 'FULL_REFRESH scanner = USD 1,800');
-        assert.equal(rReplace.scan.estimatedMonthlyMarginalCashUsd, 1800, 'REPLACE scanner MUST equal FULL_REFRESH (USD 1,800)');
+        assert.equal(rFull.scan.estimatedMonthlyMarginalCashUsd, 5184, 'FULL_REFRESH EVERY_15_MINUTES scanner = USD 5,184 (2,880 runs x 360 cr)');
+        assert.equal(rReplace.scan.estimatedMonthlyMarginalCashUsd, 5184, 'REPLACE EVERY_15_MINUTES scanner MUST equal FULL_REFRESH (USD 5,184)');
         assert.equal(rFull.diff.summary.netMonthlyMarginalCashDeltaUsd, 5184, 'FULL_REFRESH diff = USD 5,184');
         assert.equal(rReplace.diff.summary.netMonthlyMarginalCashDeltaUsd, 5184, 'REPLACE diff = USD 5,184');
         assert.equal(rReplace.scan.analysis.rateCardUsage.appliedParameters.includes('datastreamFullRefreshCreditsPerRun'), true);
@@ -1507,7 +1507,7 @@ try {
         };
         const liveReplaceInv = vmScanLiveOrg('mock-org');
         const liveReplaceAnalysis = vmAnalyzeInventory(liveReplaceInv, vmLoadRateCard(ds360File));
-        assert.equal(liveReplaceAnalysis.totalMonthlyMarginalCashUsd, 1800, 'scanLiveOrg REPLACE DataStream MUST equal USD 1,800');
+        assert.equal(liveReplaceAnalysis.totalMonthlyMarginalCashUsd, 5184, 'scanLiveOrg EVERY_15_MINUTES REPLACE DataStream MUST equal USD 5,184');
 
         // MW-16 & MW-17 REV-0011 regressions:
         // (1) HOURLY missing mode -> Scanner null AND CI null/WARN; HOURLY REPLACE -> HOURLY missing mode -> null delta, 0 RESOLVED, WARN (NEVER -USD 1,296 / PASS!)
@@ -1569,7 +1569,7 @@ try {
 
         // (2) ingestMode=REPLACE tag parity across Scanner AND CI Diff
         const rIngest = runBothDs(dsIngestReplaceDir, 'ingest-replace');
-        assert.equal(rIngest.scan.estimatedMonthlyMarginalCashUsd, 1800, 'ingestMode=REPLACE scanner = USD 1,800');
+        assert.equal(rIngest.scan.estimatedMonthlyMarginalCashUsd, 5184, 'ingestMode=REPLACE EVERY_15_MINUTES scanner = USD 5,184');
         assert.equal(rIngest.diff.summary.netMonthlyMarginalCashDeltaUsd, 5184, 'ingestMode=REPLACE diff = USD 5,184 (parity with scanner)');
         assert.equal(rIngest.diff.summary.verdict, 'BLOCK', 'ingestMode=REPLACE diff verdict = BLOCK');
 
@@ -1660,13 +1660,13 @@ try {
         );
         const rc51Loaded = vmLoadRateCard(rc51File);
         const canonicalFreqGroups = [
-            { canonical: 'REAL_TIME', aliases: ['REALTIME', 'REAL_TIME'], aggressive: true },
-            { canonical: 'EVERY_5_MINUTES', aliases: ['5_MIN', 'EVERY_5_MINUTES', 'FIVE_MINUTES'], aggressive: true },
-            { canonical: 'EVERY_15_MINUTES', aliases: ['15_MIN', 'EVERY_15_MINUTES', 'FIFTEEN_MINUTES'], aggressive: true },
-            { canonical: 'EVERY_30_MINUTES', aliases: ['30_MIN', 'EVERY_30_MINUTES', 'THIRTY_MINUTES'], aggressive: true },
-            { canonical: 'HOURLY', aliases: ['HOURLY', 'EVERY_HOUR', 'ONE_HOUR'], aggressive: true },
-            { canonical: 'DAILY', aliases: ['DAILY', 'EVERY_DAY'], aggressive: false },
-            { canonical: 'WEEKLY', aliases: ['WEEKLY'], aggressive: false }
+            { canonical: 'REAL_TIME', aliases: ['REALTIME', 'REAL_TIME'], aggressive: true, runsPerMonth: 43200 },
+            { canonical: 'EVERY_5_MINUTES', aliases: ['5_MIN', 'EVERY_5_MINUTES', 'FIVE_MINUTES'], aggressive: true, runsPerMonth: 8640 },
+            { canonical: 'EVERY_15_MINUTES', aliases: ['15_MIN', 'EVERY_15_MINUTES', 'FIFTEEN_MINUTES'], aggressive: true, runsPerMonth: 2880 },
+            { canonical: 'EVERY_30_MINUTES', aliases: ['30_MIN', 'EVERY_30_MINUTES', 'THIRTY_MINUTES'], aggressive: true, runsPerMonth: 1440 },
+            { canonical: 'HOURLY', aliases: ['HOURLY', 'EVERY_HOUR', 'ONE_HOUR'], aggressive: true, runsPerMonth: 720 },
+            { canonical: 'DAILY', aliases: ['DAILY', 'EVERY_DAY'], aggressive: false, runsPerMonth: 30 },
+            { canonical: 'WEEKLY', aliases: ['WEEKLY'], aggressive: false, runsPerMonth: 4 }
         ];
         const modes51 = ['UPSERT', 'REPLACE', null];
         let totalCombosChecked = 0;
@@ -1688,7 +1688,7 @@ try {
                         modeVal ? `<refreshMode>${modeVal}</refreshMode>` : ''
                     );
                     // 1) Local Scanner via VM scanLocalProject (exact CLI parser & analyzer)
-                    const locAnalysis = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject ? vmCtx.__exports.scanLocalProject(cDir) : null, rc51Loaded);
+                    const locAnalysis = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(cDir), rc51Loaded);
                     // 2) Live Org Scanner via VM scanLiveOrg
                     mockedQueryHandler = (soql) => {
                         if (soql.includes('FROM DataStream')) {
@@ -1708,14 +1708,20 @@ try {
                         liveAnalysis.totalMonthlyMarginalCashUsd,
                         `51-combo local vs live mismatch for ${alias}/${modeVal || 'MISSING'}`
                     );
-                    // Expected scanner values by mode & aggressiveness
+                    // Expected schedule-driven scanner values (MW-17 REV-0013)
                     if (modeVal === 'REPLACE') {
-                        assert.equal(locAnalysis.totalMonthlyMarginalCashUsd, 1800, `${alias}/REPLACE scanner must equal USD 1,800`);
-                    } else if (modeVal === 'UPSERT') {
+                        const expectedReplaceUsd = Number((group.runsPerMonth * 360 * 0.005).toFixed(2));
                         assert.equal(
-                            locAnalysis.totalMonthlyMarginalCashUsd,
-                            group.aggressive ? 15 : 0,
-                            `${alias}/UPSERT scanner must equal ${group.aggressive ? 'USD 15' : 'USD 0'}`
+                            Number(locAnalysis.totalMonthlyMarginalCashUsd.toFixed(2)),
+                            expectedReplaceUsd,
+                            `${alias}/REPLACE scanner must equal schedule USD ${expectedReplaceUsd}`
+                        );
+                    } else if (modeVal === 'UPSERT') {
+                        const expectedUpsertUsd = group.aggressive ? Number((group.runsPerMonth * 3 * 0.005).toFixed(2)) : 0;
+                        assert.equal(
+                            Number(locAnalysis.totalMonthlyMarginalCashUsd.toFixed(2)),
+                            expectedUpsertUsd,
+                            `${alias}/UPSERT scanner must equal schedule USD ${expectedUpsertUsd}`
                         );
                     } else {
                         assert.equal(
@@ -1741,6 +1747,90 @@ try {
             }
         }
         assert.equal(totalCombosChecked, 51, 'All 17 frequencies x 3 modes = 51 combinations must be verified');
+
+        // MW-16 & MW-17 REV-0013 regressions:
+        // (1) Valid non-alert schedule transitions in CI Diff MUST compute true before-vs-after scheduled deltas in BOTH directions!
+        //     HOURLY(720)->DAILY(30) REPLACE @360cr = -248,400 cr (-USD 1,242), DAILY->HOURLY = +248,400 cr (+USD 1,242),
+        //     DAILY(30)->WEEKLY(4) = -9,360 cr (-USD 46.80), WEEKLY->DAILY = +9,360 cr (+USD 46.80)!
+        const dsDailyReplaceDir = makeCustomDsDir('rev13-daily-replace', '<refreshFrequency>DAILY</refreshFrequency>', '<refreshMode>REPLACE</refreshMode>');
+        const dsWeeklyReplaceDir = makeCustomDsDir('rev13-weekly-replace', '<refreshFrequency>WEEKLY</refreshFrequency>', '<refreshMode>REPLACE</refreshMode>');
+        const dsMonthlyReplaceDir = makeCustomDsDir('rev13-monthly-replace', '<refreshFrequency>MONTHLY</refreshFrequency>', '<refreshMode>REPLACE</refreshMode>');
+        const dsNoneReplaceDir = makeCustomDsDir('rev13-none-replace', '<refreshFrequency>NONE</refreshFrequency>', '<refreshMode>REPLACE</refreshMode>');
+
+        const runPairDiff = (beforeDir, afterDir, tag, extraArgs = []) => {
+            const outJ = path.join(tmpBase, `mw16-rev13-${tag}.json`);
+            const res = spawnSync(
+                process.execPath,
+                [CREDIT_DIFF, '--before-dir', beforeDir, '--after-dir', afterDir, '--rate-card', ds360File, ...extraArgs, '--json', outJ],
+                { encoding: 'utf8' }
+            );
+            return { status: res.status, rep: JSON.parse(fs.readFileSync(outJ, 'utf8')) };
+        };
+
+        const h2d = runPairDiff(dsHourlyReplaceDir, dsDailyReplaceDir, 'h2d', ['--mode', 'enforce', '--strict']);
+        assert.equal(h2d.status, 0, 'HOURLY->DAILY REPLACE enforce --strict must PASS');
+        assert.equal(h2d.rep.summary.verdict, 'PASS');
+        assert.equal(h2d.rep.summary.resolvedFindingsCount, 1);
+        assert.equal(h2d.rep.summary.netMonthlyDeltaCredits, -248400, 'HOURLY->DAILY delta must be (30-720)*360 = -248,400 cr (NOT -259,200)');
+        assert.equal(h2d.rep.summary.netMonthlyMarginalCashDeltaUsd, -1242, 'HOURLY->DAILY USD delta must be -USD 1,242 (NOT -1,296)');
+
+        const d2h = runPairDiff(dsDailyReplaceDir, dsHourlyReplaceDir, 'd2h', ['--mode', 'enforce']);
+        assert.equal(d2h.status, 1, 'DAILY->HOURLY REPLACE enforce must BLOCK');
+        assert.equal(d2h.rep.summary.verdict, 'BLOCK');
+        assert.equal(d2h.rep.summary.netMonthlyDeltaCredits, 248400, 'DAILY->HOURLY delta must be +248,400 cr');
+        assert.equal(d2h.rep.summary.netMonthlyMarginalCashDeltaUsd, 1242, 'DAILY->HOURLY USD delta must be +USD 1,242 (NOT +1,296)');
+
+        const d2w = runPairDiff(dsDailyReplaceDir, dsWeeklyReplaceDir, 'd2w', ['--mode', 'enforce', '--strict']);
+        assert.equal(d2w.status, 0, 'DAILY->WEEKLY REPLACE must PASS');
+        assert.equal(d2w.rep.summary.netMonthlyDeltaCredits, -9360, 'DAILY->WEEKLY delta must be (4-30)*360 = -9,360 cr');
+        assert.equal(Number(d2w.rep.summary.netMonthlyMarginalCashDeltaUsd.toFixed(2)), -46.8, 'DAILY->WEEKLY USD delta must be -USD 46.80 (NOT 0)');
+
+        const w2d = runPairDiff(dsWeeklyReplaceDir, dsDailyReplaceDir, 'w2d', ['--mode', 'enforce', '--strict']);
+        assert.equal(w2d.status, 0, 'WEEKLY->DAILY REPLACE below threshold must PASS');
+        assert.equal(w2d.rep.summary.netMonthlyDeltaCredits, 9360, 'WEEKLY->DAILY delta must be +9,360 cr');
+        assert.equal(Number(w2d.rep.summary.netMonthlyMarginalCashDeltaUsd.toFixed(2)), 46.8, 'WEEKLY->DAILY USD delta must be +USD 46.80');
+
+        // (2) MW-17 REV-0013: Exact Scanner schedule calendar verification across HOURLY, DAILY, WEEKLY, MONTHLY, and NONE
+        //     in BOTH local files AND VM scanLiveOrg! (USD 1,296 / 54 / 7.20 / 1.80; NONE -> 0 scheduled + unknown manual!)
+        const ds360Loaded = vmLoadRateCard(ds360File);
+        const calChecks = [
+            { freq: 'HOURLY', dir: dsHourlyReplaceDir, expectedUsd: 1296, expectedCredits: 259200 },
+            { freq: 'DAILY', dir: dsDailyReplaceDir, expectedUsd: 54, expectedCredits: 10800 },
+            { freq: 'WEEKLY', dir: dsWeeklyReplaceDir, expectedUsd: 7.2, expectedCredits: 1440 },
+            { freq: 'MONTHLY', dir: dsMonthlyReplaceDir, expectedUsd: 1.8, expectedCredits: 360 }
+        ];
+        for (const ck of calChecks) {
+            const locA = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(ck.dir), ds360Loaded);
+            mockedQueryHandler = (soql) => soql.includes('FROM DataStream')
+                ? { ok: true, records: [{ Id: `ds-${ck.freq}`, Name: 'Aggressive_Stream', RefreshFrequency: ck.freq, RefreshMode: 'REPLACE', Status: 'Active' }] }
+                : { ok: true, records: [] };
+            const liveA = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), ds360Loaded);
+            const locFin4 = locA.findings.find((f) => f.id === 'FIN-004');
+            assert.equal(locA.totalMonthlyCredits, ck.expectedCredits, `Local ${ck.freq} REPLACE credits = ${ck.expectedCredits}`);
+            assert.equal(Number(locA.totalMonthlyMarginalCashUsd.toFixed(2)), ck.expectedUsd, `Local ${ck.freq} REPLACE USD = ${ck.expectedUsd}`);
+            assert.equal(liveA.totalMonthlyCredits, ck.expectedCredits, `Live ${ck.freq} REPLACE credits = ${ck.expectedCredits}`);
+            assert.equal(Number(liveA.totalMonthlyMarginalCashUsd.toFixed(2)), ck.expectedUsd, `Live ${ck.freq} REPLACE USD = ${ck.expectedUsd}`);
+            assert.equal(locFin4.per1kRunsReferenceCredits, 360000, `${ck.freq} must separate per-1k reference (360,000 cr) from monthly`);
+            assert.equal(locFin4.per1kRunsReferenceUsd, 1800, `${ck.freq} must separate per-1k reference (USD 1,800) from monthly`);
+        }
+
+        // NONE (manual/on-demand) -> MUST distinguish 0 scheduled vs unknown manual volume (NEVER USD 1,800/mo!)
+        const locNone = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(dsNoneReplaceDir), ds360Loaded);
+        mockedQueryHandler = (soql) => soql.includes('FROM DataStream')
+            ? { ok: true, records: [{ Id: 'ds-NONE', Name: 'Aggressive_Stream', RefreshFrequency: 'NONE', RefreshMode: 'REPLACE', Status: 'Active' }] }
+            : { ok: true, records: [] };
+        const liveNone = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), ds360Loaded);
+        for (const [tag, res] of [['local', locNone], ['live', liveNone]]) {
+            const fin4 = res.findings.find((f) => f.id === 'FIN-004');
+            assert.equal(res.totalMonthlyCredits, null, `${tag} NONE REPLACE totalMonthlyCredits must be null (manual volume unknown, NEVER 360,000)`);
+            assert.equal(res.totalMonthlyMarginalCashUsd, null, `${tag} NONE REPLACE totalMonthlyUsd must be null (NEVER USD 1,800)`);
+            assert.equal(fin4.scheduledMonthlyCredits, 0, `${tag} NONE REPLACE scheduledMonthlyCredits must equal 0`);
+            assert.equal(fin4.scheduledMonthlyMarginalCashUsd, 0, `${tag} NONE REPLACE scheduledMonthlyUsd must equal 0`);
+            assert.equal(fin4.manualUsageStatus, 'MANUAL_ON_DEMAND_VOLUME_UNKNOWN', `${tag} NONE REPLACE must declare manual volume unknown`);
+            assert.equal(fin4.per1kRunsReferenceCredits, 360000, `${tag} NONE REPLACE per-1k reference stays 360,000 cr`);
+            assert.equal(fin4.per1kRunsReferenceUsd, 1800, `${tag} NONE REPLACE per-1k reference stays USD 1,800`);
+            assert.equal(res.rateCardUsage.appliedParameters.includes('datastreamFullRefreshCreditsPerRun'), false, `${tag} NONE REPLACE must NOT claim datastreamFullRefreshCreditsPerRun drove a monthly estimate`);
+        }
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

@@ -205,7 +205,17 @@ public with sharing class FinOpsCommandFinanceHelper {
                 actions += row.totalActions;
                 hasAnyNonNullActions = true;
             }
-            if (row.totalActions != null && row.totalActions > 0) {
+            if (row.measuredActionRows != null || row.unmeasuredActionRows != null) {
+                Integer mRows = row.measuredActionRows == null ? 0 : row.measuredActionRows;
+                Integer uRows = row.unmeasuredActionRows == null ? 0 : row.unmeasuredActionRows;
+                measuredRowCount += mRows;
+                unmeasuredRowCount += uRows;
+                if (row.measuredActionsCostUsd != null) {
+                    measuredCostUsd += row.measuredActionsCostUsd;
+                } else if (mRows > 0 && uRows == 0) {
+                    measuredCostUsd += row.allocatedCostUsd;
+                }
+            } else if (row.totalActions != null && row.totalActions > 0) {
                 measuredCostUsd += row.allocatedCostUsd;
                 measuredRowCount += 1;
             } else {
@@ -266,7 +276,8 @@ public with sharing class FinOpsCommandFinanceHelper {
         }
         List<FinOps_Chargeback_Snapshot__c> raw = [
             SELECT Id, Snapshot_Period__c, Department_Cost_Center__c, Business_Unit__c,
-                   Bot_Api_Name__c, Total_Actions__c, Total_Flex_Credits__c,
+                   Bot_Api_Name__c, Total_Actions__c, Measured_Actions_Cost_USD__c,
+                   Measured_Action_Rows__c, Unmeasured_Action_Rows__c, Total_Flex_Credits__c,
                    Allocated_Cost_USD__c, Budget_USD__c, Variance_USD__c,
                    Flex_Model_Projected_Annual_USD__c, Profile_Pricing_Annual_USD__c,
                    AELA_Threshold_Annual_USD__c, Recommended_Contract_Model__c, Focus_Export_Key__c
@@ -293,6 +304,11 @@ public with sharing class FinOpsCommandFinanceHelper {
         row.businessUnit = snap.Business_Unit__c;
         row.botApiName = snap.Bot_Api_Name__c;
         row.totalActions = snap.Total_Actions__c;
+        row.measuredActionsCostUsd = snap.Measured_Actions_Cost_USD__c;
+        row.measuredActionRows = snap.Measured_Action_Rows__c == null ? null : snap.Measured_Action_Rows__c.intValue();
+        row.unmeasuredActionRows = snap.Unmeasured_Action_Rows__c == null
+            ? null
+            : snap.Unmeasured_Action_Rows__c.intValue();
         row.totalFlexCredits = zeroIfNull(snap.Total_Flex_Credits__c);
         row.allocatedCostUsd = zeroIfNull(snap.Allocated_Cost_USD__c);
         row.budgetUsd = zeroIfNull(snap.Budget_USD__c);
@@ -321,6 +337,19 @@ public with sharing class FinOpsCommandFinanceHelper {
         dto.contractedCredits = rec.Contracted_Credits__c;
         dto.billedCredits = rec.Billed_Credits__c;
         dto.varianceCredits = rec.Variance_Credits__c;
+        if ('PERIOD_INVOICE_RECONCILIATION'.equals(rec.Resource_Api_Name__c)
+            && rec.Evidence_Summary__c != null
+            && rec.Evidence_Summary__c.toLowerCase().contains('net unexplained residual')
+            && rec.Contracted_Credits__c != null
+            && rec.Billed_Credits__c != null
+            && rec.Variance_Credits__c != null) {
+            Decimal attributedCr = Math.max(
+                0,
+                rec.Billed_Credits__c - rec.Contracted_Credits__c - rec.Variance_Credits__c
+            ).setScale(4);
+            dto.attributedRowVarianceCredits = attributedCr;
+            dto.adjustedReconciliationBaseCredits = (rec.Contracted_Credits__c + attributedCr).setScale(4);
+        }
         dto.disputedAmountUsd = rec.Disputed_Amount_USD__c;
         dto.orderFormReference = rec.Order_Form_Reference__c;
         dto.evidenceHash = rec.Evidence_Hash__c;

@@ -21,8 +21,12 @@ public with sharing class FinOpsInvoiceDiscrepancyDto {
     @AuraEnabled public String resourceApiName { get; set; }
     /** @description Department cost-center code impacted by the variance. */
     @AuraEnabled public String departmentCostCenter { get; set; }
-    /** @description Expected Flex Credits calculated under Order Form contract terms. */
+    /** @description Expected Flex Credits calculated under Order Form contract terms (raw contractual baseline). */
     @AuraEnabled public Decimal contractedCredits { get; set; }
+    /** @description Credit variance already attributed to row-level findings in the same period (for period net residuals, MW-20). */
+    @AuraEnabled public Decimal attributedRowVarianceCredits { get; set; }
+    /** @description Adjusted reconciliation base (contractedCredits + attributedRowVarianceCredits) distinct from contractual baseline (MW-20). */
+    @AuraEnabled public Decimal adjustedReconciliationBaseCredits { get; set; }
     /** @description Actual Flex Credits observed in billing telemetry or invoice input. */
     @AuraEnabled public Decimal billedCredits { get; set; }
     /** @description Positive credit variance pending review (billed minus contracted). */

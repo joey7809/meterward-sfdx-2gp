@@ -365,11 +365,33 @@ export default class InvoiceDisputeAuditor extends LightningElement {
 
         return filtered.map((d) => {
             const sev = String(d.severity || 'MEDIUM').toUpperCase();
+            const isPeriodNetResidual =
+                d.resourceApiName === 'PERIOD_INVOICE_RECONCILIATION' &&
+                String(d.evidenceSummary || '')
+                    .toLowerCase()
+                    .includes('net unexplained residual');
+            const computedAttributed =
+                isQuantifiedNumber(d.attributedRowVarianceCredits)
+                    ? Number(d.attributedRowVarianceCredits)
+                    : isPeriodNetResidual &&
+                        isQuantifiedNumber(d.billedCredits) &&
+                        isQuantifiedNumber(d.contractedCredits) &&
+                        isQuantifiedNumber(d.varianceCredits)
+                      ? Math.max(0, Number(d.billedCredits) - Number(d.contractedCredits) - Number(d.varianceCredits))
+                      : 0;
+            const hasAdjustedReconciliationBase = isPeriodNetResidual && computedAttributed > 0;
+            const adjustedBaseCr = isQuantifiedNumber(d.adjustedReconciliationBaseCredits)
+                ? Number(d.adjustedReconciliationBaseCredits)
+                : Number(d.contractedCredits || 0) + computedAttributed;
             return {
                 ...d,
                 isSelected: this.selectedIds.has(d.id),
                 checkboxLabel: `Select variance item ${d.name || d.id}`,
                 formattedContracted: formatOptionalNumber(d.contractedCredits, 0),
+                hasAdjustedReconciliationBase,
+                formattedAdjustedBaseNote: hasAdjustedReconciliationBase
+                    ? `+${formatNumber(computedAttributed, 0)} attributed (adj. base ${formatNumber(adjustedBaseCr, 0)})`
+                    : '',
                 formattedBilled: formatNumber(d.billedCredits, 0),
                 formattedVariance: formatOptionalNumber(d.varianceCredits, 0),
                 formattedVarianceWithSign: isQuantifiedNumber(d.varianceCredits)

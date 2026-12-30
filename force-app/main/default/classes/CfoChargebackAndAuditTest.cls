@@ -627,6 +627,7 @@ private class CfoChargebackAndAuditTest {
             Assert.areEqual(200.00, overlapPkt.totalDisputedUsd, 'Exact overlap evidence packet must total USD 200.00 (never USD 400.00).');
 
             //    (7B) Partial overlap / residual unexplained charge: sandbox row explains 40k cr (USD 200) while period excess is 70k cr (USD 350) -> residual 30k cr (USD 150) => total USD 350.00!
+            //         MW-20 REV-0013: MUST preserve raw Order Form contracted baseline = 160,000 (NEVER 200,000!) on record, JSON, and DTO while distinguishing 40,000 attributed and 200,000 adjusted base!
             InvoiceDisputeAuditService.OrderFormContract residualContract = new InvoiceDisputeAuditService.OrderFormContract();
             residualContract.orderFormReference = 'OF-2026-RESIDUAL';
             residualContract.contractedUsdPerCredit = 0.005;
@@ -640,6 +641,8 @@ private class CfoChargebackAndAuditTest {
             List<FinOps_Invoice_Discrepancy__c> residualFindings =
                 residualSvc.auditPeriodAgainstOrderForm('2026-07', residualContract, true);
             Assert.areEqual(2, residualFindings.size(), 'Residual unexplained period excess must emit row detail + net unexplained residual.');
+            Assert.areEqual(160000, residualFindings[1].Contracted_Credits__c, 'Raw Order Form contractual baseline MUST remain exact 160,000 (never 200,000).');
+            Assert.areEqual(230000, residualFindings[1].Billed_Credits__c, 'Period billed credits MUST equal exact 230,000.');
             Assert.areEqual(30000, residualFindings[1].Variance_Credits__c, 'Net residual variance must equal 30,000 credits (70k - 40k).');
             Assert.areEqual(150.00, residualFindings[1].Disputed_Amount_USD__c, 'Net residual USD must equal USD 150.00.');
             InvoiceDisputeAuditService.DisputeEvidencePacket residualPkt = residualSvc.generateDisputeEvidencePacket(
@@ -647,6 +650,23 @@ private class CfoChargebackAndAuditTest {
                 'OF-2026-RESIDUAL'
             );
             Assert.areEqual(350.00, residualPkt.totalDisputedUsd, 'Row detail (USD 200) + net residual (USD 150) must total exact USD 350.00.');
+            Assert.isTrue(residualPkt.jsonPayload.contains('"contractedCredits" : 160000'), 'Residual JSON MUST preserve raw contractedCredits = 160000.');
+            Assert.isTrue(residualPkt.jsonPayload.contains('"billedCredits" : 230000'), 'Residual JSON MUST record billedCredits = 230000.');
+            Assert.isTrue(residualPkt.jsonPayload.contains('"varianceCredits" : 30000'), 'Residual JSON MUST record varianceCredits = 30000.');
+            Assert.isTrue(residualPkt.jsonPayload.contains('"attributedRowVarianceCredits" : 40000'), 'Residual JSON MUST distinguish attributedRowVarianceCredits = 40000.');
+            Assert.isTrue(residualPkt.jsonPayload.contains('"adjustedReconciliationBaseCredits" : 200000'), 'Residual JSON MUST distinguish adjustedReconciliationBaseCredits = 200000.');
+
+            List<FinOpsInvoiceDiscrepancyDto> residualDtos = FinOpsCommandController.getInvoiceDiscrepancies('2026-07');
+            FinOpsInvoiceDiscrepancyDto periodResidualDto = null;
+            for (FinOpsInvoiceDiscrepancyDto dtoItem : residualDtos) {
+                if ('PERIOD_INVOICE_RECONCILIATION'.equals(dtoItem.resourceApiName)) {
+                    periodResidualDto = dtoItem;
+                }
+            }
+            Assert.isNotNull(periodResidualDto, 'DTO query for 2026-07 must include PERIOD_INVOICE_RECONCILIATION.');
+            Assert.areEqual(160000, periodResidualDto.contractedCredits, 'DTO contractedCredits must preserve raw 160,000.');
+            Assert.areEqual(40000, periodResidualDto.attributedRowVarianceCredits, 'DTO must expose 40,000 attributedRowVarianceCredits.');
+            Assert.areEqual(200000, periodResidualDto.adjustedReconciliationBaseCredits, 'DTO must expose 200,000 adjustedReconciliationBaseCredits.');
 
             //    (7C) Clean invoice control: 160k contracted vs 160k billed + clean telemetry -> 0 findings!
             InvoiceDisputeAuditService.OrderFormContract cleanTotalsContract = new InvoiceDisputeAuditService.OrderFormContract();
@@ -766,6 +786,68 @@ private class CfoChargebackAndAuditTest {
         Assert.areEqual(250.00, mixedMatrix.measuredActionsCostUsd, 'Measured action subset cost must strictly equal USD 250.00 (never USD 500.00).');
         Assert.areEqual(1, mixedMatrix.measuredActionRowCount, 'Mixed matrix must report 1 measured row.');
         Assert.areEqual(1, mixedMatrix.unmeasuredActionRowCount, 'Mixed matrix must report 1 unmeasured row.');
+
+        // MW-18 REV-0013: End-to-end DLO aggregation preserving measured cost (USD 250) and 1/2 partial coverage
+        // across BOTH same-bot grouping (1 merged snapshot) AND different-bot grouping (2 snapshots) without losing USD 500 allocated!
+        DigitalWalletTelemetryService.TelemetryUsageRow dloMeasured = new DigitalWalletTelemetryService.TelemetryUsageRow();
+        dloMeasured.resourceApiName = 'Agentforce_Service_Agent';
+        dloMeasured.departmentCostCenter = 'CC-2100-SERVICE';
+        dloMeasured.creditsConsumed = 50000;
+        dloMeasured.actionCount = 10000;
+        dloMeasured.billedUnitPriceUsd = 0.005;
+
+        DigitalWalletTelemetryService.TelemetryUsageRow dloUnmeasuredSameBot = new DigitalWalletTelemetryService.TelemetryUsageRow();
+        dloUnmeasuredSameBot.resourceApiName = 'Agentforce_Service_Agent';
+        dloUnmeasuredSameBot.departmentCostCenter = 'CC-2100-SERVICE';
+        dloUnmeasuredSameBot.creditsConsumed = 50000;
+        dloUnmeasuredSameBot.actionCount = null;
+        dloUnmeasuredSameBot.billedUnitPriceUsd = 0.005;
+
+        CfoChargebackRollupHelper.RollupContext sameBotCtx = CfoChargebackRollupHelper.collectRollups(
+            Date.newInstance(2026, 10, 1),
+            new List<DigitalWalletTelemetryService.TelemetryUsageRow>{ dloMeasured, dloUnmeasuredSameBot }
+        );
+        List<FinOps_Chargeback_Snapshot__c> sameBotSnaps = CfoChargebackModelHelper.buildSnapshots(
+            '2026-10',
+            new CfoChargebackQueueable.ModelAssumptions(),
+            sameBotCtx.rollups.values()
+        );
+        Assert.areEqual(1, sameBotSnaps.size(), 'Same month, cost center & bot must merge into 1 snapshot.');
+        Assert.areEqual(500.00, sameBotSnaps[0].Allocated_Cost_USD__c, 'Merged snapshot must retain full USD 500.00 allocated.');
+        Assert.areEqual(250.00, sameBotSnaps[0].Measured_Actions_Cost_USD__c, 'Merged snapshot must preserve exact USD 250.00 measured cost.');
+        Assert.areEqual(1, sameBotSnaps[0].Measured_Action_Rows__c, 'Merged snapshot must record 1 measured underlying row.');
+        Assert.areEqual(1, sameBotSnaps[0].Unmeasured_Action_Rows__c, 'Merged snapshot must record 1 unmeasured underlying row.');
+        CfoChargebackModelHelper.upsertSnapshots(sameBotSnaps);
+        FinOpsChargebackMatrixDto sameBotMatrix = FinOpsCommandController.getChargebackMatrix('2026-10');
+        Assert.areEqual(500.00, sameBotMatrix.totalAllocatedCostUsd, 'Same-bot DTO must retain full USD 500.00 allocated.');
+        Assert.areEqual(10000, sameBotMatrix.totalActions, 'Same-bot DTO must retain 10,000 measured actions.');
+        Assert.areEqual(250.00, sameBotMatrix.measuredActionsCostUsd, 'Same-bot DTO must strictly preserve USD 250.00 measured subset.');
+        Assert.areEqual(1, sameBotMatrix.measuredActionRowCount, 'Same-bot DTO must report 1 measured row.');
+        Assert.areEqual(1, sameBotMatrix.unmeasuredActionRowCount, 'Same-bot DTO must report 1 unmeasured row.');
+
+        DigitalWalletTelemetryService.TelemetryUsageRow dloUnmeasuredDiffBot = new DigitalWalletTelemetryService.TelemetryUsageRow();
+        dloUnmeasuredDiffBot.resourceApiName = 'Agentforce_Billing_Agent';
+        dloUnmeasuredDiffBot.departmentCostCenter = 'CC-2100-SERVICE';
+        dloUnmeasuredDiffBot.creditsConsumed = 50000;
+        dloUnmeasuredDiffBot.actionCount = null;
+        dloUnmeasuredDiffBot.billedUnitPriceUsd = 0.005;
+
+        CfoChargebackRollupHelper.RollupContext diffBotCtx = CfoChargebackRollupHelper.collectRollups(
+            Date.newInstance(2026, 11, 1),
+            new List<DigitalWalletTelemetryService.TelemetryUsageRow>{ dloMeasured, dloUnmeasuredDiffBot }
+        );
+        List<FinOps_Chargeback_Snapshot__c> diffBotSnaps = CfoChargebackModelHelper.buildSnapshots(
+            '2026-11',
+            new CfoChargebackQueueable.ModelAssumptions(),
+            diffBotCtx.rollups.values()
+        );
+        Assert.areEqual(2, diffBotSnaps.size(), 'Different bots must produce 2 separate snapshots.');
+        CfoChargebackModelHelper.upsertSnapshots(diffBotSnaps);
+        FinOpsChargebackMatrixDto diffBotMatrix = FinOpsCommandController.getChargebackMatrix('2026-11');
+        Assert.areEqual(500.00, diffBotMatrix.totalAllocatedCostUsd, 'Diff-bot DTO must retain full USD 500.00 allocated.');
+        Assert.areEqual(250.00, diffBotMatrix.measuredActionsCostUsd, 'Diff-bot DTO must match same-bot USD 250.00 measured subset.');
+        Assert.areEqual(1, diffBotMatrix.measuredActionRowCount, 'Diff-bot DTO must report 1 measured row.');
+        Assert.areEqual(1, diffBotMatrix.unmeasuredActionRowCount, 'Diff-bot DTO must report 1 unmeasured row.');
 
         String csvOut = FinOpsCommandController.exportChargebackCsv('2026-03');
         Assert.isTrue(csvOut.contains('BillingPeriodEnd'), 'Exported CSV must include FOCUS 1.0 BillingPeriodEnd column.');
