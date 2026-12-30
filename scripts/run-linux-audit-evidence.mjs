@@ -499,19 +499,21 @@ function main() {
         );
         const rc51Obj = vmExp.loadRateCard(rc51Path);
         const freqGroups51 = [
-            { canonical: 'REAL_TIME', aliases: ['REALTIME', 'REAL_TIME'] },
-            { canonical: 'EVERY_5_MINUTES', aliases: ['5_MIN', 'EVERY_5_MINUTES', 'FIVE_MINUTES'] },
-            { canonical: 'EVERY_15_MINUTES', aliases: ['15_MIN', 'EVERY_15_MINUTES', 'FIFTEEN_MINUTES'] },
-            { canonical: 'EVERY_30_MINUTES', aliases: ['30_MIN', 'EVERY_30_MINUTES', 'THIRTY_MINUTES'] },
-            { canonical: 'HOURLY', aliases: ['HOURLY', 'EVERY_HOUR', 'ONE_HOUR'] },
-            { canonical: 'DAILY', aliases: ['DAILY', 'EVERY_DAY'] },
-            { canonical: 'WEEKLY', aliases: ['WEEKLY'] }
+            { canonical: 'REAL_TIME', aliases: ['REALTIME', 'REAL_TIME'], runsPerMonth: 43200 },
+            { canonical: 'EVERY_5_MINUTES', aliases: ['5_MIN', 'EVERY_5_MINUTES', 'FIVE_MINUTES'], runsPerMonth: 8640 },
+            { canonical: 'EVERY_15_MINUTES', aliases: ['15_MIN', 'EVERY_15_MINUTES', 'FIFTEEN_MINUTES'], runsPerMonth: 2880 },
+            { canonical: 'EVERY_30_MINUTES', aliases: ['30_MIN', 'EVERY_30_MINUTES', 'THIRTY_MINUTES'], runsPerMonth: 1440 },
+            { canonical: 'HOURLY', aliases: ['HOURLY', 'EVERY_HOUR', 'ONE_HOUR'], runsPerMonth: 720 },
+            { canonical: 'DAILY', aliases: ['DAILY', 'EVERY_DAY'], runsPerMonth: 30 },
+            { canonical: 'WEEKLY', aliases: ['WEEKLY'], runsPerMonth: 4 }
         ];
         const modes51 = ['UPSERT', 'REPLACE', null];
         const matrix51 = [];
         let mismatchCount51 = 0;
         for (const grp of freqGroups51) {
             for (const modeVal of modes51) {
+                const expectedScheduledCredits =
+                    modeVal === null ? null : grp.runsPerMonth * (modeVal === 'REPLACE' ? 360 : 3);
                 let firstLocalUsd;
                 let firstLiveUsd;
                 let firstDiffCredits;
@@ -525,17 +527,29 @@ function main() {
                         `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${alias}</refreshFrequency>\n  ${modeVal ? `<refreshMode>${modeVal}</refreshMode>` : ''}\n</DataStream>\n`,
                         'utf8'
                     );
-                    const locUsd = vmExp.analyzeInventory(vmExp.scanLocalProject(comboDir), rc51Obj).totalMonthlyMarginalCashUsd;
+                    const locAnalysis51 = vmExp.analyzeInventory(vmExp.scanLocalProject(comboDir), rc51Obj);
+                    const locUsd = locAnalysis51.totalMonthlyMarginalCashUsd;
+                    const locSchedCr = locAnalysis51.scheduledMonthlyCredits;
                     vmMockQuery = (soql) => soql.includes('FROM DataStream')
                         ? { ok: true, records: [{ Id: 'ds51', Name: 'Aggressive_Stream', RefreshFrequency: alias, RefreshMode: modeVal, Status: 'Active' }] }
                         : { ok: true, records: [] };
-                    const liveUsd = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), rc51Obj).totalMonthlyMarginalCashUsd;
+                    const liveAnalysis51 = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), rc51Obj);
+                    const liveUsd = liveAnalysis51.totalMonthlyMarginalCashUsd;
+                    const liveSchedCr = liveAnalysis51.scheduledMonthlyCredits;
                     const diffTmpJson = path.join(tmpRoot, `combo51_diff_${alias}_${modeVal || 'missing'}.json`);
                     runNodeScript('scripts/cicd-credit-diff.mjs', ['--dir', comboDir, '--rate-card', rc51Path, '--json', diffTmpJson]);
                     const diffObj = JSON.parse(fs.readFileSync(diffTmpJson, 'utf8'));
                     const diffCr = diffObj.summary.netMonthlyDeltaCredits;
+                    const diffSchedCr = diffObj.summary.scheduledMonthlyCredits;
                     const diffVerdict = diffObj.summary.verdict;
-                    if (locUsd !== liveUsd) mismatchCount51 += 1;
+                    if (
+                        locUsd !== liveUsd ||
+                        locSchedCr !== expectedScheduledCredits ||
+                        liveSchedCr !== expectedScheduledCredits ||
+                        diffSchedCr !== expectedScheduledCredits
+                    ) {
+                        mismatchCount51 += 1;
+                    }
                     if (idx === 0) {
                         firstLocalUsd = locUsd;
                         firstLiveUsd = liveUsd;
@@ -548,8 +562,12 @@ function main() {
                         canonicalFrequency: grp.canonical,
                         frequencyAlias: alias,
                         refreshMode: modeVal || 'MISSING',
-                        scannerLocalUsd: locUsd,
-                        scannerLiveOrgUsd: liveUsd,
+                        expectedScheduledCredits,
+                        scannerLocalScheduledCredits: locSchedCr,
+                        scannerLiveOrgScheduledCredits: liveSchedCr,
+                        ciDiffScheduledCredits: diffSchedCr,
+                        scannerLocalAvoidableLeakUsd: locUsd,
+                        scannerLiveOrgAvoidableLeakUsd: liveUsd,
                         ciDiffMonthlyDeltaCredits: diffCr,
                         ciDiffVerdict: diffVerdict
                     });
@@ -697,9 +715,67 @@ function main() {
                 ciVerdict: dmObj.summary.verdict
             });
         }
+        const rev15RoutineChecks = [];
+        for (const rt of [
+            { tag: 'daily_upsert_alone', freq: 'DAILY', mode: 'UPSERT', addDailyMissing: false, addHourlyReplace: false },
+            { tag: 'weekly_upsert_alone', freq: 'WEEKLY', mode: 'UPSERT', addDailyMissing: false, addHourlyReplace: false },
+            { tag: 'monthly_upsert_alone', freq: 'MONTHLY', mode: 'UPSERT', addDailyMissing: false, addHourlyReplace: false },
+            { tag: 'daily_upsert_plus_daily_missing', freq: 'DAILY', mode: 'UPSERT', addDailyMissing: true, addHourlyReplace: false },
+            { tag: 'weekly_upsert_plus_daily_missing', freq: 'WEEKLY', mode: 'UPSERT', addDailyMissing: true, addHourlyReplace: false },
+            { tag: 'monthly_upsert_plus_daily_missing', freq: 'MONTHLY', mode: 'UPSERT', addDailyMissing: true, addHourlyReplace: false },
+            { tag: 'hourly_replace_plus_daily_upsert', freq: 'DAILY', mode: 'UPSERT', addDailyMissing: false, addHourlyReplace: true }
+        ]) {
+            const rDir = path.join(tmpRoot, `rev15_${rt.tag}`);
+            fs.mkdirSync(path.join(rDir, 'dataStreams'), { recursive: true });
+            const liveRecs = [];
+            fs.writeFileSync(
+                path.join(rDir, 'dataStreams', 'Routine_Upsert.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${rt.freq}</refreshFrequency>\n  <refreshMode>${rt.mode}</refreshMode>\n</DataStream>\n`,
+                'utf8'
+            );
+            liveRecs.push({ Id: 'ds-rt', Name: 'Routine_Upsert', RefreshFrequency: rt.freq, RefreshMode: rt.mode, Status: 'Active' });
+            if (rt.addDailyMissing) {
+                fs.writeFileSync(
+                    path.join(rDir, 'dataStreams', 'Daily_Missing.dataStream-meta.xml'),
+                    `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>DAILY</refreshFrequency>\n</DataStream>\n`,
+                    'utf8'
+                );
+                liveRecs.push({ Id: 'ds-dm', Name: 'Daily_Missing', RefreshFrequency: 'DAILY', RefreshMode: null, Status: 'Active' });
+            }
+            if (rt.addHourlyReplace) {
+                fs.writeFileSync(
+                    path.join(rDir, 'dataStreams', 'Hourly_Replace.dataStream-meta.xml'),
+                    `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>HOURLY</refreshFrequency>\n  <refreshMode>REPLACE</refreshMode>\n</DataStream>\n`,
+                    'utf8'
+                );
+                liveRecs.push({ Id: 'ds-hr', Name: 'Hourly_Replace', RefreshFrequency: 'HOURLY', RefreshMode: 'REPLACE', Status: 'Active' });
+            }
+            const locR = vmExp.analyzeInventory(vmExp.scanLocalProject(rDir), rc51Obj);
+            vmMockQuery = (soql) => soql.includes('FROM DataStream') ? { ok: true, records: liveRecs } : { ok: true, records: [] };
+            const liveR = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), rc51Obj);
+            const drJson = path.join(tmpRoot, `rev15_diff_${rt.tag}.json`);
+            runNodeScript('scripts/cicd-credit-diff.mjs', ['--dir', rDir, '--rate-card', rc51Path, '--json', drJson]);
+            const drObj = JSON.parse(fs.readFileSync(drJson, 'utf8'));
+            rev15RoutineChecks.push({
+                case: rt.tag,
+                localAvoidableLeakCredits: locR.totalMonthlyCredits,
+                localScheduledCredits: locR.scheduledMonthlyCredits,
+                liveScheduledCredits: liveR.scheduledMonthlyCredits,
+                ciScheduledCredits: drObj.summary.scheduledMonthlyCredits,
+                localQuantifiedSubtotalCredits: locR.quantifiedSubtotalMonthlyCredits,
+                liveQuantifiedSubtotalCredits: liveR.quantifiedSubtotalMonthlyCredits,
+                ciQuantifiedSubtotalCredits: drObj.summary.quantifiedSubtotalMonthlyDeltaCredits,
+                localTotalsPartial: locR.totalsPartial,
+                liveTotalsPartial: liveR.totalsPartial,
+                ciTotalsPartial: drObj.summary.totalsPartial,
+                localQuantificationStatus: locR.quantificationStatus,
+                ciQuantificationStatus: drObj.summary.quantificationStatus,
+                ciVerdict: drObj.summary.verdict
+            });
+        }
         fs.writeFileSync(
             path.join(opts.outDir, 'linux_mw17_missing_mode_none_and_mix_parity.json'),
-            `${JSON.stringify({ rateCard: { datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 3, usdPerCredit: 0.005 }, singleCases: rev14Matrix, mixtures: rev14Mixtures }, null, 2)}\n`,
+            `${JSON.stringify({ rateCard: { datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 3, usdPerCredit: 0.005 }, singleCases: rev14Matrix, mixtures: rev14Mixtures, routineIncrementalAndMixtures: rev15RoutineChecks }, null, 2)}\n`,
             'utf8'
         );
 

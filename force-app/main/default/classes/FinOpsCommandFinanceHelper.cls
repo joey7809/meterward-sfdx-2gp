@@ -195,6 +195,7 @@ public with sharing class FinOpsCommandFinanceHelper {
         Decimal estimatedFallbackUsd = 0;
         Boolean hasDloRows = false;
         Boolean hasEstimatedRows = false;
+        Boolean hasUnverifiedLegacyRows = false;
         Decimal credits = 0;
         Decimal usd = 0;
         Decimal budget = 0;
@@ -206,11 +207,16 @@ public with sharing class FinOpsCommandFinanceHelper {
             FinOpsChargebackRowDto row = mapChargebackRow(snap);
             summary.rows.add(row);
             Boolean isEstimatedOnly = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(row.allocationSource);
-            if (isEstimatedOnly) {
-                hasEstimatedRows = true;
-                estimatedFallbackUsd += row.allocatedCostUsd;
-                if (row.estimatedAttemptCount != null && row.estimatedAttemptCount > 0) {
-                    estimatedAttempts += row.estimatedAttemptCount;
+            Boolean isUnverifiedLegacy = CfoChargebackRollupHelper.SOURCE_UNVERIFIED_LEGACY.equals(row.allocationSource);
+            if (isEstimatedOnly || isUnverifiedLegacy) {
+                if (isEstimatedOnly) {
+                    hasEstimatedRows = true;
+                    estimatedFallbackUsd += row.allocatedCostUsd;
+                    if (row.estimatedAttemptCount != null && row.estimatedAttemptCount > 0) {
+                        estimatedAttempts += row.estimatedAttemptCount;
+                    }
+                } else {
+                    hasUnverifiedLegacyRows = true;
                 }
                 unmeasuredRowCount += (row.unmeasuredActionRows != null && row.unmeasuredActionRows > 0)
                     ? row.unmeasuredActionRows
@@ -252,7 +258,11 @@ public with sharing class FinOpsCommandFinanceHelper {
         summary.measuredActionsCostUsd = measuredCostUsd.setScale(2);
         summary.measuredActionRowCount = measuredRowCount;
         summary.unmeasuredActionRowCount = unmeasuredRowCount;
-        summary.allocationSource = resolveAggregateAllocationSource(hasDloRows, hasEstimatedRows);
+        summary.allocationSource = resolveAggregateAllocationSource(
+            hasDloRows,
+            hasEstimatedRows,
+            hasUnverifiedLegacyRows
+        );
         summary.totalEstimatedAttempts = estimatedAttempts > 0 ? estimatedAttempts.setScale(0) : null;
         summary.estimatedFallbackCostUsd = estimatedFallbackUsd.setScale(2);
         summary.totalFlexCredits = credits;
@@ -324,21 +334,21 @@ public with sharing class FinOpsCommandFinanceHelper {
             : snap.Department_Cost_Center__c;
         row.businessUnit = snap.Business_Unit__c;
         row.botApiName = snap.Bot_Api_Name__c;
-        row.totalActions = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(snap.Allocation_Source__c)
-            ? null
-            : snap.Total_Actions__c;
-        row.measuredActionsCostUsd = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(snap.Allocation_Source__c)
-            ? 0.00
-            : snap.Measured_Actions_Cost_USD__c;
-        row.measuredActionRows = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(snap.Allocation_Source__c)
+        String resolvedSource = String.isBlank(snap.Allocation_Source__c)
+            ? CfoChargebackRollupHelper.SOURCE_UNVERIFIED_LEGACY
+            : snap.Allocation_Source__c;
+        Boolean isUnconfirmedSource =
+            CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(resolvedSource)
+            || CfoChargebackRollupHelper.SOURCE_UNVERIFIED_LEGACY.equals(resolvedSource);
+        row.allocationSource = resolvedSource;
+        row.totalActions = isUnconfirmedSource ? null : snap.Total_Actions__c;
+        row.measuredActionsCostUsd = isUnconfirmedSource ? 0.00 : snap.Measured_Actions_Cost_USD__c;
+        row.measuredActionRows = isUnconfirmedSource
             ? 0
             : (snap.Measured_Action_Rows__c == null ? null : snap.Measured_Action_Rows__c.intValue());
         row.unmeasuredActionRows = snap.Unmeasured_Action_Rows__c == null
-            ? null
+            ? (isUnconfirmedSource ? 1 : null)
             : snap.Unmeasured_Action_Rows__c.intValue();
-        row.allocationSource = String.isBlank(snap.Allocation_Source__c)
-            ? CfoChargebackRollupHelper.SOURCE_TELEMETRY_DLO
-            : snap.Allocation_Source__c;
         row.estimatedAttemptCount = snap.Estimated_Attempt_Count__c;
         row.totalFlexCredits = zeroIfNull(snap.Total_Flex_Credits__c);
         row.allocatedCostUsd = zeroIfNull(snap.Allocated_Cost_USD__c);
@@ -401,12 +411,19 @@ public with sharing class FinOpsCommandFinanceHelper {
         return parsed == null ? Datetime.now().formatGmt('yyyy-MM') : parsed;
     }
 
-    private static String resolveAggregateAllocationSource(Boolean hasDloRows, Boolean hasEstimatedRows) {
-        if (hasDloRows && hasEstimatedRows) {
+    private static String resolveAggregateAllocationSource(
+        Boolean hasDloRows,
+        Boolean hasEstimatedRows,
+        Boolean hasUnverifiedLegacyRows
+    ) {
+        if (hasDloRows && (hasEstimatedRows || hasUnverifiedLegacyRows)) {
             return 'MIXED_DLO_AND_ESTIMATED';
         }
         if (hasEstimatedRows) {
             return CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT;
+        }
+        if (hasUnverifiedLegacyRows) {
+            return CfoChargebackRollupHelper.SOURCE_UNVERIFIED_LEGACY;
         }
         if (hasDloRows) {
             return CfoChargebackRollupHelper.SOURCE_TELEMETRY_DLO;

@@ -1708,7 +1708,28 @@ try {
                         liveAnalysis.totalMonthlyMarginalCashUsd,
                         `51-combo local vs live mismatch for ${alias}/${modeVal || 'MISSING'}`
                     );
-                    // Expected schedule-driven scanner values (MW-17 REV-0013)
+                    // Expected schedule-driven scanner values + exact scheduledMonthlyCredits parity across Local, Live, AND CI (MW-17 REV-0015)
+                    const expectedScheduledCredits =
+                        modeVal === null
+                            ? null
+                            : modeVal === 'REPLACE'
+                              ? group.runsPerMonth * 360
+                              : group.runsPerMonth * 3;
+                    assert.equal(
+                        locAnalysis.scheduledMonthlyCredits,
+                        expectedScheduledCredits,
+                        `51-combo local scheduledMonthlyCredits for ${alias}/${modeVal || 'MISSING'} must equal ${expectedScheduledCredits}`
+                    );
+                    assert.equal(
+                        liveAnalysis.scheduledMonthlyCredits,
+                        expectedScheduledCredits,
+                        `51-combo live scheduledMonthlyCredits for ${alias}/${modeVal || 'MISSING'} must equal ${expectedScheduledCredits}`
+                    );
+                    assert.equal(
+                        d51Rep.summary.scheduledMonthlyCredits,
+                        expectedScheduledCredits,
+                        `51-combo CI scheduledMonthlyCredits for ${alias}/${modeVal || 'MISSING'} must equal ${expectedScheduledCredits}`
+                    );
                     if (modeVal === 'REPLACE') {
                         const expectedReplaceUsd = Number((group.runsPerMonth * 360 * 0.005).toFixed(2));
                         assert.equal(
@@ -1721,7 +1742,7 @@ try {
                         assert.equal(
                             Number(locAnalysis.totalMonthlyMarginalCashUsd.toFixed(2)),
                             expectedUpsertUsd,
-                            `${alias}/UPSERT scanner must equal schedule USD ${expectedUpsertUsd}`
+                            `${alias}/UPSERT scanner must equal avoidable-leak USD ${expectedUpsertUsd}`
                         );
                     } else {
                         assert.equal(
@@ -1929,6 +1950,114 @@ try {
             assert.equal(dMixRep.summary.quantifiedSubtotalMonthlyDeltaUsd, 1296, `REV-0014 CI ${ms.tag} partial subtotal USD = 1,296`);
             assert.equal(dMixRep.summary.scheduledMonthlyCredits, ms.expectSched, `REV-0014 CI ${ms.tag} scheduledMonthlyCredits`);
         }
+
+        // MW-17 REV-0015 regressions: Routine incremental UPSERT (DAILY=90, WEEKLY=12, MONTHLY=3 cr) MUST keep 0 alerts / 0 avoidable leak
+        // while reporting exact scheduledMonthlyCredits (90/12/3) identically across Local Scanner, VM scanLiveOrg, and CI Diff,
+        // preserving partial subtotals (90/12/3) when combined with DAILY missing mode, and reporting 259,290 cr scheduled for HOURLY REPLACE + DAILY UPSERT!
+        for (const rt of [
+            { freq: 'DAILY', expectedCr: 90, expectedUsd: 0.45 },
+            { freq: 'WEEKLY', expectedCr: 12, expectedUsd: 0.06 },
+            { freq: 'MONTHLY', expectedCr: 3, expectedUsd: 0.015 }
+        ]) {
+            const rtDir = makeCustomDsDir(`rev15-${rt.freq.toLowerCase()}-upsert`, `<refreshFrequency>${rt.freq}</refreshFrequency>`, '<refreshMode>UPSERT</refreshMode>');
+            const locRt = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(rtDir), rc51Loaded);
+            mockedQueryHandler = (soql) => soql.includes('FROM DataStream')
+                ? { ok: true, records: [{ Id: `ds-rt-${rt.freq}`, Name: 'Routine_Stream', RefreshFrequency: rt.freq, RefreshMode: 'UPSERT', Status: 'Active' }] }
+                : { ok: true, records: [] };
+            const liveRt = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), rc51Loaded);
+            const dRtJson = path.join(tmpBase, `rev15-diff-${rt.freq.toLowerCase()}-upsert.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', rtDir, '--rate-card', rc51File, '--json', dRtJson], { encoding: 'utf8' });
+            const dRtRep = JSON.parse(fs.readFileSync(dRtJson, 'utf8'));
+
+            for (const [route, res] of [['local', locRt], ['live', liveRt]]) {
+                const fin4 = res.findings.find((f) => f.id === 'FIN-004');
+                assert.equal(fin4.status, 'PASS', `REV-0015 ${route} ${rt.freq}+UPSERT must keep 0 alerts (FIN-004 PASS)`);
+                assert.equal(res.totalMonthlyCredits, 0, `REV-0015 ${route} ${rt.freq}+UPSERT avoidable leak stays 0`);
+                assert.equal(res.scheduledMonthlyCredits, rt.expectedCr, `REV-0015 ${route} ${rt.freq}+UPSERT scheduledMonthlyCredits = ${rt.expectedCr}`);
+                assert.equal(res.scheduledMonthlyMarginalCashUsd, rt.expectedUsd, `REV-0015 ${route} ${rt.freq}+UPSERT scheduled USD = ${rt.expectedUsd}`);
+                assert.equal(res.quantificationStatus, 'QUANTIFIED');
+            }
+            assert.equal(dRtRep.summary.verdict, 'PASS', `REV-0015 CI ${rt.freq}+UPSERT verdict = PASS`);
+            assert.equal(dRtRep.summary.scheduledMonthlyCredits, rt.expectedCr, `REV-0015 CI ${rt.freq}+UPSERT scheduledMonthlyCredits = ${rt.expectedCr}`);
+
+            // Add DAILY missing mode alongside routine UPSERT -> MUST preserve 90/12/3 partial subtotal across ALL 3 routes!
+            const mixRtDir = path.join(tmpBase, `rev15-mix-${rt.freq.toLowerCase()}-plus-daily-missing`);
+            fs.mkdirSync(path.join(mixRtDir, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(mixRtDir, 'dataStreams', 'Routine_Upsert.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${rt.freq}</refreshFrequency>\n  <refreshMode>UPSERT</refreshMode>\n</DataStream>\n`,
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(mixRtDir, 'dataStreams', 'Daily_Missing.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>DAILY</refreshFrequency>\n</DataStream>\n`,
+                'utf8'
+            );
+            const locMixRt = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(mixRtDir), rc51Loaded);
+            mockedQueryHandler = (soql) => soql.includes('FROM DataStream')
+                ? {
+                      ok: true,
+                      records: [
+                          { Id: 'ds-r1', Name: 'Routine_Upsert', RefreshFrequency: rt.freq, RefreshMode: 'UPSERT', Status: 'Active' },
+                          { Id: 'ds-m1', Name: 'Daily_Missing', RefreshFrequency: 'DAILY', RefreshMode: null, Status: 'Active' }
+                      ]
+                  }
+                : { ok: true, records: [] };
+            const liveMixRt = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), rc51Loaded);
+            const dMixRtJson = path.join(tmpBase, `rev15-diff-mix-${rt.freq.toLowerCase()}.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', mixRtDir, '--rate-card', rc51File, '--json', dMixRtJson], { encoding: 'utf8' });
+            const dMixRtRep = JSON.parse(fs.readFileSync(dMixRtJson, 'utf8'));
+            for (const [route, res] of [['local', locMixRt], ['live', liveMixRt]]) {
+                assert.equal(res.totalsPartial, true, `REV-0015 ${route} ${rt.freq}+UPSERT + DAILY missing totalsPartial must be true`);
+                assert.equal(res.quantificationStatus, 'PARTIAL_SUBTOTAL');
+                assert.equal(res.scheduledMonthlyCredits, null, `REV-0015 ${route} ${rt.freq}+UPSERT + DAILY missing total scheduled must be null`);
+                assert.equal(res.quantifiedSubtotalMonthlyCredits, rt.expectedCr, `REV-0015 ${route} ${rt.freq}+UPSERT + DAILY missing must preserve subtotal ${rt.expectedCr}`);
+                assert.equal(res.quantifiedSubtotalMonthlyMarginalCashUsd, rt.expectedUsd);
+            }
+            assert.equal(dMixRtRep.summary.totalsPartial, true);
+            assert.equal(dMixRtRep.summary.quantificationStatus, 'PARTIAL_SUBTOTAL');
+            assert.equal(dMixRtRep.summary.scheduledMonthlyCredits, null);
+            assert.equal(dMixRtRep.summary.quantifiedSubtotalMonthlyDeltaCredits, rt.expectedCr);
+            assert.equal(dMixRtRep.summary.quantifiedSubtotalMonthlyDeltaUsd, rt.expectedUsd);
+        }
+
+        // HOURLY REPLACE (259,200 cr) + DAILY UPSERT (90 cr) -> avoidable leak = 259,200 cr, complete scheduled = 259,290 cr (exact parity with CI!)
+        const hrDuDir = path.join(tmpBase, 'rev15-hourly-replace-plus-daily-upsert');
+        fs.mkdirSync(path.join(hrDuDir, 'dataStreams'), { recursive: true });
+        fs.writeFileSync(
+            path.join(hrDuDir, 'dataStreams', 'Hourly_Replace.dataStream-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>HOURLY</refreshFrequency>\n  <refreshMode>REPLACE</refreshMode>\n</DataStream>\n`,
+            'utf8'
+        );
+        fs.writeFileSync(
+            path.join(hrDuDir, 'dataStreams', 'Daily_Upsert.dataStream-meta.xml'),
+            `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>DAILY</refreshFrequency>\n  <refreshMode>UPSERT</refreshMode>\n</DataStream>\n`,
+            'utf8'
+        );
+        const locHrDu = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(hrDuDir), rc51Loaded);
+        mockedQueryHandler = (soql) => soql.includes('FROM DataStream')
+            ? {
+                  ok: true,
+                  records: [
+                      { Id: 'ds-hr', Name: 'Hourly_Replace', RefreshFrequency: 'HOURLY', RefreshMode: 'REPLACE', Status: 'Active' },
+                      { Id: 'ds-du', Name: 'Daily_Upsert', RefreshFrequency: 'DAILY', RefreshMode: 'UPSERT', Status: 'Active' }
+                  ]
+              }
+            : { ok: true, records: [] };
+        const liveHrDu = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), rc51Loaded);
+        const dHrDuJson = path.join(tmpBase, 'rev15-diff-hr-du.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', hrDuDir, '--rate-card', rc51File, '--json', dHrDuJson], { encoding: 'utf8' });
+        const dHrDuRep = JSON.parse(fs.readFileSync(dHrDuJson, 'utf8'));
+        for (const [route, res] of [['local', locHrDu], ['live', liveHrDu]]) {
+            assert.equal(res.totalMonthlyCredits, 259200, `REV-0015 ${route} HOURLY REPLACE + DAILY UPSERT avoidable leak = 259,200`);
+            assert.equal(res.scheduledMonthlyCredits, 259290, `REV-0015 ${route} HOURLY REPLACE + DAILY UPSERT complete scheduled = 259,290`);
+            assert.equal(res.scheduledMonthlyMarginalCashUsd, 1296.45);
+            assert.equal(res.routineIncrementalDataStreamCredits, 90);
+            assert.equal(res.totalsPartial, false);
+        }
+        assert.equal(dHrDuRep.summary.scheduledMonthlyCredits, 259290, 'REV-0015 CI HOURLY REPLACE + DAILY UPSERT scheduled = 259,290');
+        assert.equal(dHrDuRep.summary.netMonthlyDeltaCredits, 259290);
+        assert.equal(dHrDuRep.summary.netMonthlyMarginalCashDeltaUsd, 1296.45);
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

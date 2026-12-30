@@ -232,7 +232,7 @@
                                     <tr key={row.key} data-testid="chargeback-row">
                                         <th scope="row">
                                             <div class="fgd-dept-name">{row.department}</div>
-                                            <template lwc:if={row.isEstimatedAttemptOnly}>
+                                            <template lwc:if={row.showSourceSubtitle}>
                                                 <div class="slds-text-body_small fgd-muted" data-testid="row-source-label">
                                                     {row.sourceLabel}
                                                 </div>

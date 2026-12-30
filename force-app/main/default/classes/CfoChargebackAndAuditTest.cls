@@ -50,6 +50,7 @@ private class CfoChargebackAndAuditTest {
             Department_Cost_Center__c = 'CC-2100-SERVICE',
             Business_Unit__c = 'Customer Operations',
             Bot_Api_Name__c = 'Agentforce_Service_Agent',
+            Allocation_Source__c = 'TELEMETRY_DLO',
             Total_Actions__c = 10000,
             Total_Flex_Credits__c = 200000,
             Allocated_Cost_USD__c = 1000.00,
@@ -283,6 +284,31 @@ private class CfoChargebackAndAuditTest {
             Assert.areEqual('ESTIMATED_DECISION_ATTEMPT', dto.rows[0].allocationSource, 'Row provenance must declare ESTIMATED_DECISION_ATTEMPT.');
             Assert.areEqual(null, dto.rows[0].totalActions, 'Row totalActions must remain null (never 10 measured actions).');
             Assert.areEqual(10, dto.rows[0].estimatedAttemptCount, 'Row estimatedAttemptCount must retain 10.');
+
+            // MW-18 REV-0015 legacy upgrade safeguard: pre-upgrade snapshot with blank Allocation_Source__c
+            // and 10 legacy pulses stored in Total_Actions__c MUST map to UNVERIFIED_LEGACY with totalActions=null & measuredCost=0 (never TELEMETRY_DLO / USD 100/1k)!
+            insert new FinOps_Chargeback_Snapshot__c(
+                Snapshot_Period__c = '2026-07',
+                Department_Cost_Center__c = 'CC-2100-SERVICE',
+                Business_Unit__c = 'Customer Operations',
+                Bot_Api_Name__c = 'Agentforce_Service_Agent',
+                Allocation_Source__c = null,
+                Total_Actions__c = 10,
+                Total_Flex_Credits__c = 200,
+                Allocated_Cost_USD__c = 1.00,
+                Budget_USD__c = 100.00,
+                Variance_USD__c = -99.00,
+                Recommended_Contract_Model__c = 'FLEX_CREDITS_PAYGO',
+                Focus_Export_Key__c = '2026-07|CC-2100-SERVICE|Agentforce_Service_Agent',
+                Generated_At__c = Datetime.now()
+            );
+            FinOpsChargebackMatrixDto legacyDto = FinOpsCommandFinanceHelper.buildChargebackMatrix('2026-07');
+            Assert.areEqual('UNVERIFIED_LEGACY', legacyDto.allocationSource, 'Blank legacy Allocation_Source__c must NEVER default to TELEMETRY_DLO.');
+            Assert.areEqual(null, legacyDto.totalActions, 'Unverified legacy snapshot must withhold measured totalActions until recalculated.');
+            Assert.areEqual(0.00, legacyDto.measuredActionsCostUsd, 'Unverified legacy snapshot must keep measuredActionsCostUsd = 0.');
+            Assert.areEqual(1.00, legacyDto.totalAllocatedCostUsd, 'Legacy allocated USD must remain preserved.');
+            Assert.areEqual('UNVERIFIED_LEGACY', legacyDto.rows[0].allocationSource, 'Legacy row source must be UNVERIFIED_LEGACY.');
+            Assert.areEqual(null, legacyDto.rows[0].totalActions, 'Legacy row totalActions must be withheld as null.');
         }
     }
 

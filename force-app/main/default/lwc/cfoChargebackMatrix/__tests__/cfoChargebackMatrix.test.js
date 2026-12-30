@@ -730,5 +730,61 @@ describe('c-cfo-chargeback-matrix', () => {
         expect(tileMixedEst).toContain('Unit Cost: USD 25.00 / 1k (partial: 1/2 rows measured)');
         const mixedRows = element.shadowRoot.querySelectorAll('[data-testid="chargeback-row"]');
         expect(mixedRows[1].textContent).toContain('N/A (est. attempts only)');
+
+        // 9. MW-18 REV-0015 legacy upgrade safeguard: UNVERIFIED_LEGACY snapshot (blank Allocation_Source__c on pre-upgrade record)
+        //    MUST render Unit Cost: N/A and N/A (legacy — recalculate), NEVER USD 100.00 / 1k!
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            allocationSource: 'UNVERIFIED_LEGACY',
+            totalActions: null,
+            measuredActionsCostUsd: 0,
+            measuredActionRowCount: 0,
+            unmeasuredActionRowCount: 1,
+            estimatedFallbackCostUsd: 0,
+            totalEstimatedAttempts: null,
+            totalFlexCredits: 200,
+            totalAllocatedCostUsd: 1.0,
+            rows: [
+                {
+                    id: 'row-legacy-unverified',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    allocationSource: 'UNVERIFIED_LEGACY',
+                    totalActions: 10,
+                    totalFlexCredits: 200,
+                    allocatedCostUsd: 1.0,
+                    budgetUsd: 100,
+                    varianceUsd: -99
+                }
+            ]
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-allocated-usd"]').textContent).toContain('USD 1.00');
+        expect(element.shadowRoot.querySelector('[data-testid="estimated-source-banner"]').textContent).toContain(
+            'UNVERIFIED_LEGACY'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
+            'Unit Cost: N/A'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="chargeback-row"]').textContent).toContain(
+            'N/A (legacy — recalculate)'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="row-source-label"]').textContent).toContain(
+            'Unverified Legacy Snapshot (Recalculate)'
+        );
+
+        // DTO-only UNVERIFIED_LEGACY (rows: [])
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            allocationSource: 'UNVERIFIED_LEGACY',
+            totalActions: 10,
+            totalAllocatedCostUsd: 1.0,
+            rows: []
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
+            'Unit Cost: N/A'
+        );
     });
 });

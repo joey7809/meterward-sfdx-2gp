@@ -12,6 +12,7 @@ public with sharing class CfoChargebackRollupHelper {
     public static final String UNATTRIBUTED_BUSINESS_UNIT = 'Unattributed (Pending Allocation)';
     public static final String SOURCE_TELEMETRY_DLO = 'TELEMETRY_DLO';
     public static final String SOURCE_ESTIMATED_DECISION_ATTEMPT = 'ESTIMATED_DECISION_ATTEMPT';
+    public static final String SOURCE_UNVERIFIED_LEGACY = 'UNVERIFIED_LEGACY';
 
     private static final Set<String> UNATTRIBUTED_LABELS = new Set<String>{
         'UNATTRIBUTED', 'UNASSIGNED', 'CC-0000-UNASSIGNED'

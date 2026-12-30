@@ -1980,13 +1980,14 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
         !invalidQty &&
         typeof rateCard.MARGINAL_CASH_FACTOR === 'number' &&
         Number.isFinite(rateCard.MARGINAL_CASH_FACTOR);
+    const roundCleanSum = (n) => (n === null ? null : Math.round(n * 1e6) / 1e6);
     const netMonthlyConsumptionValueDeltaUsd = unknownVol
         ? null
-        : results.reduce((sum, r) => sum + (Number(r.netMonthlyConsumptionValueDeltaUsd) || 0), 0);
+        : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.netMonthlyConsumptionValueDeltaUsd) || 0), 0));
     const netMonthlyMarginalCashDeltaUsd =
         unknownVol || !hasMarginalFactor
             ? null
-            : results.reduce((sum, r) => sum + (Number(r.netMonthlyMarginalCashDeltaUsd) || 0), 0);
+            : roundCleanSum(results.reduce((sum, r) => sum + (Number(r.netMonthlyMarginalCashDeltaUsd) || 0), 0));
     const netMonthlyDeltaUsd = netMonthlyMarginalCashDeltaUsd;
 
     const totalPer1kInvocationsNetDeltaCredits =
