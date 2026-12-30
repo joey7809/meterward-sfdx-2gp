@@ -786,12 +786,19 @@ try {
         assert.equal(prepaidScan.estimatedMonthlyMarginalCashUsd, 0);
         assert.equal(prepaidScan.estimatedMonthlyLeakUsd, 0);
 
-        // MW-17 REV-0004 regression: HYBRID commitmentBasis MUST require explicit marginalCashFactor in [0, 1]
-        // (NEVER invent 0.5!). Test omitted, null, 0, 0.2, 1, and out-of-range (-0.1, 1.5) on BOTH CLIs!
+        // MW-17 REV-0004/0005 regression: HYBRID commitmentBasis MUST require explicit JSON numeric marginalCashFactor in [0, 1]
+        // (NEVER invent 0.5 and NEVER coerce boolean/array/object via Number()!).
+        // Test omitted, null, empty string, false, true, [], [0.2], {}, 0, 0.2, 1, -0.1, 1.5 on BOTH CLIs!
         const hybridBase = { ...baseValidCard, usdPerCredit: 0.005, packPriceUsd: 500, commitmentBasis: 'HYBRID' };
         const hybridCases = [
             { tag: 'omitted', card: { ...hybridBase }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
             { tag: 'null', card: { ...hybridBase, marginalCashFactor: null }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'empty-str', card: { ...hybridBase, marginalCashFactor: '' }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'bool-false', card: { ...hybridBase, marginalCashFactor: false }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'bool-true', card: { ...hybridBase, marginalCashFactor: true }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'arr-empty', card: { ...hybridBase, marginalCashFactor: [] }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'arr-02', card: { ...hybridBase, marginalCashFactor: [0.2] }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
+            { tag: 'obj-empty', card: { ...hybridBase, marginalCashFactor: {} }, expectStatus: 'INCOMPLETE_RATE_CARD_ILLUSTRATIVE_FALLBACK', expectFactor: null, scanCash: null, diffCash: null },
             { tag: 'zero', card: { ...hybridBase, marginalCashFactor: 0 }, expectStatus: 'CONTRACT_RATE_CARD_VERIFIED', expectFactor: 0, scanCash: 0, diffCash: 0 },
             { tag: '0.2', card: { ...hybridBase, marginalCashFactor: 0.2 }, expectStatus: 'CONTRACT_RATE_CARD_VERIFIED', expectFactor: 0.2, scanCash: 145, diffCash: 5000 },
             { tag: 'one', card: { ...hybridBase, marginalCashFactor: 1 }, expectStatus: 'CONTRACT_RATE_CARD_VERIFIED', expectFactor: 1, scanCash: 725, diffCash: 25000 },

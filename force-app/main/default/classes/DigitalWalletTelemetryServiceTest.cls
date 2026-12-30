@@ -185,7 +185,8 @@ private class DigitalWalletTelemetryServiceTest {
     static void testCompositeOrderingPartialTruncatedAndContinuationDrain() {
         User auditorUser = FinOpsTestDataFactory.createUserWithPermissionSet('aud7', 'FinOps_Guard_Auditor');
         String orgId = UserInfo.getOrganizationId();
-        String sameTs = String.valueOf(Date.today()) + 'T12:00:00Z';
+        String todayUtc = Datetime.now().formatGmt('yyyy-MM-dd');
+        String sameTs = todayUtc + 'T00:00:00Z';
 
         System.runAs(auditorUser) {
             // 1. Truncated single call exceeding maxPages MUST return PARTIAL_TRUNCATED + isComplete=false (MW-07)
@@ -235,7 +236,8 @@ private class DigitalWalletTelemetryServiceTest {
 
             // 3. MW-07 REV-0003 regression: keyset cursor prevents boundary row duplication when an earlier
             //    late-arriving row is inserted after Page 1, AND reconciliation recovers the late arrival!
-            DynamicMutatingSqlGateway dynSql = new DynamicMutatingSqlGateway(orgId, String.valueOf(Date.today()));
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 20:00:00');
+            DynamicMutatingSqlGateway dynSql = new DynamicMutatingSqlGateway(orgId, todayUtc);
             DigitalWalletTelemetryService dynSvc = new DigitalWalletTelemetryService(dynSql);
             DigitalWalletTelemetryService.TelemetryQueryOptions dynOpts =
                 new DigitalWalletTelemetryService.TelemetryQueryOptions();
@@ -252,12 +254,11 @@ private class DigitalWalletTelemetryServiceTest {
             Assert.isTrue(dynRes.duplicatesFilteredCount >= 1, 'Overlap boundary row must be deduplicated cleanly.');
             Assert.areEqual(1, dynRes.lateArrivalsRecoveredCount, 'Late-arriving earlier row must be recovered by reconciliation pass.');
 
-            // 4. MW-07 REV-0004 regression: Full-page timestamp tie OFFSET shift with concurrent late insertion!
-            //    Pattern: pageSize=200, 199x4 + 1x1200 at T + 1x1 at T2; late 1x1@T arrives after Page 1.
-            //    (a) Single mutation then stabilizes -> MUST replace (never append), purge phantom 1200 duplicate,
-            //        recover 1@T, and return exact 202 rows / 1,998 credits (NOT 203 rows / 3,198)!
-            String tieT = String.valueOf(Date.today()) + 'T14:00:00Z';
-            String tieT2 = String.valueOf(Date.today()) + 'T14:01:00Z';
+            // 4. MW-07 REV-0004/0005 regression: Clock-independent full-page timestamp tie OFFSET shift!
+            //    Verified under BOTH 12:00 UTC and 20:00 UTC deterministic cutoffs (events at T00:00:00Z / T00:00:01Z),
+            //    proving non-vacuous Page 2 OFFSET + tie re-read execution in primary pass AND late-arrival sweep!
+            String tieT = todayUtc + 'T00:00:00Z';
+            String tieT2 = todayUtc + 'T00:00:01Z';
             List<Map<String, Object>> tieSeed = new List<Map<String, Object>>();
             for (Integer idx = 0; idx < 199; idx++) {
                 tieSeed.add(buildRefRow(tieT, 'Tie_Bot|' + orgId, 4));
@@ -266,60 +267,105 @@ private class DigitalWalletTelemetryServiceTest {
             tieSeed.add(buildRefRow(tieT2, 'Tie_Bot|' + orgId, 1));
             Map<String, Object> lateTieRow = buildRefRow(tieT, 'Tie_Bot|' + orgId, 1);
 
-            DynamicMutatingSqlGateway stabilizedTieGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, false);
-            DigitalWalletTelemetryService stabilizedSvc = new DigitalWalletTelemetryService(stabilizedTieGw);
             DigitalWalletTelemetryService.TelemetryQueryOptions tieOpts =
                 new DigitalWalletTelemetryService.TelemetryQueryOptions();
             tieOpts.startDate = Date.today().addDays(-1);
             tieOpts.endDate = Date.today();
             tieOpts.pageSize = 200;
             tieOpts.maxPages = 5;
-            tieOpts.reconcileLateArrivals = false;
+            tieOpts.reconcileLateArrivals = true;
 
-            DigitalWalletTelemetryService.TelemetryResult stabilizedRes =
-                stabilizedSvc.queryCompleteUsageTelemetry(tieOpts, 4);
-            Assert.areEqual('OK', stabilizedRes.status, 'Stabilized tie-group mutation must converge cleanly to OK.');
-            Assert.isTrue(stabilizedRes.isComplete, 'Converged tie reconciliation must report isComplete=true.');
-            Assert.isTrue(stabilizedRes.tieConsistencyVerified, 'Converged tie reconciliation must verify tieConsistencyVerified=true.');
-            Assert.areEqual(202, stabilizedRes.rows.size(), 'Exact reconciled row count must be 202 (no phantom 1200 duplicate).');
-            Decimal totalTieCredits = 0;
-            Integer count1200 = 0;
-            for (DigitalWalletTelemetryService.TelemetryUsageRow r : stabilizedRes.rows) {
-                totalTieCredits += r.creditsConsumed;
-                if (r.creditsConsumed == 1200) {
-                    count1200 += 1;
-                }
-            }
-            Assert.areEqual(1, count1200, 'High-value 1,200 credit row must appear exactly once, never duplicated by OFFSET shift.');
-            Assert.areEqual(1998, totalTieCredits, 'Exact credit total must equal 199*4 + 1200 + 1 + 1 = 1,998 (never 3,197/3,198).');
-            Assert.isTrue(stabilizedRes.duplicatesFilteredCount >= 1, 'Phantom duplicated 1200 row must be counted as filtered.');
-            Assert.isTrue(stabilizedRes.lateArrivalsRecoveredCount >= 1, 'Late 1@T row must be counted as recovered.');
+            // (a) Primary-pass mutation with reconcileLateArrivals=true at 12:00 UTC cutoff -> exact 202 rows / 1,998 cr
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 12:00:00');
+            DynamicMutatingSqlGateway primaryMutGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, false);
+            DigitalWalletTelemetryService.TelemetryResult primaryRes =
+                new DigitalWalletTelemetryService(primaryMutGw).queryCompleteUsageTelemetry(tieOpts, 4);
+            Assert.areEqual('OK', primaryRes.status, 'Stabilized primary tie mutation with sweep ON must converge to OK.');
+            Assert.isTrue(primaryRes.isComplete && primaryRes.tieConsistencyVerified, 'Converged primary tie must be complete & verified.');
+            Assert.isTrue(primaryMutGw.offsetQueryCount >= 1, 'Must execute Page 2 OFFSET query (non-vacuous).');
+            Assert.isTrue(primaryMutGw.tieReadQueryCount >= 2, 'Must execute tie-group verification re-reads.');
+            assertExactTieTotal(primaryRes, 202, 1998);
 
-            //    (b) Ongoing mutation across verification passes -> MUST fail closed to PARTIAL_TRUNCATED / isComplete=false!
-            DynamicMutatingSqlGateway unstableTieGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, true);
-            DigitalWalletTelemetryService unstableSvc = new DigitalWalletTelemetryService(unstableTieGw);
-            DigitalWalletTelemetryService.TelemetryResult unstableRes =
-                unstableSvc.queryCompleteUsageTelemetry(tieOpts, 4);
-            Assert.areEqual('PARTIAL_TRUNCATED', unstableRes.status, 'Persisting tie mutation must return PARTIAL_TRUNCATED.');
-            Assert.isFalse(unstableRes.isComplete, 'Persisting tie mutation must mark isComplete=false.');
-            Assert.isFalse(unstableRes.tieConsistencyVerified, 'Persisting tie mutation must mark tieConsistencyVerified=false.');
+            // (b) Sweep-phase mutation (REV-0005 exact SQLite repro): primary stabilizes cleanly, then late 1@T arrives
+            //     right after Page 1 of the late-arrival sweep (call #6)! Verified at 20:00 UTC cutoff.
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 20:00:00');
+            DynamicMutatingSqlGateway sweepMutGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, false);
+            sweepMutGw.injectAtCall = 6;
+            DigitalWalletTelemetryService.TelemetryResult sweepRes =
+                new DigitalWalletTelemetryService(sweepMutGw).queryCompleteUsageTelemetry(tieOpts, 4);
+            Assert.areEqual('OK', sweepRes.status, 'Sweep-phase tie mutation that stabilizes must converge to OK.');
+            Assert.isTrue(sweepRes.isComplete && sweepRes.tieConsistencyVerified, 'Sweep-phase stabilized reconciliation must verify cleanly.');
+            Assert.isTrue(sweepMutGw.offsetQueryCount >= 2, 'Both primary and sweep must execute OFFSET pagination.');
+            Assert.isTrue(sweepMutGw.tieReadQueryCount >= 4, 'Sweep must verify its own tie group cleanly.');
+            assertExactTieTotal(sweepRes, 202, 1998);
+
+            // (c) Ongoing mutation in sweep phase -> MUST fail closed to PARTIAL_TRUNCATED / isComplete=false!
+            DynamicMutatingSqlGateway unstableSweepGw = new DynamicMutatingSqlGateway(tieSeed, lateTieRow, true);
+            unstableSweepGw.injectAtCall = 6;
+            DigitalWalletTelemetryService.TelemetryResult unstableSweepRes =
+                new DigitalWalletTelemetryService(unstableSweepGw).queryCompleteUsageTelemetry(tieOpts, 4);
+            Assert.areEqual('PARTIAL_TRUNCATED', unstableSweepRes.status, 'Persisting sweep tie mutation must return PARTIAL_TRUNCATED.');
+            Assert.isFalse(unstableSweepRes.isComplete, 'Persisting sweep tie mutation must mark isComplete=false.');
+            Assert.isFalse(unstableSweepRes.tieConsistencyVerified, 'Persisting sweep tie mutation must mark tieConsistencyVerified=false.');
+
+            // (d) Explicit ERROR and INSUFFICIENT_PERMISSION during tie verification / sweep MUST NOT be overwritten to PARTIAL_TRUNCATED!
+            DynamicMutatingSqlGateway errTieGw = new DynamicMutatingSqlGateway(tieSeed, null, false);
+            errTieGw.failAtCall = 3;
+            errTieGw.failMessage = 'Transient Data Cloud tie check timeout';
+            DigitalWalletTelemetryService.TelemetryResult errTieRes =
+                new DigitalWalletTelemetryService(errTieGw).queryCompleteUsageTelemetry(tieOpts, 4);
+            Assert.areEqual('ERROR', errTieRes.status, 'Runtime error during tie verification must preserve ERROR status verbatim.');
+            Assert.isFalse(errTieRes.isComplete, 'Error during tie verification must mark isComplete=false.');
+
+            DynamicMutatingSqlGateway permSweepGw = new DynamicMutatingSqlGateway(tieSeed, null, false);
+            permSweepGw.failAtCall = 5;
+            permSweepGw.failMessage = 'Insufficient permission during late-arrival sweep';
+            DigitalWalletTelemetryService.TelemetryResult permSweepRes =
+                new DigitalWalletTelemetryService(permSweepGw).queryCompleteUsageTelemetry(tieOpts, 4);
+            Assert.areEqual('INSUFFICIENT_PERMISSION', permSweepRes.status, 'Permission failure during sweep must preserve INSUFFICIENT_PERMISSION verbatim.');
+            Assert.isFalse(permSweepRes.isComplete, 'Permission failure during sweep must mark isComplete=false.');
+
+            DigitalWalletTelemetryService.testNowUtcOverride = null;
         }
+    }
+
+    private static void assertExactTieTotal(
+        DigitalWalletTelemetryService.TelemetryResult res,
+        Integer expectedRows,
+        Decimal expectedCredits
+    ) {
+        Assert.areEqual(expectedRows, res.rows.size(), 'Exact reconciled row count must match without phantom duplicates.');
+        Decimal totalCredits = 0;
+        Integer count1200 = 0;
+        for (DigitalWalletTelemetryService.TelemetryUsageRow r : res.rows) {
+            totalCredits += r.creditsConsumed;
+            if (r.creditsConsumed == 1200) {
+                count1200 += 1;
+            }
+        }
+        Assert.areEqual(1, count1200, 'High-value 1,200 credit row must appear exactly once, never duplicated by OFFSET shift.');
+        Assert.areEqual(expectedCredits, totalCredits, 'Exact credit sum must match reconciled truth.');
     }
 
     private class DynamicMutatingSqlGateway implements ISqlQueryGateway {
         private final List<Map<String, Object>> backingRows = new List<Map<String, Object>>();
         private final Map<String, Object> delayedInjectRow;
         private final Boolean mutateContinuously;
+        public Integer injectAtCall = 2;
+        public Integer failAtCall = 0;
+        public String failMessage;
+        public Integer offsetQueryCount = 0;
+        public Integer tieReadQueryCount = 0;
         private Integer callCount = 0;
         private Integer continuousSeq = 0;
 
         DynamicMutatingSqlGateway(String orgId, String dayStr) {
-            this.backingRows.add(buildRefRow(dayStr + 'T08:00:00Z', 'Bot_1|' + orgId, 100));
-            this.backingRows.add(buildRefRow(dayStr + 'T09:00:00Z', 'Bot_2|' + orgId, 100));
-            this.backingRows.add(buildRefRow(dayStr + 'T10:00:00Z', 'Bot_3|' + orgId, 100));
-            this.backingRows.add(buildRefRow(dayStr + 'T11:00:00Z', 'Bot_4|' + orgId, 100));
-            this.backingRows.add(buildRefRow(dayStr + 'T12:00:00Z', 'Bot_5|' + orgId, 100));
-            this.delayedInjectRow = buildRefRow(dayStr + 'T08:30:00Z', 'Bot_Late|' + orgId, 250);
+            this.backingRows.add(buildRefRow(dayStr + 'T00:01:00Z', 'Bot_1|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T00:02:00Z', 'Bot_2|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T00:03:00Z', 'Bot_3|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T00:04:00Z', 'Bot_4|' + orgId, 100));
+            this.backingRows.add(buildRefRow(dayStr + 'T00:05:00Z', 'Bot_5|' + orgId, 100));
+            this.delayedInjectRow = buildRefRow(dayStr + 'T00:01:30Z', 'Bot_Late|' + orgId, 250);
             this.mutateContinuously = false;
         }
 
@@ -336,9 +382,12 @@ private class DigitalWalletTelemetryServiceTest {
         public List<Map<String, Object>> executeDataCloudSql(String sqlQuery, Map<String, Object> bindParams) {
             DefaultSqlQueryGateway.validateReadOnlyTelemetrySql(sqlQuery);
             this.callCount += 1;
-            if (this.delayedInjectRow != null && this.callCount == 2) {
+            if (this.failAtCall > 0 && this.callCount == this.failAtCall) {
+                throw new CalloutException(String.isBlank(this.failMessage) ? 'Simulated SQL error' : this.failMessage);
+            }
+            if (this.delayedInjectRow != null && this.callCount == this.injectAtCall) {
                 insertSorted(this.delayedInjectRow);
-            } else if (this.delayedInjectRow != null && this.mutateContinuously && this.callCount > 2) {
+            } else if (this.delayedInjectRow != null && this.mutateContinuously && this.callCount > this.injectAtCall) {
                 this.continuousSeq += 1;
                 Map<String, Object> extra = new Map<String, Object>(this.delayedInjectRow);
                 extra.put('unitsconsumed__c', 1 + this.continuousSeq);
@@ -348,6 +397,12 @@ private class DigitalWalletTelemetryServiceTest {
             String upperBound = extractTimestampBound(sqlQuery, '<=');
             Integer lim = extractIntToken(sqlQuery, 'LIMIT ', 2000);
             Integer off = extractIntToken(sqlQuery, 'OFFSET ', 0);
+            if (off > 0) {
+                this.offsetQueryCount += 1;
+            }
+            if (lowerBound != null && lowerBound.equals(upperBound)) {
+                this.tieReadQueryCount += 1;
+            }
 
             List<Map<String, Object>> matched = new List<Map<String, Object>>();
             for (Map<String, Object> r : this.backingRows) {

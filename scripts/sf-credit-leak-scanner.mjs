@@ -87,6 +87,10 @@ function parseStrictIsoDate(raw) {
   return trimmed;
 }
 
+function toStrictJsonNumber(rawValue) {
+  return typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : NaN;
+}
+
 function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
   const upper = String(commitmentBasis || '').trim().toUpperCase();
   const isMissingFactor =
@@ -99,27 +103,33 @@ function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
     return null;
   }
   if (upper === 'MARGINAL_OVERAGE') {
-    if (!isMissingFactor && Number(rawFactor) !== 1) {
-      missingFields.push('marginalCashFactor (must be 1 when commitmentBasis is MARGINAL_OVERAGE)');
-      return null;
+    if (!isMissingFactor) {
+      const n = toStrictJsonNumber(rawFactor);
+      if (n !== 1) {
+        missingFields.push('marginalCashFactor (must be JSON number 1 when commitmentBasis is MARGINAL_OVERAGE)');
+        return null;
+      }
     }
     return 1.0;
   }
   if (upper === 'PREPAID_UNUSED' || upper === 'PREPAID_POOL' || upper === 'AELA_FLAT' || upper === 'INCLUDED_ENTITLEMENT') {
-    if (!isMissingFactor && Number(rawFactor) !== 0) {
-      missingFields.push(`marginalCashFactor (must be 0 when commitmentBasis is ${upper})`);
-      return null;
+    if (!isMissingFactor) {
+      const n = toStrictJsonNumber(rawFactor);
+      if (n !== 0) {
+        missingFields.push(`marginalCashFactor (must be JSON number 0 when commitmentBasis is ${upper})`);
+        return null;
+      }
     }
     return 0.0;
   }
-  // HYBRID / PARTIAL_OVERAGE (MW-17): NEVER invent 0.5! Require explicit numeric factor in [0, 1] or mark null/uncertain.
+  // HYBRID / PARTIAL_OVERAGE (MW-17): NEVER invent 0.5 and NEVER coerce boolean/array/object via Number()!
   if (isMissingFactor) {
     missingFields.push('marginalCashFactor (required explicit numeric factor in [0, 1] for HYBRID commitmentBasis)');
     return null;
   }
-  const f = Number(rawFactor);
+  const f = toStrictJsonNumber(rawFactor);
   if (!Number.isFinite(f) || f < 0 || f > 1) {
-    missingFields.push('marginalCashFactor (out of range; must be numeric between 0 and 1 for HYBRID commitmentBasis)');
+    missingFields.push('marginalCashFactor (invalid type or out of range; must be a JSON number between 0 and 1 for HYBRID commitmentBasis)');
     return null;
   }
   return f;
@@ -261,24 +271,21 @@ function loadRateCard(rateCardPath) {
   // MW-17: Strict contract verification — calendar validity, vigencia/expiry, pricing coherence,
   // and commitment basis (Consumption Valuation vs Marginal Cash).
   const missingFields = [];
-  const hasUsdPerCredit =
-    raw.usdPerCredit !== undefined && Number.isFinite(Number(raw.usdPerCredit)) && Number(raw.usdPerCredit) > 0;
+  const parsedUsdPerCredit = toStrictJsonNumber(raw.usdPerCredit);
+  const parsedPackSize = toStrictJsonNumber(raw.packSizeCredits);
+  const parsedPackPrice = toStrictJsonNumber(raw.packPriceUsd);
+  const hasUsdPerCredit = Number.isFinite(parsedUsdPerCredit) && parsedUsdPerCredit > 0;
   const hasPackPricing =
-    raw.packSizeCredits !== undefined &&
-    raw.packPriceUsd !== undefined &&
-    Number.isFinite(Number(raw.packSizeCredits)) &&
-    Number(raw.packSizeCredits) > 0 &&
-    Number.isFinite(Number(raw.packPriceUsd)) &&
-    Number(raw.packPriceUsd) > 0;
+    Number.isFinite(parsedPackSize) && parsedPackSize > 0 && Number.isFinite(parsedPackPrice) && parsedPackPrice > 0;
   if (!hasUsdPerCredit && !hasPackPricing) {
     missingFields.push('usdPerCredit (or packSizeCredits + packPriceUsd)');
   }
   if (hasUsdPerCredit && hasPackPricing) {
-    const derived = Number(raw.packPriceUsd) / Number(raw.packSizeCredits);
+    const derived = parsedPackPrice / parsedPackSize;
     const tol = Math.max(1e-7, derived * 1e-4);
-    if (Math.abs(Number(raw.usdPerCredit) - derived) > tol) {
+    if (Math.abs(parsedUsdPerCredit - derived) > tol) {
       missingFields.push(
-        `pricing coherence mismatch (usdPerCredit=${Number(raw.usdPerCredit)} != packPriceUsd/packSizeCredits=${derived.toFixed(6)})`
+        `pricing coherence mismatch (usdPerCredit=${parsedUsdPerCredit} != packPriceUsd/packSizeCredits=${derived.toFixed(6)})`
       );
     }
   }
@@ -318,8 +325,8 @@ function loadRateCard(rateCardPath) {
     ['registeredExternalSimpleActionCredits', 0]
   ];
   for (const [key, minVal] of numericChecks) {
-    const val = raw[key];
-    if (val === undefined || !Number.isFinite(Number(val)) || Number(val) < minVal) {
+    const parsedVal = toStrictJsonNumber(raw[key]);
+    if (!Number.isFinite(parsedVal) || parsedVal < minVal) {
       missingFields.push(key);
     }
   }
@@ -335,10 +342,10 @@ function loadRateCard(rateCardPath) {
   }
   const marginalCashFactor = resolveMarginalCashFactor(commitmentBasis, raw.marginalCashFactor, missingFields);
 
-  const packSizeCredits = hasPackPricing ? Number(raw.packSizeCredits) : DEFAULT_RATE_CARD.packSizeCredits;
-  const packPriceUsd = hasPackPricing ? Number(raw.packPriceUsd) : DEFAULT_RATE_CARD.packPriceUsd;
+  const packSizeCredits = hasPackPricing ? parsedPackSize : DEFAULT_RATE_CARD.packSizeCredits;
+  const packPriceUsd = hasPackPricing ? parsedPackPrice : DEFAULT_RATE_CARD.packPriceUsd;
   const usdPerCredit = hasUsdPerCredit
-    ? Number(raw.usdPerCredit)
+    ? parsedUsdPerCredit
     : hasPackPricing
       ? packPriceUsd / packSizeCredits
       : DEFAULT_RATE_CARD.usdPerCredit;
@@ -349,7 +356,7 @@ function loadRateCard(rateCardPath) {
 
   let data360TierMultiplier = 1.0;
   if (raw.data360TierMultiplier !== undefined) {
-    const m = Number(raw.data360TierMultiplier);
+    const m = toStrictJsonNumber(raw.data360TierMultiplier);
     if (!Number.isFinite(m) || m <= 0) {
       missingFields.push('data360TierMultiplier (must be positive)');
     } else {
@@ -358,7 +365,7 @@ function loadRateCard(rateCardPath) {
   }
   let data360UsdPerCredit = usdPerCredit * data360TierMultiplier;
   if (raw.data360UsdPerCredit !== undefined) {
-    const d360Rate = Number(raw.data360UsdPerCredit);
+    const d360Rate = toStrictJsonNumber(raw.data360UsdPerCredit);
     if (!Number.isFinite(d360Rate) || d360Rate <= 0) {
       missingFields.push('data360UsdPerCredit (must be positive)');
     } else {
@@ -381,17 +388,17 @@ function loadRateCard(rateCardPath) {
     packSizeCredits: Number.isFinite(packSizeCredits) && packSizeCredits > 0 ? packSizeCredits : DEFAULT_RATE_CARD.packSizeCredits,
     packPriceUsd: Number.isFinite(packPriceUsd) && packPriceUsd > 0 ? packPriceUsd : usdPerCredit * 100_000,
     usdPerCredit,
-    standardActionCredits: Number.isFinite(Number(raw.standardActionCredits))
-      ? Number(raw.standardActionCredits)
+    standardActionCredits: Number.isFinite(toStrictJsonNumber(raw.standardActionCredits))
+      ? toStrictJsonNumber(raw.standardActionCredits)
       : DEFAULT_RATE_CARD.standardActionCredits,
-    voiceActionCredits: Number.isFinite(Number(raw.voiceActionCredits))
-      ? Number(raw.voiceActionCredits)
+    voiceActionCredits: Number.isFinite(toStrictJsonNumber(raw.voiceActionCredits))
+      ? toStrictJsonNumber(raw.voiceActionCredits)
       : DEFAULT_RATE_CARD.voiceActionCredits,
-    sandboxActionCredits: Number.isFinite(Number(raw.sandboxActionCredits))
-      ? Number(raw.sandboxActionCredits)
+    sandboxActionCredits: Number.isFinite(toStrictJsonNumber(raw.sandboxActionCredits))
+      ? toStrictJsonNumber(raw.sandboxActionCredits)
       : DEFAULT_RATE_CARD.sandboxActionCredits,
-    registeredExternalSimpleActionCredits: Number.isFinite(Number(raw.registeredExternalSimpleActionCredits))
-      ? Number(raw.registeredExternalSimpleActionCredits)
+    registeredExternalSimpleActionCredits: Number.isFinite(toStrictJsonNumber(raw.registeredExternalSimpleActionCredits))
+      ? toStrictJsonNumber(raw.registeredExternalSimpleActionCredits)
       : DEFAULT_RATE_CARD.registeredExternalSimpleActionCredits,
     data360TierModel:
       typeof raw.data360TierModel === 'string' && raw.data360TierModel.trim()
@@ -2629,11 +2636,12 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
 
   const findingRows = analysis.findings
     .map((f) => {
-      const compList = f.components
+      const comps = Array.isArray(f.components) ? f.components : [];
+      const compList = comps
         .slice(0, 6)
         .map((item) => `<li><code>${escapeHtml(item)}</code></li>`)
         .join('');
-      const extraCount = f.components.length > 6 ? `<li class="muted">+ ${f.components.length - 6} additional component(s)</li>` : '';
+      const extraCount = comps.length > 6 ? `<li class="muted">+ ${comps.length - 6} additional component(s)</li>` : '';
       const consVal = f.monthlyConsumptionValueUsd !== undefined ? f.monthlyConsumptionValueUsd : f.monthlyUsd;
       const cashVal = f.monthlyMarginalCashUsd !== undefined ? f.monthlyMarginalCashUsd : f.monthlyUsd;
       const usdCell =

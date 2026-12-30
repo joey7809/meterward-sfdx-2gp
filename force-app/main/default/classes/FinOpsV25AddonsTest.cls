@@ -177,12 +177,13 @@ private class FinOpsV25AddonsTest {
         };
 
         System.runAs(adminUser) {
-            // 1. Continuation completes across 3 pages where final row crosses threshold (MW-10)
+            // 1. Continuation completes across 3 pages where final row crosses threshold (MW-10, clock-independent)
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayStr + ' 12:00:00');
             WatchdogTieSqlGateway pagedSql = new WatchdogTieSqlGateway(
                 new List<Map<String, Object>>{
-                    buildRefTelemetryRow(todayStr + 'T08:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000),
-                    buildRefTelemetryRow(todayStr + 'T09:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000),
-                    buildRefTelemetryRow(todayStr + 'T10:00:00Z', 'Late_Page_Bot|' + currentOrg, 4000)
+                    buildRefTelemetryRow(todayStr + 'T00:01:00Z', 'Late_Page_Bot|' + currentOrg, 4000),
+                    buildRefTelemetryRow(todayStr + 'T00:02:00Z', 'Late_Page_Bot|' + currentOrg, 4000),
+                    buildRefTelemetryRow(todayStr + 'T00:03:00Z', 'Late_Page_Bot|' + currentOrg, 4000)
                 },
                 null,
                 false
@@ -194,6 +195,8 @@ private class FinOpsV25AddonsTest {
 
             Integer caught = FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
             Assert.areEqual(1, caught, 'Continuation drain must catch threshold breach on final page.');
+            Assert.isTrue(pagedSql.totalRowsReturned >= 3, 'Continuation drain must stream actual rows (non-vacuous).');
+            DigitalWalletTelemetryService.testNowUtcOverride = null;
 
             // 2. Truncated window (maxBatches=1 with unread pages remaining) must NOT advance watermark!
             delete [SELECT Id FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'WATCHDOG_WATERMARK' WITH USER_MODE];
@@ -318,8 +321,10 @@ private class FinOpsV25AddonsTest {
         Id armedVer = FinOpsTestDataFactory.fakeBotVersionId(88);
         String currentOrg = UserInfo.getOrganizationId();
         String todayUtc = Datetime.now().formatGmt('yyyy-MM-dd');
-        String tieT = todayUtc + 'T15:00:00Z';
-        String tieT2 = todayUtc + 'T15:01:00Z';
+        // MW-10 REV-0005: Clock-independent elapsed timestamps (00:00:00Z / 00:00:01Z) verified under
+        // BOTH 12:00 UTC and 20:00 UTC deterministic snapshot cutoffs so assertions can NEVER pass vacuously!
+        String tieT = todayUtc + 'T00:00:00Z';
+        String tieT2 = todayUtc + 'T00:00:01Z';
 
         // Policy cap = 10,000; true total = 199*40 + 1,200 + 1 + 1 = 9,162 (< 10,000 cap!).
         // Unfixed OFFSET shift duplicating 1,200 would yield 10,361 (>= 10,000) and falsely kill the bot!
@@ -344,12 +349,18 @@ private class FinOpsV25AddonsTest {
             FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = 4;
 
             Test.startTest();
-            // (a) Single concurrent insertion at T then stabilizes -> Watchdog reconciles to 9,162 < 10,000 -> 0 auto-trips!
-            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(
-                new WatchdogTieSqlGateway(seedRows, lateRow, false)
-            );
+            // (a) Single concurrent insertion at T then stabilizes under 12:00 UTC cutoff -> reconciles to 9,162 < 10,000 -> 0 auto-trips!
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 12:00:00');
+            WatchdogTieSqlGateway stableGw = new WatchdogTieSqlGateway(seedRows, lateRow, false);
+            DigitalWalletTelemetryService stableSvc = new DigitalWalletTelemetryService(stableGw);
+            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = stableSvc;
             Integer evalStable = FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
             Test.getEventBus().deliver();
+            Assert.isTrue(stableGw.offsetQueryCount >= 1, 'Watchdog must execute Page 2 OFFSET query (non-vacuous).');
+            Assert.isTrue(stableGw.tieReadQueryCount >= 2, 'Watchdog must execute tie-group consistency re-reads.');
+            Assert.isTrue(stableGw.totalRowsReturned >= 400, 'Watchdog must actually stream tie rows under 12:00 UTC cutoff.');
+            Assert.areEqual('OK', stableSvc.getLastTelemetryResult().status, 'Stabilized Watchdog scan must close OK.');
+            Assert.areEqual(202, stableSvc.getLastTelemetryResult().rows.size(), 'Reconciled Watchdog window must contain exact 202 rows.');
             Assert.areEqual(0, evalStable, 'Reconciled 9,162 credits (< 10,000 cap, < 3x baseline 15,000) must produce 0 anomalies.');
             Assert.areEqual(0, mockGw.deactivatedVersionIds.size(), 'Reconciled full-page tie must NEVER falsely kill HARD_STOP_AND_KILL bot.');
             Assert.isNull(
@@ -357,15 +368,20 @@ private class FinOpsV25AddonsTest {
                 'Reconciled below-cap bot must not create or trip durable guardrail counter.'
             );
 
-            // (b) Continuous mutation across tie verification passes -> PARTIAL_TRUNCATED -> 0 kills & 0 watermark advance!
+            // (b) Continuous mutation across tie verification passes under 20:00 UTC cutoff -> PARTIAL_TRUNCATED -> 0 kills & 0 watermark advance!
             delete [SELECT Id FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'WATCHDOG_WATERMARK' WITH USER_MODE];
-            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = new DigitalWalletTelemetryService(
-                new WatchdogTieSqlGateway(seedRows, lateRow, true)
-            );
+            DigitalWalletTelemetryService.testNowUtcOverride = Datetime.valueOfGmt(todayUtc + ' 20:00:00');
+            WatchdogTieSqlGateway unstableGw = new WatchdogTieSqlGateway(seedRows, lateRow, true);
+            DigitalWalletTelemetryService unstableSvc = new DigitalWalletTelemetryService(unstableGw);
+            FinOpsAnomalyWatchdogScheduler.testTelemetryServiceOverride = unstableSvc;
             FinOpsAnomalyWatchdogScheduler.executeWatchdogScan();
             Test.getEventBus().deliver();
             Test.stopTest();
 
+            Assert.isTrue(unstableGw.offsetQueryCount >= 1, 'Unstable tie run must exercise Page 2 OFFSET query.');
+            Assert.isTrue(unstableGw.tieReadQueryCount >= 2, 'Unstable tie run must exercise tie verification re-reads.');
+            Assert.areEqual('PARTIAL_TRUNCATED', unstableSvc.getLastTelemetryResult().status, 'Unstable tie must resolve PARTIAL_TRUNCATED.');
+            Assert.isFalse(unstableSvc.getLastTelemetryResult().tieConsistencyVerified, 'Unstable tie must set tieConsistencyVerified=false.');
             Assert.areEqual(0, mockGw.deactivatedVersionIds.size(), 'Unstable full-page tie must NEVER request bot deactivation.');
             Assert.isNull(
                 FinOpsBudgetCounterHelper.inspectDurableCounter('Tie_Safe_Bot', 'PRODUCTION'),
@@ -376,7 +392,15 @@ private class FinOpsV25AddonsTest {
                 [SELECT COUNT() FROM FinOps_Budget_Counter__c WHERE Bot_Api_Name__c = 'WATCHDOG_WATERMARK' WITH USER_MODE],
                 'Unstable full-page tie must NEVER advance Watchdog watermark.'
             );
+            List<FinOps_Audit_Log__c> degradeLogs = [
+                SELECT Reason_Detail__c
+                FROM FinOps_Audit_Log__c
+                WHERE Bot_Api_Name__c = 'WATCHDOG_TELEMETRY'
+                WITH USER_MODE
+            ];
+            Assert.isTrue(!degradeLogs.isEmpty(), 'Unstable tie must log explicit WATCHDOG_TELEMETRY degradation audit evidence.');
 
+            DigitalWalletTelemetryService.testNowUtcOverride = null;
             FinOpsAnomalyWatchdogScheduler.testPageSizeOverride = null;
             FinOpsAnomalyWatchdogScheduler.testMaxPagesOverride = null;
             FinOpsAnomalyWatchdogScheduler.testMaxContinuationBatchesOverride = null;
@@ -495,6 +519,9 @@ private class FinOpsV25AddonsTest {
         private final List<Map<String, Object>> backingRows = new List<Map<String, Object>>();
         private final Map<String, Object> delayedInjectRow;
         private final Boolean keepMutating;
+        public Integer offsetQueryCount = 0;
+        public Integer tieReadQueryCount = 0;
+        public Integer totalRowsReturned = 0;
         private Integer callCount = 0;
         private Integer seq = 0;
 
@@ -523,6 +550,12 @@ private class FinOpsV25AddonsTest {
             String upperBound = extractBound(sqlQuery, '<=');
             Integer lim = extractInt(sqlQuery, 'LIMIT ', 2000);
             Integer off = extractInt(sqlQuery, 'OFFSET ', 0);
+            if (off > 0) {
+                this.offsetQueryCount += 1;
+            }
+            if (lowerBound != null && lowerBound.equals(upperBound)) {
+                this.tieReadQueryCount += 1;
+            }
 
             List<Map<String, Object>> matched = new List<Map<String, Object>>();
             for (Map<String, Object> r : this.backingRows) {
@@ -535,6 +568,7 @@ private class FinOpsV25AddonsTest {
             for (Integer i = off; i < matched.size() && page.size() < lim; i++) {
                 page.add(matched[i]);
             }
+            this.totalRowsReturned += page.size();
             return page;
         }
 

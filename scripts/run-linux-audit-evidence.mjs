@@ -221,6 +221,10 @@ function main() {
             prepaid: { ...baseCard, commitmentBasis: 'PREPAID_UNUSED' },
             hybrid_omitted: { ...baseCard, commitmentBasis: 'HYBRID' },
             hybrid_null: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: null },
+            hybrid_false: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: false },
+            hybrid_true: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: true },
+            hybrid_arr_empty: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: [] },
+            hybrid_arr_02: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: [0.2] },
             hybrid_02: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: 0.2 },
             hybrid_bad: { ...baseCard, commitmentBasis: 'HYBRID', marginalCashFactor: 1.5 }
         };

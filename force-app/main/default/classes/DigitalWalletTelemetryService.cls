@@ -12,6 +12,9 @@ public with sharing class DigitalWalletTelemetryService {
     public static final Decimal STANDARD_USD_PER_CREDIT = 0.005;
     public static final Integer DEFAULT_MAX_PAGES = 5;
 
+    @TestVisible
+    private static Datetime testNowUtcOverride;
+
     private final ISqlQueryGateway sqlGateway;
     private TelemetryResult lastTelemetryResult;
 
@@ -329,7 +332,7 @@ public with sharing class DigitalWalletTelemetryService {
     ) {
         TelemetryQueryOptions safeOpts = DigitalWalletSqlBuilder.normalizeOptions(options);
         if (String.isBlank(safeOpts.snapshotCutoffUtc)) {
-            safeOpts.snapshotCutoffUtc = Datetime.now().formatGmt('yyyy-MM-dd\'T\'HH:mm:ss\'Z\'');
+            safeOpts.snapshotCutoffUtc = resolveNowUtc().formatGmt('yyyy-MM-dd\'T\'HH:mm:ss\'Z\'');
         }
         Integer safeBatches = (maxContinuationBatches == null || maxContinuationBatches <= 0)
             ? 4
@@ -357,9 +360,11 @@ public with sharing class DigitalWalletTelemetryService {
             verifyAmbiguousTieGroups(safeOpts, state, combined, safeBatches);
         }
         if (combined.isComplete == true && combined.pagesFetched > 1 && safeOpts.reconcileLateArrivals == true) {
-            runLateArrivalReconciliationPass(safeOpts, state, combined);
+            runLateArrivalReconciliationPass(safeOpts, state, combined, safeBatches);
         }
-        DigitalWalletTelemetryHelper.finalizeStatus(combined, safeOpts);
+        if (combined.status != 'ERROR' && combined.status != 'INSUFFICIENT_PERMISSION') {
+            DigitalWalletTelemetryHelper.finalizeStatus(combined, safeOpts);
+        }
         this.lastTelemetryResult = combined;
         return combined;
     }
@@ -482,7 +487,8 @@ public with sharing class DigitalWalletTelemetryService {
     private void runLateArrivalReconciliationPass(
         TelemetryQueryOptions baseOpts,
         DigitalWalletTelemetryHelper.PaginationState state,
-        TelemetryResult result
+        TelemetryResult result,
+        Integer maxBatches
     ) {
         if (String.isBlank(state.firstPageLastTs)) {
             return;
@@ -496,26 +502,49 @@ public with sharing class DigitalWalletTelemetryService {
         sweepOpts.pageSize = baseOpts.pageSize;
         sweepOpts.maxPages = baseOpts.maxPages;
         sweepOpts.schemaMapping = baseOpts.schemaMapping;
+        sweepOpts.verifyTieGroupConsistency = baseOpts.verifyTieGroupConsistency;
+        sweepOpts.maxTieVerificationPasses = baseOpts.maxTieVerificationPasses;
         sweepOpts.cursorToken = null;
         sweepOpts.snapshotCutoffUtc = state.firstPageLastTs;
 
         TelemetryResult sweepResult = new TelemetryResult();
         DigitalWalletTelemetryHelper.PaginationState sweepState = initPaginationState(sweepOpts);
-        fetchPages(sweepOpts, sweepState, sweepResult);
+        Integer safeBatches = Math.max(1, maxBatches == null ? 1 : maxBatches);
+        for (Integer b = 0; b < safeBatches; b++) {
+            sweepOpts.cursorToken = sweepState.currentCursorTs;
+            sweepOpts.offset = sweepState.intraTsOffset;
+            fetchPages(sweepOpts, sweepState, sweepResult);
+            if (sweepResult.status == 'ERROR' || sweepResult.status == 'INSUFFICIENT_PERMISSION'
+                || sweepResult.hasMore != true) {
+                break;
+            }
+        }
+        if (sweepResult.isComplete == true && !sweepState.ambiguousTieTimestamps.isEmpty()
+            && sweepOpts.verifyTieGroupConsistency == true) {
+            verifyAmbiguousTieGroups(sweepOpts, sweepState, sweepResult, safeBatches);
+        }
         if (sweepResult.status == 'ERROR' || sweepResult.status == 'INSUFFICIENT_PERMISSION') {
             result.status = sweepResult.status;
             result.statusDetail = 'Late-arrival reconciliation pass failed: ' + sweepResult.statusDetail;
             result.isComplete = false;
+            result.hasMore = false;
+            result.tieConsistencyVerified = false;
             return;
         }
-        if (sweepResult.hasMore == true || sweepResult.isComplete != true) {
-            result.status = 'PARTIAL_TRUNCATED';
-            result.statusDetail = 'Late-arrival reconciliation pass reached page cap; window marked incomplete.';
-            result.isComplete = false;
-            result.hasMore = true;
+        if (sweepResult.hasMore == true || sweepResult.isComplete != true || sweepResult.tieConsistencyVerified != true) {
+            markTieUncertainty(
+                result,
+                String.isNotBlank(sweepResult.statusDetail)
+                    ? sweepResult.statusDetail
+                    : 'Late-arrival reconciliation pass reached page cap or detected unstable tie mutation; window marked incomplete.'
+            );
             return;
         }
-        DigitalWalletTelemetryHelper.reconcileLateArrivalRows(sweepResult.rows, state, result);
+        DigitalWalletTelemetryHelper.replaceRowsUpToTimestamp(state.firstPageLastTs, sweepResult.rows, state, result);
+    }
+
+    private static Datetime resolveNowUtc() {
+        return (Test.isRunningTest() && testNowUtcOverride != null) ? testNowUtcOverride : Datetime.now();
     }
 
     private class TieVerificationContext {
@@ -556,6 +585,7 @@ public with sharing class DigitalWalletTelemetryService {
                 vCtx.result.status = groupRead.status;
                 vCtx.result.statusDetail = 'Tie-group consistency check failed at ' + tieTs + ': ' + groupRead.statusDetail;
                 vCtx.result.isComplete = false;
+                vCtx.result.hasMore = false;
                 vCtx.result.tieConsistencyVerified = false;
                 return false;
             }

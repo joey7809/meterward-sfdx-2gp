@@ -89,6 +89,10 @@ function parseStrictIsoDate(raw) {
     return trimmed;
 }
 
+function toStrictJsonNumber(rawValue) {
+    return typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : NaN;
+}
+
 function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
     const upper = String(commitmentBasis || '').trim().toUpperCase();
     const isMissingFactor =
@@ -101,27 +105,33 @@ function resolveMarginalCashFactor(commitmentBasis, rawFactor, missingFields) {
         return null;
     }
     if (upper === 'MARGINAL_OVERAGE') {
-        if (!isMissingFactor && Number(rawFactor) !== 1) {
-            missingFields.push('marginalCashFactor (must be 1 when commitmentBasis is MARGINAL_OVERAGE)');
-            return null;
+        if (!isMissingFactor) {
+            const n = toStrictJsonNumber(rawFactor);
+            if (n !== 1) {
+                missingFields.push('marginalCashFactor (must be JSON number 1 when commitmentBasis is MARGINAL_OVERAGE)');
+                return null;
+            }
         }
         return 1.0;
     }
     if (upper === 'PREPAID_UNUSED' || upper === 'PREPAID_POOL' || upper === 'AELA_FLAT' || upper === 'INCLUDED_ENTITLEMENT') {
-        if (!isMissingFactor && Number(rawFactor) !== 0) {
-            missingFields.push(`marginalCashFactor (must be 0 when commitmentBasis is ${upper})`);
-            return null;
+        if (!isMissingFactor) {
+            const n = toStrictJsonNumber(rawFactor);
+            if (n !== 0) {
+                missingFields.push(`marginalCashFactor (must be JSON number 0 when commitmentBasis is ${upper})`);
+                return null;
+            }
         }
         return 0.0;
     }
-    // HYBRID / PARTIAL_OVERAGE (MW-17): NEVER invent 0.5! Require explicit numeric factor in [0, 1] or mark null/uncertain.
+    // HYBRID / PARTIAL_OVERAGE (MW-17): NEVER invent 0.5 and NEVER coerce boolean/array/object via Number()!
     if (isMissingFactor) {
         missingFields.push('marginalCashFactor (required explicit numeric factor in [0, 1] for HYBRID commitmentBasis)');
         return null;
     }
-    const f = Number(rawFactor);
+    const f = toStrictJsonNumber(rawFactor);
     if (!Number.isFinite(f) || f < 0 || f > 1) {
-        missingFields.push('marginalCashFactor (out of range; must be numeric between 0 and 1 for HYBRID commitmentBasis)');
+        missingFields.push('marginalCashFactor (invalid type or out of range; must be a JSON number between 0 and 1 for HYBRID commitmentBasis)');
         return null;
     }
     return f;
@@ -262,23 +272,21 @@ function loadRateCard(rateCardPath) {
     const usdRaw = raw.usdPerCredit ?? raw.USD_PER_CREDIT;
     const packSizeRaw = raw.packSizeCredits ?? raw.PACK_SIZE_CREDITS;
     const packPriceRaw = raw.packPriceUsd ?? raw.PACK_PRICE_USD;
-    const hasUsd = usdRaw !== undefined && Number.isFinite(Number(usdRaw)) && Number(usdRaw) > 0;
+    const parsedUsd = toStrictJsonNumber(usdRaw);
+    const parsedPackSize = toStrictJsonNumber(packSizeRaw);
+    const parsedPackPrice = toStrictJsonNumber(packPriceRaw);
+    const hasUsd = Number.isFinite(parsedUsd) && parsedUsd > 0;
     const hasPack =
-        packSizeRaw !== undefined &&
-        packPriceRaw !== undefined &&
-        Number.isFinite(Number(packSizeRaw)) &&
-        Number(packSizeRaw) > 0 &&
-        Number.isFinite(Number(packPriceRaw)) &&
-        Number(packPriceRaw) > 0;
+        Number.isFinite(parsedPackSize) && parsedPackSize > 0 && Number.isFinite(parsedPackPrice) && parsedPackPrice > 0;
     if (!hasUsd && !hasPack) {
         missingFields.push('usdPerCredit (or packSizeCredits + packPriceUsd)');
     }
     if (hasUsd && hasPack) {
-        const derived = Number(packPriceRaw) / Number(packSizeRaw);
+        const derived = parsedPackPrice / parsedPackSize;
         const tol = Math.max(1e-7, derived * 1e-4);
-        if (Math.abs(Number(usdRaw) - derived) > tol) {
+        if (Math.abs(parsedUsd - derived) > tol) {
             missingFields.push(
-                `pricing coherence mismatch (usdPerCredit=${Number(usdRaw)} != packPriceUsd/packSizeCredits=${derived.toFixed(6)})`
+                `pricing coherence mismatch (usdPerCredit=${parsedUsd} != packPriceUsd/packSizeCredits=${derived.toFixed(6)})`
             );
         }
     }
@@ -320,16 +328,20 @@ function loadRateCard(rateCardPath) {
     const commitmentRaw = raw.commitmentBasis ?? raw.COMMITMENT_BASIS;
     const marginalRaw = raw.marginalCashFactor ?? raw.MARGINAL_CASH_FACTOR;
 
-    if (stdRaw === undefined || !Number.isFinite(Number(stdRaw)) || Number(stdRaw) <= 0) {
+    const parsedStd = toStrictJsonNumber(stdRaw);
+    const parsedVoice = toStrictJsonNumber(voiceRaw);
+    const parsedSbx = toStrictJsonNumber(sbxRaw);
+    const parsedExt = toStrictJsonNumber(extRaw);
+    if (!Number.isFinite(parsedStd) || parsedStd <= 0) {
         missingFields.push('standardActionCredits');
     }
-    if (voiceRaw === undefined || !Number.isFinite(Number(voiceRaw)) || Number(voiceRaw) <= 0) {
+    if (!Number.isFinite(parsedVoice) || parsedVoice <= 0) {
         missingFields.push('voiceActionCredits');
     }
-    if (sbxRaw === undefined || !Number.isFinite(Number(sbxRaw)) || Number(sbxRaw) <= 0) {
+    if (!Number.isFinite(parsedSbx) || parsedSbx <= 0) {
         missingFields.push('sandboxActionCredits');
     }
-    if (extRaw === undefined || !Number.isFinite(Number(extRaw)) || Number(extRaw) < 0) {
+    if (!Number.isFinite(parsedExt) || parsedExt < 0) {
         missingFields.push('registeredExternalSimpleActionCredits');
     }
     if (typeof data360ModelRaw !== 'string' || !data360ModelRaw.trim()) {
@@ -342,9 +354,9 @@ function loadRateCard(rateCardPath) {
     }
     const marginalCashFactor = resolveMarginalCashFactor(commitmentBasis, marginalRaw, missingFields);
 
-    const packSize = hasPack ? Number(packSizeRaw) : DEFAULT_RATE_CARD.PACK_SIZE_CREDITS;
-    const packPrice = hasPack ? Number(packPriceRaw) : DEFAULT_RATE_CARD.PACK_PRICE_USD;
-    const usdPerCredit = hasUsd ? Number(usdRaw) : hasPack ? packPrice / packSize : DEFAULT_RATE_CARD.USD_PER_CREDIT;
+    const packSize = hasPack ? parsedPackSize : DEFAULT_RATE_CARD.PACK_SIZE_CREDITS;
+    const packPrice = hasPack ? parsedPackPrice : DEFAULT_RATE_CARD.PACK_PRICE_USD;
+    const usdPerCredit = hasUsd ? parsedUsd : hasPack ? packPrice / packSize : DEFAULT_RATE_CARD.USD_PER_CREDIT;
 
     if (!Number.isFinite(usdPerCredit) || usdPerCredit <= 0) {
         throw new Error(`Invalid usdPerCredit in --rate-card "${absPath}". Must be a positive number.`);
@@ -353,7 +365,7 @@ function loadRateCard(rateCardPath) {
     let data360TierMultiplier = 1.0;
     const d360MultRaw = raw.data360TierMultiplier ?? raw.DATA_360_TIER_MULTIPLIER;
     if (d360MultRaw !== undefined) {
-        const m = Number(d360MultRaw);
+        const m = toStrictJsonNumber(d360MultRaw);
         if (!Number.isFinite(m) || m <= 0) {
             missingFields.push('data360TierMultiplier (must be positive)');
         } else {
@@ -363,7 +375,7 @@ function loadRateCard(rateCardPath) {
     let data360UsdPerCredit = usdPerCredit * data360TierMultiplier;
     const d360UsdRaw = raw.data360UsdPerCredit ?? raw.DATA_360_USD_PER_CREDIT;
     if (d360UsdRaw !== undefined) {
-        const d360Rate = Number(d360UsdRaw);
+        const d360Rate = toStrictJsonNumber(d360UsdRaw);
         if (!Number.isFinite(d360Rate) || d360Rate <= 0) {
             missingFields.push('data360UsdPerCredit (must be positive)');
         } else {
@@ -387,38 +399,27 @@ function loadRateCard(rateCardPath) {
         USD_PER_CREDIT: usdPerCredit,
         PACK_SIZE_CREDITS: Number.isFinite(packSize) && packSize > 0 ? packSize : DEFAULT_RATE_CARD.PACK_SIZE_CREDITS,
         PACK_PRICE_USD: Number.isFinite(packPrice) && packPrice > 0 ? packPrice : usdPerCredit * 100000,
-        STANDARD_ACTION_CREDITS:
-            stdRaw !== undefined && Number.isFinite(Number(stdRaw))
-                ? Number(stdRaw)
-                : DEFAULT_RATE_CARD.STANDARD_ACTION_CREDITS,
-        VOICE_ACTION_CREDITS:
-            voiceRaw !== undefined && Number.isFinite(Number(voiceRaw))
-                ? Number(voiceRaw)
-                : DEFAULT_RATE_CARD.VOICE_ACTION_CREDITS,
-        SANDBOX_ACTION_CREDITS:
-            sbxRaw !== undefined && Number.isFinite(Number(sbxRaw))
-                ? Number(sbxRaw)
-                : DEFAULT_RATE_CARD.SANDBOX_ACTION_CREDITS,
-        REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS:
-            extRaw !== undefined && Number.isFinite(Number(extRaw))
-                ? Number(extRaw)
-                : DEFAULT_RATE_CARD.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS,
-        PROMPT_ACTION_CREDITS: Number(
-            raw.promptActionCredits ??
-                raw.PROMPT_ACTION_CREDITS ??
-                stdRaw ??
-                DEFAULT_RATE_CARD.PROMPT_ACTION_CREDITS
-        ),
-        DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN: Number(
-            raw.datastreamFullRefreshCreditsPerRun ??
-                raw.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN ??
-                DEFAULT_RATE_CARD.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN
-        ),
-        DATASTREAM_INCREMENTAL_CREDITS_PER_RUN: Number(
-            raw.datastreamIncrementalCreditsPerRun ??
-                raw.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN ??
-                DEFAULT_RATE_CARD.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN
-        ),
+        STANDARD_ACTION_CREDITS: Number.isFinite(parsedStd) ? parsedStd : DEFAULT_RATE_CARD.STANDARD_ACTION_CREDITS,
+        VOICE_ACTION_CREDITS: Number.isFinite(parsedVoice) ? parsedVoice : DEFAULT_RATE_CARD.VOICE_ACTION_CREDITS,
+        SANDBOX_ACTION_CREDITS: Number.isFinite(parsedSbx) ? parsedSbx : DEFAULT_RATE_CARD.SANDBOX_ACTION_CREDITS,
+        REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS: Number.isFinite(parsedExt)
+            ? parsedExt
+            : DEFAULT_RATE_CARD.REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS,
+        PROMPT_ACTION_CREDITS: Number.isFinite(toStrictJsonNumber(raw.promptActionCredits ?? raw.PROMPT_ACTION_CREDITS))
+            ? toStrictJsonNumber(raw.promptActionCredits ?? raw.PROMPT_ACTION_CREDITS)
+            : Number.isFinite(parsedStd)
+              ? parsedStd
+              : DEFAULT_RATE_CARD.PROMPT_ACTION_CREDITS,
+        DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN: Number.isFinite(
+            toStrictJsonNumber(raw.datastreamFullRefreshCreditsPerRun ?? raw.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN)
+        )
+            ? toStrictJsonNumber(raw.datastreamFullRefreshCreditsPerRun ?? raw.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN)
+            : DEFAULT_RATE_CARD.DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN,
+        DATASTREAM_INCREMENTAL_CREDITS_PER_RUN: Number.isFinite(
+            toStrictJsonNumber(raw.datastreamIncrementalCreditsPerRun ?? raw.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN)
+        )
+            ? toStrictJsonNumber(raw.datastreamIncrementalCreditsPerRun ?? raw.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN)
+            : DEFAULT_RATE_CARD.DATASTREAM_INCREMENTAL_CREDITS_PER_RUN,
         DATA_360_TIER_MODEL:
             typeof data360ModelRaw === 'string' && data360ModelRaw.trim()
                 ? data360ModelRaw.trim()

@@ -320,7 +320,49 @@ public with sharing class DigitalWalletTelemetryHelper {
     }
 
     /**
+     * @description Replaces all primary-pass rows at or before cutoffTs with verified sweep rows,
+     *              eliminating any duplicated or shifted rows from late-arrival sweeps while
+     *              preserving rows strictly after cutoffTs and syncing totalEmittedByFp (MW-07).
+     * @param cutoffTs        Inclusive ISO-8601 upper-bound timestamp covered by the verified sweep.
+     * @param replacementRows Verified complete rows in [startDate, cutoffTs].
+     * @param state           Active PaginationState whose totalEmittedByFp will be synchronized.
+     * @param result          Target TelemetryResult to update in place.
+     */
+    public static void replaceRowsUpToTimestamp(
+        String cutoffTs,
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> replacementRows,
+        PaginationState state,
+        DigitalWalletTelemetryService.TelemetryResult result
+    ) {
+        if (String.isBlank(cutoffTs) || result == null) {
+            return;
+        }
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> safeReplacement =
+            (replacementRows == null) ? new List<DigitalWalletTelemetryService.TelemetryUsageRow>() : replacementRows;
+        Map<String, Integer> oldCounts = new Map<String, Integer>();
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> tailRows =
+            new List<DigitalWalletTelemetryService.TelemetryUsageRow>();
+        for (DigitalWalletTelemetryService.TelemetryUsageRow row : result.rows) {
+            if (String.isNotBlank(row.eventTime) && row.eventTime <= cutoffTs) {
+                String fp = buildRowFingerprint(row);
+                Integer c = oldCounts.get(fp);
+                oldCounts.put(fp, (c == null ? 0 : c) + 1);
+            } else {
+                tailRows.add(row);
+            }
+        }
+        Map<String, Integer> newCounts = buildRowMultiset(safeReplacement);
+        List<DigitalWalletTelemetryService.TelemetryUsageRow> rebuilt =
+            new List<DigitalWalletTelemetryService.TelemetryUsageRow>();
+        rebuilt.addAll(safeReplacement);
+        rebuilt.addAll(tailRows);
+        result.rows = rebuilt;
+        syncMultisetDelta(oldCounts, newCounts, state, result);
+    }
+
+    /**
      * @description Finalizes TelemetryResult status (OK, STALE_DATA, or NO_DATA) from fetched rows.
+     *              Preserves explicit ERROR and INSUFFICIENT_PERMISSION statuses verbatim (MW-07).
      * @param result TelemetryResult populated with fetched rows.
      * @param opts   TelemetryQueryOptions containing optional staleness threshold.
      */
@@ -328,6 +370,11 @@ public with sharing class DigitalWalletTelemetryHelper {
         DigitalWalletTelemetryService.TelemetryResult result,
         DigitalWalletTelemetryService.TelemetryQueryOptions opts
     ) {
+        if (result.status == 'ERROR' || result.status == 'INSUFFICIENT_PERMISSION') {
+            result.isComplete = false;
+            result.hasMore = false;
+            return;
+        }
         if (result.hasMore == true || result.isComplete == false) {
             result.status = 'PARTIAL_TRUNCATED';
             result.isComplete = false;
