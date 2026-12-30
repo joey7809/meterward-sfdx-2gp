@@ -160,11 +160,17 @@ public with sharing class DigitalWalletTelemetryService {
         public String environmentType;
         /** @description Optional correlation identifier when enriched. */
         public String correlationKey;
-        /** @description Aggregated count of executed actions for the telemetry row. */
+        /** @description Aggregated count of executed actions for the telemetry row (null when absent in DLO SELECT). */
         public Decimal actionCount;
+        /** @description True ONLY when the telemetry row supplied an explicit positive action count (MW-20). */
+        public Boolean hasExplicitActionCount;
+        /** @description True ONLY when ActionType__c/actionType was explicitly supplied rather than inferred from unittype__c (MW-20). */
+        public Boolean hasExplicitActionType;
+        /** @description True ONLY when an explicit billed unit price was supplied by telemetry (MW-20). */
+        public Boolean hasExplicitUnitPrice;
         /** @description Total Flex Credits or units consumed in this telemetry row. */
         public Decimal creditsConsumed;
-        /** @description Reference or billed unit price in USD per Flex Credit. */
+        /** @description Reference or billed unit price in USD per Flex Credit (null when absent in DLO SELECT). */
         public Decimal billedUnitPriceUsd;
         /** @description Indicates whether the metered action triggered a downstream Flow or Apex cascade. */
         public Boolean triggeredDownstreamFlow;
@@ -172,12 +178,15 @@ public with sharing class DigitalWalletTelemetryService {
         public String meteringStage;
 
         /**
-         * @description Initializes safe defaults for a telemetry usage row.
+         * @description Initializes safe defaults for a telemetry usage row without fabricating action counts or billed unit prices.
          */
         public TelemetryUsageRow() {
-            this.actionCount = 0;
+            this.actionCount = null;
+            this.hasExplicitActionCount = false;
+            this.hasExplicitActionType = false;
+            this.hasExplicitUnitPrice = false;
             this.creditsConsumed = 0;
-            this.billedUnitPriceUsd = STANDARD_USD_PER_CREDIT;
+            this.billedUnitPriceUsd = null;
             this.triggeredDownstreamFlow = false;
             this.meteringStage = 'BILLED_EXECUTION';
         }

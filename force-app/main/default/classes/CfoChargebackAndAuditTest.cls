@@ -263,7 +263,7 @@ private class CfoChargebackAndAuditTest {
                 'TotalActions' => 5000,
                 'TotalCredits' => 100000,
                 'UnitPriceUsd' => 0.005,
-                'TriggeredFlow' => true
+                'TriggeredFlow' => false
             },
             new Map<String, Object>{
                 'EventDate__c' => '2026-03-14',
@@ -338,6 +338,113 @@ private class CfoChargebackAndAuditTest {
             );
             Assert.isTrue(packet.markdownReport.contains('Verifies Export Consistency Only'), 'Markdown brief must include honest digest scope label.');
             Assert.isTrue(packet.jsonPayload.contains('"ruleVersion" : "v2.5.1"'), 'JSON payload must include ruleVersion v2.5.1.');
+        }
+    }
+
+    @IsTest
+    static void testMw20InvoiceReconciliationHonestActionCountAndCascadeParity() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('inv20', 'FinOps_Guard_Admin');
+        String orgId = UserInfo.getOrganizationId();
+        InvoiceDisputeAuditService.OrderFormContract contract = new InvoiceDisputeAuditService.OrderFormContract();
+        contract.orderFormReference = 'OF-2026-MW20-CHECK';
+        contract.contractedUsdPerCredit = 0.005;
+        contract.sandboxCreditsPerAction = 16.0;
+        contract.cxiBundledWithAgentforce = false;
+
+        System.runAs(adminUser) {
+            // 1. Correct Sandbox invoice: 10,000 verified actions x 16 cr = 160,000 cr -> 0 discrepancies!
+            FinOpsTestDataFactory.MockSqlQueryGateway cleanGw = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            cleanGw.mockRows = new List<Map<String, Object>>{
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-10T10:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Service_Agent',
+                    'unitsconsumed__c' => 160000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'SANDBOX',
+                    'ActionType__c' => 'SANDBOX_ACTION',
+                    'TotalActions' => 10000,
+                    'UnitPriceUsd' => 0.005
+                },
+                // Verified single action = 16 cr -> 0 discrepancies!
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-10T11:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Service_Agent',
+                    'unitsconsumed__c' => 16,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'SANDBOX',
+                    'ActionType__c' => 'SANDBOX_ACTION',
+                    'TotalActions' => 1,
+                    'UnitPriceUsd' => 0.005
+                },
+                // Cascaded SIMPLE_TOPIC_FLOW (5,000 actions x 2 cr x 10x multiplier = 100,000 cr) -> matches rate card -> 0 discrepancies!
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-10T12:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_SDR_Outbound',
+                    'unitsconsumed__c' => 100000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'PRODUCTION',
+                    'ActionType__c' => 'SIMPLE_TOPIC_FLOW',
+                    'TotalActions' => 5000,
+                    'UnitPriceUsd' => 0.005,
+                    'TriggeredFlow' => true
+                }
+            };
+            List<FinOps_Invoice_Discrepancy__c> cleanFindings =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(cleanGw))
+                    .auditPeriodAgainstOrderForm('2026-03', contract, false);
+            Assert.areEqual(0, cleanFindings.size(), 'Correct sandbox (10k & 1) and cascaded SIMPLE_TOPIC_FLOW (100k) must yield 0 discrepancies.');
+
+            // 2. Genuine Sandbox discrepancy: 10,000 actions billed 200,000 cr vs 160,000 expected -> exact USD 200.00 (40,000 cr)!
+            FinOpsTestDataFactory.MockSqlQueryGateway genuineGw = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            genuineGw.mockRows = new List<Map<String, Object>>{
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-11T10:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Service_Agent',
+                    'unitsconsumed__c' => 200000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'SANDBOX',
+                    'ActionType__c' => 'SANDBOX_ACTION',
+                    'TotalActions' => 10000,
+                    'UnitPriceUsd' => 0.005
+                }
+            };
+            List<FinOps_Invoice_Discrepancy__c> genuineFindings =
+                new InvoiceDisputeAuditService(new DigitalWalletTelemetryService(genuineGw))
+                    .auditPeriodAgainstOrderForm('2026-03', contract, false);
+            Assert.areEqual(1, genuineFindings.size(), 'Genuine sandbox overcharge must produce 1 discrepancy.');
+            Assert.areEqual(40000, genuineFindings[0].Variance_Credits__c, 'Genuine sandbox variance must equal exact 40,000 credits.');
+            Assert.areEqual(200.00, genuineFindings[0].Disputed_Amount_USD__c, 'Genuine sandbox overcharge must equal exact USD 200.00 (not 999.92).');
+
+            // 3. Incomplete real 6-column DigitalWalletSqlBuilder SELECT (NO TotalActions, NO ActionType__c, 160,000 cr):
+            //    MUST NOT default actionCount to 1 or fabricate USD 799.92! Must leave difference UNQUANTIFIED (null)!
+            FinOpsTestDataFactory.MockSqlQueryGateway raw6ColGw = new FinOpsTestDataFactory.MockSqlQueryGateway();
+            raw6ColGw.mockRows = new List<Map<String, Object>>{
+                new Map<String, Object>{
+                    'eventtime__c' => '2026-03-12T10:00:00Z',
+                    'orgid__c' => orgId,
+                    'resourceidorapiname__c' => 'Agentforce_Service_Agent',
+                    'unitsconsumed__c' => 160000,
+                    'unittype__c' => 'FLEX_CREDITS',
+                    'environmenttype__c' => 'SANDBOX'
+                }
+            };
+            DigitalWalletTelemetryService rawTelSvc = new DigitalWalletTelemetryService(raw6ColGw);
+            List<FinOps_Invoice_Discrepancy__c> incompleteFindings =
+                new InvoiceDisputeAuditService(rawTelSvc).auditPeriodAgainstOrderForm('2026-03', contract, false);
+            Assert.areEqual(1, incompleteFindings.size(), 'Incomplete 6-col sandbox row must surface 1 unquantified review note.');
+            Assert.isNull(incompleteFindings[0].Contracted_Credits__c, 'Incomplete row must leave Contracted_Credits__c null (unquantified).');
+            Assert.isNull(incompleteFindings[0].Variance_Credits__c, 'Incomplete row must leave Variance_Credits__c null (never 159,984).');
+            Assert.isNull(incompleteFindings[0].Disputed_Amount_USD__c, 'Incomplete row must leave Disputed_Amount_USD__c null (never USD 799.92).');
+            Assert.isTrue(
+                incompleteFindings[0].Evidence_Summary__c.contains('Unquantified'),
+                'Incomplete row summary must clearly state Unquantified pending evidence.'
+            );
+            Assert.isNull(rawTelSvc.getLastTelemetryResult().rows[0].actionCount, '6-column SELECT without TotalActions must leave actionCount null.');
+            Assert.isFalse(rawTelSvc.getLastTelemetryResult().rows[0].hasExplicitActionCount, '6-column SELECT must set hasExplicitActionCount=false.');
         }
     }
 

@@ -462,13 +462,16 @@ public with sharing class DigitalWalletTelemetryHelper {
             new List<String>{ 'resourceidorapiname__c', 'ResourceIdOrApiName__c', 'ResourceApiName__c', 'resourceApiName' }
         );
         row.unitType = readString(raw, new List<String>{ 'unittype__c', 'UnitType__c', 'unitType' });
-        row.actionType = readString(raw, new List<String>{ 'ActionType__c', 'actionType', 'unittype__c', 'UnitType__c' });
+        String explicitActionType = readString(raw, new List<String>{ 'ActionType__c', 'actionType' });
+        row.hasExplicitActionType = String.isNotBlank(explicitActionType);
+        row.actionType = row.hasExplicitActionType ? explicitActionType : row.unitType;
         row.orgId = readString(raw, new List<String>{ 'orgid__c', 'OrgId__c', 'orgId' });
         row.environmentType = readString(raw, new List<String>{ 'environmenttype__c', 'EnvironmentType__c', 'environmentType' });
         row.departmentCostCenter = readString(raw, new List<String>{ 'CostCenter__c', 'departmentCostCenter' });
         row.usageCategory = readString(raw, new List<String>{ 'UsageCategory__c', 'usageCategory' });
         row.correlationKey = readString(raw, new List<String>{ 'CorrelationKey__c', 'correlationKey' });
-        row.actionCount = readDecimal(raw, new List<String>{ 'TotalActions', 'actionCount', 'ActionCount__c' }, 1);
+        row.actionCount = readDecimal(raw, new List<String>{ 'TotalActions', 'actionCount', 'ActionCount__c' }, null);
+        row.hasExplicitActionCount = (row.actionCount != null && row.actionCount > 0);
         row.creditsConsumed = readDecimal(
             raw,
             new List<String>{ 'unitsconsumed__c', 'UnitsConsumed__c', 'TotalCredits', 'creditsConsumed' },
@@ -477,8 +480,9 @@ public with sharing class DigitalWalletTelemetryHelper {
         row.billedUnitPriceUsd = readDecimal(
             raw,
             new List<String>{ 'UnitPriceUsd', 'billedUnitPriceUsd' },
-            DigitalWalletTelemetryService.STANDARD_USD_PER_CREDIT
+            null
         );
+        row.hasExplicitUnitPrice = (row.billedUnitPriceUsd != null && row.billedUnitPriceUsd > 0);
         row.triggeredDownstreamFlow = readBoolean(raw, new List<String>{ 'TriggeredFlow', 'triggeredDownstreamFlow' });
         row.meteringStage = 'BILLED_EXECUTION';
         return row;

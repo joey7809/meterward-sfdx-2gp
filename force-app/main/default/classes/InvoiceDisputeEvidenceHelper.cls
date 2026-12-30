@@ -348,18 +348,21 @@ public with sharing class InvoiceDisputeEvidenceHelper {
     }
 
     private static void appendPacketRow(FinOps_Invoice_Discrepancy__c rec, PacketAccumulator acc) {
-        Decimal amount = rec.Disputed_Amount_USD__c == null ? 0 : rec.Disputed_Amount_USD__c;
-        acc.totalDisputedUsd += amount;
+        Boolean isQuantified = (rec.Disputed_Amount_USD__c != null);
+        Decimal amountForSum = isQuantified ? rec.Disputed_Amount_USD__c : 0;
+        acc.totalDisputedUsd += amountForSum;
         String recordKey = defaultText(String.valueOf(rec.Id), rec.Name);
         acc.sourceRecordIds.add(recordKey);
-        String hashVal = computeRecordCanonicalHash(rec, amount, recordKey);
+        String hashVal = computeRecordCanonicalHash(rec, rec.Disputed_Amount_USD__c, recordKey);
+        String usdToken = isQuantified ? String.valueOf(rec.Disputed_Amount_USD__c.setScale(2)) : 'UNQUANTIFIED';
         acc.canonicalLineTokens.add(recordKey + '|' + defaultText(rec.Audit_Period__c, '') + '|'
-            + defaultText(rec.Discrepancy_Type__c, '') + '|' + String.valueOf(amount.setScale(2)) + '|' + hashVal);
-        String varLabel = rec.Variance_Credits__c == null ? '0' : String.valueOf(rec.Variance_Credits__c.setScale(2));
+            + defaultText(rec.Discrepancy_Type__c, '') + '|' + usdToken + '|' + hashVal);
+        String varLabel = rec.Variance_Credits__c == null ? 'Unquantified' : String.valueOf(rec.Variance_Credits__c.setScale(2));
+        String usdLabel = isQuantified ? ('USD ' + rec.Disputed_Amount_USD__c.setScale(2)) : 'Unquantified (N/A)';
         acc.mdLines.add('| ' + defaultText(rec.Name, '') + ' | ' + defaultText(rec.Audit_Period__c, '')
             + ' | ' + defaultText(rec.Discrepancy_Type__c, '') + ' | ' + defaultText(rec.Resource_Api_Name__c, '')
-            + ' | ' + varLabel + ' | USD ' + amount.setScale(2) + ' | `' + hashVal.left(16) + '...` |');
-        acc.jsonRows.add(toJsonRow(rec, amount, hashVal));
+            + ' | ' + varLabel + ' | ' + usdLabel + ' | `' + hashVal.left(16) + '...` |');
+        acc.jsonRows.add(toJsonRow(rec, rec.Disputed_Amount_USD__c, hashVal));
     }
 
     private static Map<String, Object> toJsonRow(FinOps_Invoice_Discrepancy__c rec, Decimal amount, String hashVal) {

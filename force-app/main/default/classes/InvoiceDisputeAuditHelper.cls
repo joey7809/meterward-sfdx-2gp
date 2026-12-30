@@ -7,6 +7,16 @@
  */
 public with sharing class InvoiceDisputeAuditHelper {
 
+    private static final Pattern FLEX_UNIT_PATTERN = Pattern.compile('FLEX|CREDIT');
+    private static final Pattern NON_FLEX_UNIT_PATTERN = Pattern.compile('DATA|STORAGE|MINUTE|CXI|QUERY|ROW|MB|GB');
+    private static final Pattern SANDBOX_ACTION_PATTERN = Pattern.compile('SANDBOX|STANDARD_ACTION|VOICE|AGENTFORCE|PROMPT');
+    private static final Pattern GENERIC_UNIT_ONLY_PATTERN = Pattern.compile('^(FLEX_CREDITS?|FLEX CREDITS?|CREDITS?)$');
+    private static final Decimal DEFAULT_SIMPLE_BASE_CREDITS = 2.0;
+    private static final Decimal DEFAULT_SIMPLE_CASCADE_MULTIPLIER = 10.0;
+
+    @TestVisible
+    private static Map<String, Flex_Credit_Rate_Card__mdt> testRateCardsOverride;
+
     /**
      * @description Normalized contractual rate baseline extracted from OrderFormContract.
      */
@@ -25,6 +35,7 @@ public with sharing class InvoiceDisputeAuditHelper {
         public String auditPeriod;
         public ContractRates rates;
         public Datetime detectedAt;
+        public Map<String, Flex_Credit_Rate_Card__mdt> rateCardsByType;
         public Map<String, List<DigitalWalletTelemetryService.TelemetryUsageRow>> byCorrelationKey =
             new Map<String, List<DigitalWalletTelemetryService.TelemetryUsageRow>>();
         public List<FinOps_Invoice_Discrepancy__c> discrepancies = new List<FinOps_Invoice_Discrepancy__c>();
@@ -32,6 +43,7 @@ public with sharing class InvoiceDisputeAuditHelper {
 
     private class RowMetrics {
         public DigitalWalletTelemetryService.TelemetryUsageRow row;
+        public Boolean hasVerifiedActionCount = false;
         public Decimal actions;
         public Decimal billedCredits;
         public Decimal billedRate;
@@ -57,6 +69,7 @@ public with sharing class InvoiceDisputeAuditHelper {
         ctx.auditPeriod = auditPeriod;
         ctx.rates = resolveContractRates(contract);
         ctx.detectedAt = Datetime.now();
+        ctx.rateCardsByType = FinOpsGuardrailPolicyHelper.loadRateCardsByType(testRateCardsOverride);
 
         for (DigitalWalletTelemetryService.TelemetryUsageRow row : rows) {
             if (row != null) {
@@ -139,9 +152,12 @@ public with sharing class InvoiceDisputeAuditHelper {
 
         RowMetrics metrics = new RowMetrics();
         metrics.row = row;
-        metrics.actions = positiveOrDefault(row.actionCount, 1);
+        metrics.hasVerifiedActionCount = (row.actionCount != null && row.actionCount > 0);
+        metrics.actions = metrics.hasVerifiedActionCount ? row.actionCount : null;
         metrics.billedCredits = row.creditsConsumed == null ? 0 : row.creditsConsumed;
-        metrics.billedRate = positiveOrDefault(row.billedUnitPriceUsd, ctx.rates.usdPerCredit);
+        metrics.billedRate = (row.billedUnitPriceUsd != null && row.billedUnitPriceUsd > 0)
+            ? row.billedUnitPriceUsd
+            : null;
 
         checkRateRegression(metrics, ctx);
         checkSandboxRate(metrics, ctx);
@@ -149,7 +165,7 @@ public with sharing class InvoiceDisputeAuditHelper {
     }
 
     private static void checkRateRegression(RowMetrics m, RowEvaluationContext ctx) {
-        if (m.billedRate <= (ctx.rates.usdPerCredit * 1.01)) {
+        if (m.billedRate == null || m.billedRate <= (ctx.rates.usdPerCredit * 1.01)) {
             return;
         }
         Decimal overchargeUsd = (m.billedCredits * (m.billedRate - ctx.rates.usdPerCredit)).setScale(2);
@@ -168,6 +184,21 @@ public with sharing class InvoiceDisputeAuditHelper {
 
     private static void checkSandboxRate(RowMetrics m, RowEvaluationContext ctx) {
         if (!String.valueOf(m.row.environmentType).toUpperCase().contains('SANDBOX')) {
+            return;
+        }
+        Boolean unitOk = isCompatibleFlexCreditUnit(m.row);
+        Boolean actionOk = isCompatibleSandboxActionType(m.row);
+        if (!m.hasVerifiedActionCount || !unitOk || !actionOk) {
+            if (m.billedCredits > 0) {
+                addUnquantifiedReviewItem(
+                    m,
+                    ctx,
+                    'SANDBOX_BILLED_AS_PROD',
+                    'Unquantified pending evidence: Sandbox row (' + m.billedCredits.setScale(0)
+                        + ' billed credits) lacks verified action count or compatible Flex Credit action/unit '
+                        + 'classification in DLO SELECT. Variance NOT quantified until TotalActions and ActionType are verified.'
+                );
+            }
             return;
         }
         Decimal expectedPerAction = String.valueOf(m.row.actionType).toUpperCase().contains('VOICE')
@@ -193,14 +224,27 @@ public with sharing class InvoiceDisputeAuditHelper {
     }
 
     private static void checkTriggerCascade(RowMetrics m, RowEvaluationContext ctx) {
-        if (m.row.triggeredDownstreamFlow != true
-            || !String.valueOf(m.row.actionType).toUpperCase().contains('SIMPLE')
-            || (m.billedCredits / m.actions) < 18.0) {
+        String actionUpper = String.isBlank(m.row.actionType) ? '' : m.row.actionType.trim().toUpperCase();
+        if (!actionUpper.contains('SIMPLE') || !isCompatibleFlexCreditUnit(m.row)) {
             return;
         }
-        Decimal expectedCredits = (m.actions * 2.0).setScale(4);
+        if (!m.hasVerifiedActionCount) {
+            if (m.billedCredits > 0) {
+                addUnquantifiedReviewItem(
+                    m,
+                    ctx,
+                    'TRIGGER_10X_OVERCHARGE',
+                    'Unquantified pending evidence: SIMPLE_TOPIC_FLOW row (' + m.billedCredits.setScale(0)
+                        + ' billed credits) lacks verified action count in DLO SELECT. Variance NOT quantified.'
+                );
+            }
+            return;
+        }
+        // MW-20: Apply the EXACT same contractual Flex_Credit_Rate_Card__mdt cascade rule as FinOpsGuardrailPolicyHelper!
+        Decimal expectedCredits = resolveSimpleFlowExpectedCredits(m, ctx);
+        Decimal expectedPerAction = (expectedCredits / m.actions).setScale(4);
         Decimal varianceCredits = Math.max(0, m.billedCredits - expectedCredits - m.claimedVarianceCredits).setScale(4);
-        if (varianceCredits <= 0) {
+        if ((m.billedCredits / m.actions) <= (expectedPerAction + 0.5) || varianceCredits <= 0) {
             return;
         }
         m.claimedVarianceCredits += varianceCredits;
@@ -211,8 +255,68 @@ public with sharing class InvoiceDisputeAuditHelper {
         input.billedCredits = m.billedCredits;
         input.varianceCredits = varianceCredits;
         input.disputedUsd = disputedUsd;
-        input.summary = 'Possible variance pending human review — downstream Flow/Apex fan-out metered at '
-            + (m.billedCredits / m.actions).setScale(1) + ' credits/action. Confirm rate card tier before disputing.';
+        input.summary = 'Possible variance pending human review — SIMPLE_TOPIC_FLOW metered at '
+            + (m.billedCredits / m.actions).setScale(1) + ' credits/action vs contractual '
+            + expectedPerAction.setScale(1) + ' credits/action (triggeredDownstreamFlow='
+            + String.valueOf(m.row.triggeredDownstreamFlow == true) + '). Confirm rate card tier before disputing.';
+        ctx.discrepancies.add(InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input));
+    }
+
+    private static Decimal resolveSimpleFlowExpectedCredits(RowMetrics m, RowEvaluationContext ctx) {
+        Boolean cascaded = (m.row.triggeredDownstreamFlow == true);
+        Map<String, Flex_Credit_Rate_Card__mdt> cards = ctx.rateCardsByType;
+        if (cards != null && cards.containsKey('simple_topic_flow')) {
+            FinOpsGuardrailPolicyHelper.CreditEstimateInput estInput =
+                new FinOpsGuardrailPolicyHelper.CreditEstimateInput();
+            estInput.actionType = 'SIMPLE_TOPIC_FLOW';
+            estInput.units = m.actions;
+            estInput.hasTriggerCascade = cascaded;
+            estInput.ratesByType = cards;
+            return FinOpsGuardrailPolicyHelper.calculateCreditEstimate(estInput).credits;
+        }
+        Decimal multiplier = cascaded ? DEFAULT_SIMPLE_CASCADE_MULTIPLIER : 1.0;
+        return (DEFAULT_SIMPLE_BASE_CREDITS * multiplier * m.actions).setScale(4);
+    }
+
+    private static Boolean isCompatibleFlexCreditUnit(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+        String cat = String.isBlank(row.usageCategory) ? '' : row.usageCategory.trim().toUpperCase();
+        if (String.isNotBlank(cat) && (cat.contains('DATA360') || cat.contains('CXI'))) {
+            return false;
+        }
+        if (String.isBlank(row.unitType)) {
+            return true;
+        }
+        String u = row.unitType.trim().toUpperCase();
+        return FLEX_UNIT_PATTERN.matcher(u).find() && !NON_FLEX_UNIT_PATTERN.matcher(u).find();
+    }
+
+    private static Boolean isCompatibleSandboxActionType(DigitalWalletTelemetryService.TelemetryUsageRow row) {
+        if (String.isBlank(row.actionType)) {
+            return false;
+        }
+        String a = row.actionType.trim().toUpperCase();
+        if (GENERIC_UNIT_ONLY_PATTERN.matcher(a).matches()) {
+            return false;
+        }
+        if (a.contains('DATA360') || a.contains('CXI')) {
+            return false;
+        }
+        return SANDBOX_ACTION_PATTERN.matcher(a).find();
+    }
+
+    private static void addUnquantifiedReviewItem(
+        RowMetrics m,
+        RowEvaluationContext ctx,
+        String discrepancyType,
+        String summary
+    ) {
+        InvoiceDisputeEvidenceHelper.DiscrepancyInput input = initRowInput(m, ctx, discrepancyType);
+        input.severity = 'LOW';
+        input.contractedCredits = null;
+        input.billedCredits = m.billedCredits;
+        input.varianceCredits = null;
+        input.disputedUsd = null;
+        input.summary = summary;
         ctx.discrepancies.add(InvoiceDisputeEvidenceHelper.buildDiscrepancyRecord(input));
     }
 

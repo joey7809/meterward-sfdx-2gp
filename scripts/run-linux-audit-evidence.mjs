@@ -251,12 +251,24 @@ function main() {
             conflict_exp_past: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', expiresAt: '2026-12-10', validUntil: '2026-12-20' },
             conflict_fac_overage: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
             conflict_fac_prepaid: { ...baseCard, commitmentBasis: 'PREPAID_UNUSED', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
-            conflict_fac_aela: { ...baseCard, commitmentBasis: 'AELA_FLAT', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 }
+            conflict_fac_aela: { ...baseCard, commitmentBasis: 'AELA_FLAT', marginalCashFactor: 0, MARGINAL_CASH_FACTOR: 1 },
+            sens_upper_std40: {
+                USD_PER_CREDIT: 0.005,
+                EFFECTIVE_DATE: '2026-12-01',
+                STANDARD_ACTION_CREDITS: 40,
+                VOICE_ACTION_CREDITS: 30,
+                SANDBOX_ACTION_CREDITS: 16,
+                REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS: 2,
+                DATA_360_TIER_MODEL: 'TIERED_CONTRACT_BAND_A',
+                COMMITMENT_BASIS: 'MARGINAL_OVERAGE'
+            },
+            sens_prompt40: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', promptActionCredits: 40 },
+            sens_ds360: { ...baseCard, commitmentBasis: 'MARGINAL_OVERAGE', datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 0 }
         };
         for (const [rcName, rcObj] of Object.entries(rateCardCases)) {
             const rcPath = path.join(dirs.rcDir, `${rcName}.json`);
             fs.writeFileSync(rcPath, `${JSON.stringify(rcObj)}\n`, 'utf8');
-            const targetDir = (rcName === 'qty_ds_full_neg' || rcName === 'null_ds_mult') ? dirs.dsCopy : dirs.validCopy;
+            const targetDir = (rcName === 'qty_ds_full_neg' || rcName === 'null_ds_mult' || rcName === 'sens_ds360') ? dirs.dsCopy : dirs.validCopy;
             runNodeScript('scripts/sf-credit-leak-scanner.mjs', [
                 '--project-dir', targetDir,
                 '--rate-card', rcPath,

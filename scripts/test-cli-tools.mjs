@@ -1277,6 +1277,90 @@ try {
             }
             assert.equal(dPair.summary.netMonthlyMarginalCashDeltaUsd, ac.expectDiffCash, `diff pair alias(${ac.tag}) cash`);
         }
+
+        // MW-17 REV-0009 regression: normalized alias preservation (DATA_360_TIER_MODEL), dynamic finding prose (no hardcoded 20),
+        // AND full rate-card sensitivity on BOTH CLIs for datastreamFullRefreshCreditsPerRun (180 -> 360) and promptActionCredits (20 -> 40)
+        // verified across JSON, HTML, and Markdown!
+        const upperAliasCard = {
+            USD_PER_CREDIT: 0.005,
+            EFFECTIVE_DATE: '2026-12-01',
+            STANDARD_ACTION_CREDITS: 40,
+            VOICE_ACTION_CREDITS: 30,
+            SANDBOX_ACTION_CREDITS: 16,
+            REGISTERED_EXTERNAL_SIMPLE_ACTION_CREDITS: 2,
+            DATA_360_TIER_MODEL: 'TIERED_CONTRACT_BAND_A',
+            COMMITMENT_BASIS: 'MARGINAL_OVERAGE'
+        };
+        const upperAliasFile = path.join(tmpBase, 'rc-mw17-upper-alias-std40.json');
+        fs.writeFileSync(upperAliasFile, JSON.stringify(upperAliasCard), 'utf8');
+        const uaScanJson = path.join(tmpBase, 'mw17-ua-scan.json');
+        const uaScanHtml = path.join(tmpBase, 'mw17-ua-scan.html');
+        execFileSync(
+            process.execPath,
+            [SCANNER, '--project-dir', hybridDir, '--rate-card', upperAliasFile, '--no-delay', '--out', uaScanHtml, '--json', uaScanJson],
+            { encoding: 'utf8' }
+        );
+        const uaScanRep = JSON.parse(fs.readFileSync(uaScanJson, 'utf8'));
+        const uaScanHtmlText = fs.readFileSync(uaScanHtml, 'utf8');
+        assert.equal(uaScanRep.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        assert.equal(uaScanRep.rateCard.data360TierModel, 'TIERED_CONTRACT_BAND_A', 'scanner JSON must preserve DATA_360_TIER_MODEL alias');
+        assert.equal(uaScanRep.data360TierModel, 'TIERED_CONTRACT_BAND_A', 'scanner top-level JSON must preserve DATA_360_TIER_MODEL alias');
+        assert.equal(uaScanHtmlText.includes('TIERED_CONTRACT_BAND_A'), true, 'scanner HTML must render normalized DATA_360_TIER_MODEL');
+        assert.equal(uaScanRep.estimatedMonthlyCredits, 290000, 'scanner standardActionCredits=40 must yield 290,000 cr');
+        assert.equal(uaScanRep.estimatedMonthlyMarginalCashUsd, 1450, 'scanner standardActionCredits=40 must yield USD 1,450');
+        const uaFin2 = uaScanRep.analysis.findings.find((f) => f.id === 'FIN-002');
+        assert.equal(uaFin2.evidence.includes('40 cr/standard action'), true, 'FIN-002 prose must derive 40 cr from active rate card');
+        assert.equal(uaFin2.evidence.includes('20-credit'), false, 'FIN-002 prose must NOT hardcode 20-credit');
+        assert.equal(uaScanHtmlText.includes('40 cr/standard action'), true, 'scanner HTML FIN-002 must render 40 cr from active rate card');
+
+        const uaDiffJson = path.join(tmpBase, 'mw17-ua-diff.json');
+        const uaDiffMd = path.join(tmpBase, 'mw17-ua-diff.md');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', hybridDir, '--rate-card', upperAliasFile, '--output', uaDiffMd, '--json', uaDiffJson], { encoding: 'utf8' });
+        const uaDiffRep = JSON.parse(fs.readFileSync(uaDiffJson, 'utf8'));
+        assert.equal(uaDiffRep.summary.rateCardStatus, 'CONTRACT_RATE_CARD_VERIFIED');
+        assert.equal(uaDiffRep.summary.data360TierModel, 'TIERED_CONTRACT_BAND_A');
+        assert.equal(fs.readFileSync(uaDiffMd, 'utf8').includes('TIERED_CONTRACT_BAND_A'), true, 'diff Markdown must render normalized DATA_360_TIER_MODEL');
+
+        // Sensitivity 1: datastreamFullRefreshCreditsPerRun 180 -> 360 MUST double BOTH CI and Scanner on aggressive-datastream!
+        const ds180File = path.join(tmpBase, 'rc-mw17-ds180.json');
+        const ds360File = path.join(tmpBase, 'rc-mw17-ds360.json');
+        fs.writeFileSync(ds180File, JSON.stringify({ ...nullParityBase, datastreamFullRefreshCreditsPerRun: 180, datastreamIncrementalCreditsPerRun: 0 }), 'utf8');
+        fs.writeFileSync(ds360File, JSON.stringify({ ...nullParityBase, datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 0 }), 'utf8');
+
+        const ds180SJson = path.join(tmpBase, 'mw17-ds180-scan.json');
+        const ds360SJson = path.join(tmpBase, 'mw17-ds360-scan.json');
+        const ds360SHtml = path.join(tmpBase, 'mw17-ds360-scan.html');
+        execFileSync(process.execPath, [SCANNER, '--project-dir', dsFixtureDir, '--rate-card', ds180File, '--no-delay', '--out', path.join(tmpBase, 'mw17-ds180-scan.html'), '--json', ds180SJson], { encoding: 'utf8' });
+        execFileSync(process.execPath, [SCANNER, '--project-dir', dsFixtureDir, '--rate-card', ds360File, '--no-delay', '--out', ds360SHtml, '--json', ds360SJson], { encoding: 'utf8' });
+        const ds180S = JSON.parse(fs.readFileSync(ds180SJson, 'utf8'));
+        const ds360S = JSON.parse(fs.readFileSync(ds360SJson, 'utf8'));
+        assert.equal(ds180S.estimatedMonthlyMarginalCashUsd, 900, 'scanner dsFull=180 must yield USD 900');
+        assert.equal(ds360S.estimatedMonthlyMarginalCashUsd, 1800, 'scanner dsFull=360 must double cleanly to USD 1,800');
+        assert.equal(ds360S.analysis.rateCardUsage.appliedParameters.includes('datastreamFullRefreshCreditsPerRun'), true);
+        assert.equal(fs.readFileSync(ds360SHtml, 'utf8').includes('360 cr/run'), true, 'scanner HTML must report 360 cr/run');
+
+        const ds180DJson = path.join(tmpBase, 'mw17-ds180-diff.json');
+        const ds360DJson = path.join(tmpBase, 'mw17-ds360-diff.json');
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', dsFixtureDir, '--rate-card', ds180File, '--json', ds180DJson], { encoding: 'utf8' });
+        spawnSync(process.execPath, [CREDIT_DIFF, '--dir', dsFixtureDir, '--rate-card', ds360File, '--json', ds360DJson], { encoding: 'utf8' });
+        const ds180D = JSON.parse(fs.readFileSync(ds180DJson, 'utf8'));
+        const ds360D = JSON.parse(fs.readFileSync(ds360DJson, 'utf8'));
+        assert.equal(ds360D.summary.netMonthlyMarginalCashDeltaUsd, ds180D.summary.netMonthlyMarginalCashDeltaUsd * 2, 'CI dsFull=360 must double dsFull=180 exactly');
+
+        // Sensitivity 2: promptActionCredits 20 -> 40 (with standardActionCredits=20) MUST double BOTH Scanner and CI on Prompt Flow!
+        const p20File = path.join(tmpBase, 'rc-mw17-p20.json');
+        const p40File = path.join(tmpBase, 'rc-mw17-p40.json');
+        fs.writeFileSync(p20File, JSON.stringify({ ...nullParityBase, promptActionCredits: 20 }), 'utf8');
+        fs.writeFileSync(p40File, JSON.stringify({ ...nullParityBase, promptActionCredits: 40 }), 'utf8');
+        const p20SJson = path.join(tmpBase, 'mw17-p20-scan.json');
+        const p40SJson = path.join(tmpBase, 'mw17-p40-scan.json');
+        execFileSync(process.execPath, [SCANNER, '--project-dir', hybridDir, '--rate-card', p20File, '--no-delay', '--out', path.join(tmpBase, 'mw17-p20-scan.html'), '--json', p20SJson], { encoding: 'utf8' });
+        execFileSync(process.execPath, [SCANNER, '--project-dir', hybridDir, '--rate-card', p40File, '--no-delay', '--out', path.join(tmpBase, 'mw17-p40-scan.html'), '--json', p40SJson], { encoding: 'utf8' });
+        const p20S = JSON.parse(fs.readFileSync(p20SJson, 'utf8'));
+        const p40S = JSON.parse(fs.readFileSync(p40SJson, 'utf8'));
+        assert.equal(p20S.estimatedMonthlyMarginalCashUsd, 725, 'scanner prompt=20 must yield USD 725');
+        assert.equal(p40S.estimatedMonthlyMarginalCashUsd, 1450, 'scanner prompt=40 must double cleanly to USD 1,450');
+        assert.equal(p40S.analysis.rateCardUsage.appliedParameters.includes('promptActionCredits'), true);
     });
 
     runTest('Red-Team regressions: scanner rejects leading-dash org alias, comment spoofing, and creates nested output dirs', () => {

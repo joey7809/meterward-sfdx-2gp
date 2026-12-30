@@ -50,6 +50,16 @@ function formatUsd(val) {
     return `USD ${formatNumber(val, 2)}`;
 }
 
+function formatOptionalNumber(val, decimals = 0) {
+    if (val === null || val === undefined || val === '') return 'N/A (Unquantified)';
+    return formatNumber(val, decimals);
+}
+
+function formatOptionalUsd(val) {
+    if (val === null || val === undefined || val === '') return 'N/A (Unquantified)';
+    return formatUsd(val);
+}
+
 function parseOptionalNumber(rawValue) {
     if (rawValue === '' || rawValue === null || rawValue === undefined) {
         return null;
@@ -258,10 +268,10 @@ export default class InvoiceDisputeAuditor extends LightningElement {
                 ...d,
                 isSelected: this.selectedIds.has(d.id),
                 checkboxLabel: `Select variance item ${d.name || d.id}`,
-                formattedContracted: formatNumber(d.contractedCredits, 0),
+                formattedContracted: formatOptionalNumber(d.contractedCredits, 0),
                 formattedBilled: formatNumber(d.billedCredits, 0),
-                formattedVariance: formatNumber(d.varianceCredits, 0),
-                formattedDisputedUsd: formatUsd(d.disputedAmountUsd),
+                formattedVariance: formatOptionalNumber(d.varianceCredits, 0),
+                formattedDisputedUsd: formatOptionalUsd(d.disputedAmountUsd),
                 shortHash: d.evidenceHash ? `${String(d.evidenceHash).slice(0, 14)}...` : 'N/A',
                 severityClass:
                     sev === 'CRITICAL'

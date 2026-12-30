@@ -542,4 +542,36 @@ describe('c-invoice-dispute-auditor', () => {
             jest.useRealTimers();
         }
     });
+
+    it('MW-20 REV-0009 regression: displays N/A (Unquantified) for null variance/USD rows without inflating totals', async () => {
+        const element = createElement('c-invoice-dispute-auditor', {
+            is: InvoiceDisputeAuditor
+        });
+        document.body.appendChild(element);
+
+        getInvoiceDiscrepancies.emit([
+            {
+                id: 'a01000000000099AAA',
+                name: 'DISC-UNQ-001',
+                auditPeriod: '2026-03',
+                discrepancyType: 'SANDBOX_BILLED_AS_PROD',
+                severity: 'LOW',
+                status: 'DETECTED',
+                resourceApiName: 'Agentforce_Service_Agent',
+                departmentCostCenter: 'UNATTRIBUTED',
+                contractedCredits: null,
+                billedCredits: 160000,
+                varianceCredits: null,
+                disputedAmountUsd: null,
+                orderFormReference: 'OF-2026-MW20',
+                evidenceHash: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+                evidenceSummary: 'Unquantified pending evidence: Sandbox row lacks verified action count.'
+            }
+        ]);
+        await flushPromises();
+
+        const rowText = element.shadowRoot.querySelector('[data-testid="discrepancy-row"]').textContent;
+        expect(rowText).toContain('N/A (Unquantified)');
+        expect(rowText).not.toContain('USD 799.92');
+    });
 });

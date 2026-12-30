@@ -45,6 +45,9 @@ const DEFAULT_RATE_CARD = Object.freeze({
   voiceActionCredits: 30, // Applicable voice Agentforce action (prod list; voice may also meter per-minute)
   sandboxActionCredits: 16, // Sandbox Agentforce action (shared tenant entitlement)
   registeredExternalSimpleActionCredits: 2, // Registered external/third-party simple action metering where applicable
+  promptActionCredits: 20, // Prompt Builder / EinsteinLLM action (defaults to standardActionCredits when omitted)
+  datastreamFullRefreshCreditsPerRun: 180, // Illustrative Data 360 FULL_REFRESH credits per modeled run
+  datastreamIncrementalCreditsPerRun: 10, // Illustrative Data 360 incremental/upsert credits per modeled run
   data360TierModel: 'UNSPECIFIED_ILLUSTRATIVE',
   data360TierMultiplier: 1.0,
   data360UsdPerCredit: 0.005,
@@ -419,18 +422,24 @@ function loadRateCard(rateCardPath) {
     }
   }
   const optionalQuantityChecks = [
-    ['promptActionCredits', 'PROMPT_ACTION_CREDITS', 1],
-    ['datastreamFullRefreshCreditsPerRun', 'DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN', 1],
-    ['datastreamIncrementalCreditsPerRun', 'DATASTREAM_INCREMENTAL_CREDITS_PER_RUN', 0]
+    ['promptActionCredits', 'PROMPT_ACTION_CREDITS', 1, validatedRequired.standardActionCredits ?? DEFAULT_RATE_CARD.promptActionCredits],
+    ['datastreamFullRefreshCreditsPerRun', 'DATASTREAM_FULL_REFRESH_CREDITS_PER_RUN', 1, DEFAULT_RATE_CARD.datastreamFullRefreshCreditsPerRun],
+    ['datastreamIncrementalCreditsPerRun', 'DATASTREAM_INCREMENTAL_CREDITS_PER_RUN', 0, DEFAULT_RATE_CARD.datastreamIncrementalCreditsPerRun]
   ];
-  for (const [optKey, optAlias, minVal] of optionalQuantityChecks) {
+  const validatedOptional = {};
+  for (const [optKey, optAlias, minVal, fallbackVal] of optionalQuantityChecks) {
     const field = resolveRateCardField(raw, optKey, optAlias);
-    if (field.present) {
-      const parsedOpt = toStrictJsonNumber(field.value);
-      if (!Number.isFinite(parsedOpt) || parsedOpt < minVal) {
-        missingFields.push(`${optKey} (invalid type or out of range; must be JSON number >= ${minVal})`);
-        invalidQuantityFields.push(optKey);
-      }
+    if (!field.present) {
+      validatedOptional[optKey] = fallbackVal;
+      continue;
+    }
+    const parsedOpt = toStrictJsonNumber(field.value);
+    if (!Number.isFinite(parsedOpt) || parsedOpt < minVal) {
+      missingFields.push(`${optKey} (invalid type or out of range; must be JSON number >= ${minVal})`);
+      invalidQuantityFields.push(optKey);
+      validatedOptional[optKey] = null;
+    } else {
+      validatedOptional[optKey] = parsedOpt;
     }
   }
   const data360ModelField = resolveRateCardField(raw, 'data360TierModel', 'DATA_360_TIER_MODEL');
@@ -515,9 +524,12 @@ function loadRateCard(rateCardPath) {
     voiceActionCredits: validatedRequired.voiceActionCredits,
     sandboxActionCredits: validatedRequired.sandboxActionCredits,
     registeredExternalSimpleActionCredits: validatedRequired.registeredExternalSimpleActionCredits,
+    promptActionCredits: validatedOptional.promptActionCredits,
+    datastreamFullRefreshCreditsPerRun: validatedOptional.datastreamFullRefreshCreditsPerRun,
+    datastreamIncrementalCreditsPerRun: validatedOptional.datastreamIncrementalCreditsPerRun,
     data360TierModel:
-      typeof raw.data360TierModel === 'string' && raw.data360TierModel.trim()
-        ? raw.data360TierModel.trim()
+      typeof data360ModelVal === 'string' && data360ModelVal.trim()
+        ? data360ModelVal.trim()
         : 'UNSPECIFIED_ILLUSTRATIVE',
     data360TierMultiplier,
     data360UsdPerCredit,
@@ -1225,11 +1237,13 @@ function scanLocalProject(projectDir) {
         evidence: hasGuard ? 'Guardrail action/subflow detected in Flow.' : reasons[0] || 'Flow scanned; no AI fan-out pattern detected.'
       });
 
+      const callsPrompt = /(generatePromptResponse|EinsteinPrompt|EinsteinLLM|promptTemplate)/i.test(executable);
       if (reasons.length > 0) {
         inventory.trap10xFlows.push({
           name: flowName,
           file: relPath,
           coverageStatus: 'UNPROTECTED',
+          usesPromptAction: callsPrompt,
           reasons
         });
       }
@@ -1269,11 +1283,13 @@ function scanLocalProject(projectDir) {
         evidence: hasGuard ? 'Guardrail check invoked in Trigger.' : reasons[0] || 'Trigger scanned.'
       });
 
+      const callsPrompt = /(generatePromptResponse|EinsteinPrompt|EinsteinLLM|promptTemplate)/i.test(executable);
       if (reasons.length > 0) {
         inventory.trap10xTriggers.push({
           name: trigName,
           file: relPath,
           coverageStatus: 'UNPROTECTED',
+          usesPromptAction: callsPrompt,
           reasons
         });
       }
@@ -1303,7 +1319,7 @@ function scanLocalProject(projectDir) {
       const reasons = [];
       if (!hasGuard && (callsGenAi || (isInvocable && /\b(insert|update|upsert|delete)\s+[a-zA-Z_]|Database\./i.test(executable)))) {
         if (callsGenAi) reasons.push('Calls EinsteinLLM / GenAI APIs without per-resource pre-flight budget guardrail');
-        if (isInvocable) reasons.push('Unfiltered DML-to-AI Fan-Out Risk: @InvocableMethod performs DML/callout reachable by Agentforce (20 Flex Credits/standard action list)');
+        if (isInvocable) reasons.push('Unfiltered DML-to-AI Fan-Out Risk: @InvocableMethod performs DML/callout reachable by Agentforce');
         if (isQueueableOrBatch && callsGenAi) reasons.push('Async Queueable/Batch executes GenAI without circuit-breaker check (runaway loop risk)');
       }
 
@@ -1322,11 +1338,13 @@ function scanLocalProject(projectDir) {
         });
       }
 
+      const callsPrompt = /(ConnectApi\.EinsteinLLM|generatePromptResponse|generateMessagesForPromptTemplate|promptTemplate)/i.test(strippedZeroCredit);
       if (reasons.length > 0) {
         inventory.trap10xApex.push({
           name: clsName,
           file: relPath,
           coverageStatus: 'UNPROTECTED',
+          usesPromptAction: callsPrompt,
           reasons
         });
       }
@@ -2061,6 +2079,21 @@ function analyzeInventory(inv, rateCard) {
       ? rateCard.data360UsdPerCredit
       : rateCard.usdPerCredit;
 
+  // Track exact rate-card parameters applied vs not triggered in this scan (MW-17 sensitivity transparency)
+  const appliedRateCardParams = new Set();
+  const promptRate =
+    typeof rateCard.promptActionCredits === 'number' && Number.isFinite(rateCard.promptActionCredits)
+      ? rateCard.promptActionCredits
+      : rateCard.standardActionCredits;
+  const dsFullRate =
+    typeof rateCard.datastreamFullRefreshCreditsPerRun === 'number' && Number.isFinite(rateCard.datastreamFullRefreshCreditsPerRun)
+      ? rateCard.datastreamFullRefreshCreditsPerRun
+      : DEFAULT_RATE_CARD.datastreamFullRefreshCreditsPerRun;
+  const dsIncRate =
+    typeof rateCard.datastreamIncrementalCreditsPerRun === 'number' && Number.isFinite(rateCard.datastreamIncrementalCreditsPerRun)
+      ? rateCard.datastreamIncrementalCreditsPerRun
+      : DEFAULT_RATE_CARD.datastreamIncrementalCreditsPerRun;
+
   // 1. Per-Resource Active Agents Coverage (MW-15) — max 25 pts
   const unwrappedCount = inv.unwrappedBots.length;
   const partialBots = inv.partialBots || [];
@@ -2070,6 +2103,9 @@ function analyzeInventory(inv, rateCard) {
   let botPts = 0;
 
   if (unwrappedCount > 0 || partialCount > 0) {
+    appliedRateCardParams.add('standardActionCredits');
+    appliedRateCardParams.add('usdPerCredit');
+    appliedRateCardParams.add('marginalCashFactor');
     botPts = Math.min(25, (unwrappedCount > 0 ? 11 + unwrappedCount * 4 : 8) + partialCount * 4);
     const estMonthlyCredits = hasInvalidQuantities
       ? null
@@ -2174,22 +2210,44 @@ function analyzeInventory(inv, rateCard) {
   }
   scoreBreakdown.push({ label: 'Unwrapped Active Agents (Per-Resource)', points: botPts, max: 25 });
 
-  // 2. Unfiltered DML-to-AI Fan-Out Risk (MW-17 — honest rate card, no universal 10x claim) — max 25 pts
-  const trapItems = [
-    ...inv.trap10xFlows.map((x) => `${x.name} [Flow | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`),
-    ...inv.trap10xTriggers.map((x) => `${x.name} [Trigger | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`),
-    ...inv.trap10xApex.map((x) => `${x.name} [Apex | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`)
+  // 2. Unfiltered DML-to-AI Fan-Out Risk (MW-17 — normalized contract rates & dynamic prose, no hardcoded 20) — max 25 pts
+  const trapRecords = [
+    ...inv.trap10xFlows.map((x) => ({
+      label: `${x.name} [Flow | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`,
+      usesPromptAction: Boolean(x.usesPromptAction)
+    })),
+    ...inv.trap10xTriggers.map((x) => ({
+      label: `${x.name} [Trigger | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`,
+      usesPromptAction: Boolean(x.usesPromptAction)
+    })),
+    ...inv.trap10xApex.map((x) => ({
+      label: `${x.name} [Apex | ${x.coverageStatus || 'UNPROTECTED'}] — ${x.reasons[0]}`,
+      usesPromptAction: Boolean(x.usesPromptAction)
+    }))
   ];
+  const trapItems = trapRecords.map((r) => r.label);
   let trapPts = 0;
-  if (trapItems.length > 0) {
-    trapPts = Math.min(25, 10 + trapItems.length * 3);
+  if (trapRecords.length > 0) {
+    trapPts = Math.min(25, 10 + trapRecords.length * 3);
+    const promptTrapCount = trapRecords.filter((r) => r.usesPromptAction).length;
+    const stdTrapCount = trapRecords.length - promptTrapCount;
+    if (promptTrapCount > 0) appliedRateCardParams.add('promptActionCredits');
+    if (stdTrapCount > 0) appliedRateCardParams.add('standardActionCredits');
+    appliedRateCardParams.add('usdPerCredit');
+    appliedRateCardParams.add('marginalCashFactor');
     const estMonthlyCredits = hasInvalidQuantities
       ? null
-      : trapItems.length * 7_250 * rateCard.standardActionCredits; // 145,000 cr at 20 cr/action
+      : Math.round(promptTrapCount * 7_250 * promptRate + stdTrapCount * 7_250 * rateCard.standardActionCredits);
     const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * rateCard.usdPerCredit : null;
     const estMarginalCashUsd =
       estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 4.5 : null;
+    const stdRateLabel = rateCard.standardActionCredits === null ? 'N/A' : String(rateCard.standardActionCredits);
+    const promptRateLabel = promptRate === null ? 'N/A' : String(promptRate);
+    const extRateLabel =
+      rateCard.registeredExternalSimpleActionCredits === null
+        ? 'N/A'
+        : String(rateCard.registeredExternalSimpleActionCredits);
     findings.push({
       id: 'FIN-002',
       severity: 'P0 CRITICAL',
@@ -2199,7 +2257,7 @@ function analyzeInventory(inv, rateCard) {
       components: trapItems,
       evidence:
         'Static metadata detected unfiltered Record-Triggered Flows, Flow loops invoking AI/actions, unguarded after-update Apex Triggers, or unguarded GenAI/Invocable Apex. ' +
-        'High invocation frequency indicates fan-out exposure (modeled at standard 20-credit Agentforce actions, distinct from 2-credit registered external agent metering); verify actual wasted consumption against TenantEnrichedUsageEvent__dll.',
+        `High invocation frequency indicates fan-out exposure (modeled at active rate card: ${stdRateLabel} cr/standard action, ${promptRateLabel} cr/prompt action, distinct from ${extRateLabel} cr/registered external simple agent metering); verify actual wasted consumption against TenantEnrichedUsageEvent__dll.`,
       findingType: 'HIGH_FREQUENCY_FANOUT_RISK',
       estimateBasis: estimateLabel,
       consumptionProven: false,
@@ -2351,18 +2409,31 @@ function analyzeInventory(inv, rateCard) {
   }
   scoreBreakdown.push({ label: 'Digital Wallet Alert Coverage', points: alertPts, max: 20 });
 
-  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights — max 15 pts
+  // 4. Data 360 Aggressive / Idle Data Streams & Calculated Insights (MW-17 normalized rates) — max 15 pts
   const d360Count = inv.aggressiveDataStreams.length + inv.aggressiveCalculatedInsights.length;
   let d360Pts = 0;
   if (d360Count > 0) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
+    const fullRefreshStreams = inv.aggressiveDataStreams.filter((d) => /FULL_REFRESH/i.test(String(d.mode || '')));
+    const incStreams = inv.aggressiveDataStreams.length - fullRefreshStreams.length;
+    if (fullRefreshStreams.length > 0) appliedRateCardParams.add('datastreamFullRefreshCreditsPerRun');
+    if (incStreams > 0) appliedRateCardParams.add('datastreamIncrementalCreditsPerRun');
+    appliedRateCardParams.add('data360TierModel');
+    appliedRateCardParams.add('data360UsdPerCredit');
+    appliedRateCardParams.add('marginalCashFactor');
     const estMonthlyCredits = hasInvalidQuantities
       ? null
-      : inv.aggressiveDataStreams.length * 180_000 + inv.aggressiveCalculatedInsights.length * 240_000;
+      : Math.round(
+          fullRefreshStreams.length * 1_000 * dsFullRate +
+            incStreams * 1_000 * dsIncRate +
+            inv.aggressiveCalculatedInsights.length * 240_000
+        );
     const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * d360UnitRate : null;
     const estMarginalCashUsd =
       estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.5 : null;
+    const dsFullLabel = dsFullRate === null ? 'N/A' : String(dsFullRate);
+    const dsIncLabel = dsIncRate === null ? 'N/A' : String(dsIncRate);
     findings.push({
       id: 'FIN-004',
       severity: 'P1 HIGH',
@@ -2374,7 +2445,7 @@ function analyzeInventory(inv, rateCard) {
         ...inv.aggressiveCalculatedInsights.map((x) => `${x.name} [CXI: ${x.schedule}]`)
       ],
       evidence:
-        `High-frequency FULL_REFRESH Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk (tier model: ${rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE'}). ` +
+        `High-frequency FULL_REFRESH Data Streams and hourly Calculated Insights (CXIs) indicate elevated Data 360 consumption risk (tier model: ${rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE'}, unit rate: USD ${Number(d360UnitRate).toFixed(4)}/cr, full-refresh rate: ${dsFullLabel} cr/run, incremental rate: ${dsIncLabel} cr/run; CXIs use generic 240,000 cr/mo heuristic when present). ` +
         'Data 360 uses tiered consumption pricing; verify actual billed credits and downstream utilization before quantifying savings.',
       findingType: 'HIGH_FREQUENCY_SCHEDULE_RISK',
       pricingModel: 'TIERED_DATA360_CONSUMPTION',
@@ -2612,10 +2683,35 @@ function analyzeInventory(inv, rateCard) {
     ? 'STATIC_METADATA_ONLY_NO_ORG_TELEMETRY'
     : 'READ_ONLY_ORG_METADATA_NO_BILLED_INVOICE';
 
+  const allTrackedRateParams = [
+    'usdPerCredit',
+    'standardActionCredits',
+    'promptActionCredits',
+    'voiceActionCredits',
+    'sandboxActionCredits',
+    'registeredExternalSimpleActionCredits',
+    'datastreamFullRefreshCreditsPerRun',
+    'datastreamIncrementalCreditsPerRun',
+    'data360TierModel',
+    'data360UsdPerCredit',
+    'marginalCashFactor'
+  ];
+  const appliedParameters = allTrackedRateParams.filter((p) => appliedRateCardParams.has(p));
+  const notTriggeredInThisScan = allTrackedRateParams.filter((p) => !appliedRateCardParams.has(p));
+  const rateCardUsage = {
+    appliedParameters,
+    notTriggeredInThisScan,
+    genericHeuristicNote:
+      inv.aggressiveCalculatedInsights.length > 0
+        ? 'Calculated Insights (CXIs) use a generic 240,000 cr/mo baseline independent of DataStream per-run parameters.'
+        : 'All quantified vectors in this scan derive directly from appliedParameters.'
+  };
+
   return {
     status: overallStatus,
     evidenceBasis,
     rateCardStatus: rateCard.rateCardStatus,
+    rateCardUsage,
     commitmentBasis: rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE',
     marginalCashFactor: marginalFactor,
     estimateDisclaimer: estimateLabel,
@@ -3170,8 +3266,10 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
           Commitment Basis: <strong>${escapeHtml(rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE')}</strong> (Marginal Cash Factor: <strong>${escapeHtml(rateCard.marginalCashFactor === null ? 'UNSPECIFIED / INVALID' : String(rateCard.marginalCashFactor))}</strong>) &bull;
           Data 360 Tier: <strong>${escapeHtml(rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE')}</strong> (USD ${escapeHtml(Number(rateCard.data360UsdPerCredit ?? rateCard.usdPerCredit).toFixed(4))}/cr) &bull;
           Standard Agentforce Action = <strong>${escapeHtml(String(rateCard.standardActionCredits))} credits</strong> (prod) / <strong>${escapeHtml(String(rateCard.sandboxActionCredits))} credits</strong> (sandbox) &bull;
+          Prompt Action = <strong>${escapeHtml(String(rateCard.promptActionCredits ?? rateCard.standardActionCredits))} credits</strong> &bull;
+          DataStream Full Refresh / Incremental = <strong>${escapeHtml(String(rateCard.datastreamFullRefreshCreditsPerRun ?? 180))} / ${escapeHtml(String(rateCard.datastreamIncrementalCreditsPerRun ?? 10))} cr/run</strong> &bull;
           Applicable Voice Action = <strong>${escapeHtml(String(rateCard.voiceActionCredits))} credits</strong> (or per-minute depending on plan) &bull;
-          Registered External Simple Agent = <strong>${escapeHtml(String(rateCard.registeredExternalSimpleActionCredits))} credits</strong> where applicable.
+          Registered External Simple Agent = <strong>${escapeHtml(String(rateCard.registeredExternalSimpleActionCredits))} credits</strong> where applicable.${analysis.rateCardUsage ? `<br /><span>Applied in this scan: <code>${escapeHtml((analysis.rateCardUsage.appliedParameters || []).join(', ') || 'none')}</code> &bull; Not triggered in this scan: <code>${escapeHtml((analysis.rateCardUsage.notTriggeredInThisScan || []).join(', ') || 'none')}</code>.</span>` : ''}
           High invocation frequency is NOT proven wasted spend; reconcile all estimates against <code>TenantEnrichedUsageEvent__dll</code> and your contracted Order Form.
         </div>
         ${notesHtml}
@@ -3344,6 +3442,7 @@ async function main() {
       status: analysis.status,
       evidenceBasis: analysis.evidenceBasis,
       rateCardStatus: analysis.rateCardStatus,
+      data360TierModel: rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE',
       commitmentBasis: analysis.commitmentBasis ?? rateCard.commitmentBasis ?? 'UNSPECIFIED_ILLUSTRATIVE',
       marginalCashFactor:
         analysis.marginalCashFactor !== undefined
