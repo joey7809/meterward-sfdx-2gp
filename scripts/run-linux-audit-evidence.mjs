@@ -601,6 +601,108 @@ function main() {
             'utf8'
         );
 
+        // MW-17 REV-0014 Linux proof: DAILY/WEEKLY/MONTHLY missing mode, NONE+UPSERT/REPLACE/missing, and quantified+unquantified mixtures
+        const rev14Matrix = [];
+        for (const tc of [
+            { tag: 'daily_missing_mode', freq: 'DAILY', mode: null },
+            { tag: 'weekly_missing_mode', freq: 'WEEKLY', mode: null },
+            { tag: 'monthly_missing_mode', freq: 'MONTHLY', mode: null },
+            { tag: 'none_upsert', freq: 'NONE', mode: 'UPSERT' },
+            { tag: 'none_replace', freq: 'NONE', mode: 'REPLACE' },
+            { tag: 'none_missing_mode', freq: 'NONE', mode: null }
+        ]) {
+            const cDir = path.join(tmpRoot, `rev14_${tc.tag}`);
+            fs.mkdirSync(path.join(cDir, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(cDir, 'dataStreams', 'Aggressive_Stream.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${tc.freq}</refreshFrequency>\n  ${tc.mode ? `<refreshMode>${tc.mode}</refreshMode>` : ''}\n</DataStream>\n`,
+                'utf8'
+            );
+            const locA = vmExp.analyzeInventory(vmExp.scanLocalProject(cDir), rc51Obj);
+            vmMockQuery = (soql) => soql.includes('FROM DataStream')
+                ? { ok: true, records: [{ Id: `ds-${tc.tag}`, Name: 'Aggressive_Stream', RefreshFrequency: tc.freq, RefreshMode: tc.mode, Status: 'Active' }] }
+                : { ok: true, records: [] };
+            const liveA = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), rc51Obj);
+            const dJson = path.join(tmpRoot, `rev14_diff_${tc.tag}.json`);
+            runNodeScript('scripts/cicd-credit-diff.mjs', ['--dir', cDir, '--rate-card', rc51Path, '--json', dJson]);
+            const dObj = JSON.parse(fs.readFileSync(dJson, 'utf8'));
+            const fin4 = locA.findings.find((f) => f.id === 'FIN-004');
+            rev14Matrix.push({
+                case: tc.tag,
+                frequency: tc.freq,
+                refreshMode: tc.mode || 'MISSING',
+                localQuantificationStatus: locA.quantificationStatus,
+                liveQuantificationStatus: liveA.quantificationStatus,
+                ciQuantificationStatus: dObj.summary.quantificationStatus,
+                localMonthlyUsd: locA.totalMonthlyMarginalCashUsd,
+                liveMonthlyUsd: liveA.totalMonthlyMarginalCashUsd,
+                ciMonthlyDeltaUsd: dObj.summary.netMonthlyMarginalCashDeltaUsd,
+                localScheduledCredits: locA.scheduledMonthlyCredits,
+                liveScheduledCredits: liveA.scheduledMonthlyCredits,
+                ciScheduledCredits: dObj.summary.scheduledMonthlyCredits,
+                manualOnDemandCount: locA.manualOnDemandDataStreamCount,
+                per1kRunsReferenceCredits: fin4 ? fin4.per1kRunsReferenceCredits : null,
+                appliedParameters: locA.rateCardUsage.appliedParameters,
+                ciVerdict: dObj.summary.verdict
+            });
+        }
+        const rev14Mixtures = [];
+        for (const ms of [
+            { tag: 'mix_hourly_replace_plus_daily_missing', extraFreq: 'DAILY', extraMode: null },
+            { tag: 'mix_hourly_replace_plus_none_upsert', extraFreq: 'NONE', extraMode: 'UPSERT' },
+            { tag: 'mix_hourly_replace_plus_none_missing', extraFreq: 'NONE', extraMode: null }
+        ]) {
+            const mDir = path.join(tmpRoot, `rev14_${ms.tag}`);
+            fs.mkdirSync(path.join(mDir, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(mDir, 'dataStreams', 'Hourly_Replace.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>HOURLY</refreshFrequency>\n  <refreshMode>REPLACE</refreshMode>\n</DataStream>\n`,
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(mDir, 'dataStreams', 'Extra_Stream.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${ms.extraFreq}</refreshFrequency>\n  ${ms.extraMode ? `<refreshMode>${ms.extraMode}</refreshMode>` : ''}\n</DataStream>\n`,
+                'utf8'
+            );
+            const locM = vmExp.analyzeInventory(vmExp.scanLocalProject(mDir), rc51Obj);
+            vmMockQuery = (soql) => soql.includes('FROM DataStream')
+                ? {
+                      ok: true,
+                      records: [
+                          { Id: 'ds-hr', Name: 'Hourly_Replace', RefreshFrequency: 'HOURLY', RefreshMode: 'REPLACE', Status: 'Active' },
+                          { Id: 'ds-ex', Name: 'Extra_Stream', RefreshFrequency: ms.extraFreq, RefreshMode: ms.extraMode, Status: 'Active' }
+                      ]
+                  }
+                : { ok: true, records: [] };
+            const liveM = vmExp.analyzeInventory(vmExp.scanLiveOrg('mock-org'), rc51Obj);
+            const dmJson = path.join(tmpRoot, `rev14_diff_${ms.tag}.json`);
+            runNodeScript('scripts/cicd-credit-diff.mjs', ['--dir', mDir, '--rate-card', rc51Path, '--json', dmJson]);
+            const dmObj = JSON.parse(fs.readFileSync(dmJson, 'utf8'));
+            rev14Mixtures.push({
+                case: ms.tag,
+                localQuantificationStatus: locM.quantificationStatus,
+                liveQuantificationStatus: liveM.quantificationStatus,
+                ciQuantificationStatus: dmObj.summary.quantificationStatus,
+                localTotalsPartial: locM.totalsPartial,
+                liveTotalsPartial: liveM.totalsPartial,
+                ciTotalsPartial: dmObj.summary.totalsPartial,
+                localPartialSubtotalCredits: locM.quantifiedSubtotalMonthlyCredits,
+                localPartialSubtotalUsd: locM.quantifiedSubtotalMonthlyMarginalCashUsd,
+                livePartialSubtotalUsd: liveM.quantifiedSubtotalMonthlyMarginalCashUsd,
+                ciPartialSubtotalUsd: dmObj.summary.quantifiedSubtotalMonthlyDeltaUsd,
+                localScheduledCredits: locM.scheduledMonthlyCredits,
+                liveScheduledCredits: liveM.scheduledMonthlyCredits,
+                ciScheduledCredits: dmObj.summary.scheduledMonthlyCredits,
+                manualOnDemandCount: locM.manualOnDemandDataStreamCount,
+                ciVerdict: dmObj.summary.verdict
+            });
+        }
+        fs.writeFileSync(
+            path.join(opts.outDir, 'linux_mw17_missing_mode_none_and_mix_parity.json'),
+            `${JSON.stringify({ rateCard: { datastreamFullRefreshCreditsPerRun: 360, datastreamIncrementalCreditsPerRun: 3, usdPerCredit: 0.005 }, singleCases: rev14Matrix, mixtures: rev14Mixtures }, null, 2)}\n`,
+            'utf8'
+        );
+
         const buildMeta = {
             buildId: opts.buildId,
             commitSha: opts.commitSha,

@@ -95,6 +95,12 @@ public with sharing class CfoChargebackModelHelper {
                 Measured_Actions_Cost_USD__c = agg.measuredActionsCostUsd.setScale(2),
                 Measured_Action_Rows__c = agg.measuredActionRows,
                 Unmeasured_Action_Rows__c = agg.unmeasuredActionRows,
+                Allocation_Source__c = String.isBlank(agg.allocationSource)
+                    ? CfoChargebackRollupHelper.SOURCE_TELEMETRY_DLO
+                    : agg.allocationSource.left(40),
+                Estimated_Attempt_Count__c = (agg.estimatedAttemptCount != null && agg.estimatedAttemptCount > 0)
+                    ? agg.estimatedAttemptCount.setScale(0)
+                    : null,
                 Total_Flex_Credits__c = agg.totalCredits.setScale(4),
                 Allocated_Cost_USD__c = allocatedUsd,
                 Budget_USD__c = budgetUsd,

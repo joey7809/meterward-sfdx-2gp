@@ -272,6 +272,16 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>false</editable>
+        <field>FinOps_Chargeback_Snapshot__c.Allocation_Source__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>false</editable>
+        <field>FinOps_Chargeback_Snapshot__c.Estimated_Attempt_Count__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>false</editable>
         <field>FinOps_Chargeback_Snapshot__c.Total_Flex_Credits__c</field>
         <readable>true</readable>
     </fieldPermissions>

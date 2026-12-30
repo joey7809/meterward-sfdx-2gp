@@ -1726,8 +1726,8 @@ try {
                     } else {
                         assert.equal(
                             locAnalysis.totalMonthlyMarginalCashUsd,
-                            group.aggressive ? null : 0,
-                            `${alias}/MISSING scanner must equal ${group.aggressive ? 'null' : 'USD 0'}`
+                            null,
+                            `${alias}/MISSING scanner must equal null (unquantified mode — NEVER verified USD 0)`
                         );
                     }
 
@@ -1830,6 +1830,104 @@ try {
             assert.equal(fin4.per1kRunsReferenceCredits, 360000, `${tag} NONE REPLACE per-1k reference stays 360,000 cr`);
             assert.equal(fin4.per1kRunsReferenceUsd, 1800, `${tag} NONE REPLACE per-1k reference stays USD 1,800`);
             assert.equal(res.rateCardUsage.appliedParameters.includes('datastreamFullRefreshCreditsPerRun'), false, `${tag} NONE REPLACE must NOT claim datastreamFullRefreshCreditsPerRun drove a monthly estimate`);
+        }
+
+        // MW-17 REV-0014 regressions:
+        // (1) DAILY, WEEKLY, MONTHLY without <refreshMode> MUST emit FIN-004 with null credits/USD, null scheduledMonthlyCredits,
+        //     quantificationStatus='UNQUANTIFIED', and appliedParameters=[] across Local Scanner, VM scanLiveOrg, and CI Diff!
+        // (2) NONE with UPSERT, REPLACE, and missing <refreshMode> MUST all preserve manualOnDemandDataStreamCount=1,
+        //     scheduledMonthlyCredits=0, totalMonthlyCredits=null, quantificationStatus='SCHEDULED_ZERO_MANUAL_UNKNOWN', appliedParameters=[]!
+        // (3) Mixtures with quantified streams (HOURLY+REPLACE + DAILY-missing, HOURLY+REPLACE + NONE+UPSERT, HOURLY+REPLACE + NONE-missing)
+        //     MUST distinguish partial subtotal (259,200 cr / USD 1,296, totalsPartial=true) from complete totals and scheduled-zero!
+        const rev14Cases = [
+            { tag: 'daily-missing', freq: 'DAILY', mode: null, expectManual: 0, expectSched: null, expectStatus: 'UNQUANTIFIED', expectPer1k: null },
+            { tag: 'weekly-missing', freq: 'WEEKLY', mode: null, expectManual: 0, expectSched: null, expectStatus: 'UNQUANTIFIED', expectPer1k: null },
+            { tag: 'monthly-missing', freq: 'MONTHLY', mode: null, expectManual: 0, expectSched: null, expectStatus: 'UNQUANTIFIED', expectPer1k: null },
+            { tag: 'none-upsert', freq: 'NONE', mode: 'UPSERT', expectManual: 1, expectSched: 0, expectStatus: 'SCHEDULED_ZERO_MANUAL_UNKNOWN', expectPer1k: 3000 },
+            { tag: 'none-replace', freq: 'NONE', mode: 'REPLACE', expectManual: 1, expectSched: 0, expectStatus: 'SCHEDULED_ZERO_MANUAL_UNKNOWN', expectPer1k: 360000 },
+            { tag: 'none-missing', freq: 'NONE', mode: null, expectManual: 1, expectSched: 0, expectStatus: 'SCHEDULED_ZERO_MANUAL_UNKNOWN', expectPer1k: null }
+        ];
+        for (const tc of rev14Cases) {
+            const cDir = makeCustomDsDir(
+                `rev14-${tc.tag}`,
+                `<refreshFrequency>${tc.freq}</refreshFrequency>`,
+                tc.mode ? `<refreshMode>${tc.mode}</refreshMode>` : ''
+            );
+            const locA = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(cDir), rc51Loaded);
+            mockedQueryHandler = (soql) => soql.includes('FROM DataStream')
+                ? { ok: true, records: [{ Id: `ds-${tc.tag}`, Name: 'Aggressive_Stream', RefreshFrequency: tc.freq, RefreshMode: tc.mode, Status: 'Active' }] }
+                : { ok: true, records: [] };
+            const liveA = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), rc51Loaded);
+            for (const [route, res] of [['local', locA], ['live', liveA]]) {
+                const fin4 = res.findings.find((f) => f.id === 'FIN-004');
+                assert.equal(fin4.status, 'DETECTED', `REV-0014 ${route} ${tc.tag} must emit DETECTED FIN-004 (never PASS / USD 0)`);
+                assert.equal(res.totalMonthlyCredits, null, `REV-0014 ${route} ${tc.tag} totalMonthlyCredits must be null`);
+                assert.equal(res.totalMonthlyMarginalCashUsd, null, `REV-0014 ${route} ${tc.tag} totalMonthlyUsd must be null`);
+                assert.equal(res.scheduledMonthlyCredits, tc.expectSched, `REV-0014 ${route} ${tc.tag} scheduledMonthlyCredits`);
+                assert.equal(res.manualOnDemandDataStreamCount, tc.expectManual, `REV-0014 ${route} ${tc.tag} manualOnDemandDataStreamCount`);
+                assert.equal(res.quantificationStatus, tc.expectStatus, `REV-0014 ${route} ${tc.tag} quantificationStatus`);
+                assert.equal(res.totalsPartial, false, `REV-0014 ${route} ${tc.tag} totalsPartial must be false`);
+                assert.equal(fin4.per1kRunsReferenceCredits, tc.expectPer1k, `REV-0014 ${route} ${tc.tag} per1kRunsReferenceCredits`);
+                assert.equal(res.rateCardUsage.appliedParameters.length, 0, `REV-0014 ${route} ${tc.tag} appliedParameters must be []`);
+            }
+            const dJson = path.join(tmpBase, `rev14-diff-${tc.tag}.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', cDir, '--rate-card', rc51File, '--json', dJson], { encoding: 'utf8' });
+            const dRep = JSON.parse(fs.readFileSync(dJson, 'utf8'));
+            assert.equal(dRep.summary.verdict, 'WARN', `REV-0014 CI ${tc.tag} verdict must be WARN`);
+            assert.equal(dRep.summary.netMonthlyDeltaCredits, null, `REV-0014 CI ${tc.tag} netMonthlyDeltaCredits must be null`);
+            assert.equal(dRep.summary.netMonthlyMarginalCashDeltaUsd, null, `REV-0014 CI ${tc.tag} netMonthlyMarginalCashDeltaUsd must be null`);
+            assert.equal(dRep.summary.scheduledMonthlyCredits, tc.expectSched, `REV-0014 CI ${tc.tag} scheduledMonthlyCredits`);
+            assert.equal(dRep.summary.quantificationStatus, tc.expectStatus, `REV-0014 CI ${tc.tag} quantificationStatus`);
+        }
+
+        // Mixed quantified (HOURLY+REPLACE = 259,200 cr / USD 1,296) + unquantified/manual stream across Local, Live, and CI
+        const mixSpecs = [
+            { tag: 'mix-daily-missing', extraFreq: 'DAILY', extraMode: null, expectManual: 0, expectSched: null },
+            { tag: 'mix-none-upsert', extraFreq: 'NONE', extraMode: 'UPSERT', expectManual: 1, expectSched: 259200 },
+            { tag: 'mix-none-missing', extraFreq: 'NONE', extraMode: null, expectManual: 1, expectSched: 259200 }
+        ];
+        for (const ms of mixSpecs) {
+            const mDir = path.join(tmpBase, `rev14-${ms.tag}`);
+            fs.mkdirSync(path.join(mDir, 'dataStreams'), { recursive: true });
+            fs.writeFileSync(
+                path.join(mDir, 'dataStreams', 'Hourly_Replace.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>HOURLY</refreshFrequency>\n  <refreshMode>REPLACE</refreshMode>\n</DataStream>\n`,
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(mDir, 'dataStreams', 'Extra_Stream.dataStream-meta.xml'),
+                `<?xml version="1.0" encoding="UTF-8"?>\n<DataStream xmlns="http://soap.sforce.com/2006/04/metadata">\n  <refreshFrequency>${ms.extraFreq}</refreshFrequency>\n  ${ms.extraMode ? `<refreshMode>${ms.extraMode}</refreshMode>` : ''}\n</DataStream>\n`,
+                'utf8'
+            );
+            const locMix = vmAnalyzeInventory(vmCtx.__exports.scanLocalProject(mDir), rc51Loaded);
+            mockedQueryHandler = (soql) => soql.includes('FROM DataStream')
+                ? {
+                      ok: true,
+                      records: [
+                          { Id: 'ds-hr', Name: 'Hourly_Replace', RefreshFrequency: 'HOURLY', RefreshMode: 'REPLACE', Status: 'Active' },
+                          { Id: 'ds-ex', Name: 'Extra_Stream', RefreshFrequency: ms.extraFreq, RefreshMode: ms.extraMode, Status: 'Active' }
+                      ]
+                  }
+                : { ok: true, records: [] };
+            const liveMix = vmAnalyzeInventory(vmScanLiveOrg('mock-org'), rc51Loaded);
+            for (const [route, res] of [['local', locMix], ['live', liveMix]]) {
+                assert.equal(res.totalsPartial, true, `REV-0014 ${route} ${ms.tag} totalsPartial must be true`);
+                assert.equal(res.quantificationStatus, 'PARTIAL_SUBTOTAL', `REV-0014 ${route} ${ms.tag} must be PARTIAL_SUBTOTAL`);
+                assert.equal(res.quantifiedSubtotalMonthlyCredits, 259200, `REV-0014 ${route} ${ms.tag} partial subtotal credits = 259,200`);
+                assert.equal(res.quantifiedSubtotalMonthlyMarginalCashUsd, 1296, `REV-0014 ${route} ${ms.tag} partial subtotal USD = 1,296`);
+                assert.equal(res.scheduledMonthlyCredits, ms.expectSched, `REV-0014 ${route} ${ms.tag} scheduledMonthlyCredits`);
+                assert.equal(res.manualOnDemandDataStreamCount, ms.expectManual, `REV-0014 ${route} ${ms.tag} manualOnDemandDataStreamCount`);
+                assert.equal(res.unquantifiedDataStreamCount, 1, `REV-0014 ${route} ${ms.tag} unquantifiedDataStreamCount = 1`);
+            }
+            const dMixJson = path.join(tmpBase, `rev14-diff-${ms.tag}.json`);
+            spawnSync(process.execPath, [CREDIT_DIFF, '--dir', mDir, '--rate-card', rc51File, '--json', dMixJson], { encoding: 'utf8' });
+            const dMixRep = JSON.parse(fs.readFileSync(dMixJson, 'utf8'));
+            assert.equal(dMixRep.summary.verdict, 'BLOCK', `REV-0014 CI ${ms.tag} verdict must be BLOCK`);
+            assert.equal(dMixRep.summary.totalsPartial, true, `REV-0014 CI ${ms.tag} totalsPartial must be true`);
+            assert.equal(dMixRep.summary.quantificationStatus, 'PARTIAL_SUBTOTAL', `REV-0014 CI ${ms.tag} must be PARTIAL_SUBTOTAL`);
+            assert.equal(dMixRep.summary.quantifiedSubtotalMonthlyDeltaCredits, 259200, `REV-0014 CI ${ms.tag} partial subtotal credits = 259,200`);
+            assert.equal(dMixRep.summary.quantifiedSubtotalMonthlyDeltaUsd, 1296, `REV-0014 CI ${ms.tag} partial subtotal USD = 1,296`);
+            assert.equal(dMixRep.summary.scheduledMonthlyCredits, ms.expectSched, `REV-0014 CI ${ms.tag} scheduledMonthlyCredits`);
         }
     });
 

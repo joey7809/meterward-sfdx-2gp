@@ -1515,6 +1515,21 @@ function analyzeDataStream(content, relPath, options, rateCard) {
     let baseEstimate = null;
 
     if (isUnknownFreq || isUnknownMode) {
+        baseEstimate = isManualNone
+            ? {
+                  per1kCredits: null,
+                  monthlyCredits: null,
+                  scheduledMonthlyCredits: 0,
+                  manualUsageUnknown: true,
+                  hasUnknownScheduledSpend: false
+              }
+            : {
+                  per1kCredits: null,
+                  monthlyCredits: null,
+                  scheduledMonthlyCredits: null,
+                  manualUsageUnknown: false,
+                  hasUnknownScheduledSpend: true
+              };
         const freqLabel = isUnknownFreq ? (rawFreqText || 'MISSING_FREQUENCY') : freq;
         const modeLabel = isUnknownMode ? (mode || 'MISSING_MODE') : `${mode} -> ${modeClassification}`;
         const reasonClause =
@@ -1522,7 +1537,9 @@ function analyzeDataStream(content, relPath, options, rateCard) {
                 ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') and <refreshMode> ('${mode || 'ABSENT'}')`
                 : isUnknownFreq
                   ? `missing or unrecognized <refreshFrequency> ('${rawFreqText || 'ABSENT'}') alongside <refreshMode> '${mode}' (${modeClassification})`
-                  : `~${formatNumber(runsPerMonth)} runs/month (${freq}) with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}')`;
+                  : isManualNone
+                    ? `0 scheduled runs/month (NONE/MANUAL — manual/on-demand volume unknown) with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}')`
+                    : `~${formatNumber(runsPerMonth)} runs/month (${freq}) with missing or unrecognized <refreshMode> ('${mode || 'ABSENT'}')`;
         findings.push(
             buildFinding(rateCard, options.monthlyVolume, {
                 ruleId: 'RULE-03-AGGRESSIVE-DATASTREAM',
@@ -1547,7 +1564,8 @@ function analyzeDataStream(content, relPath, options, rateCard) {
             per1kCredits: per1kRunCredits,
             monthlyCredits: null,
             scheduledMonthlyCredits: 0,
-            manualUsageUnknown: true
+            manualUsageUnknown: true,
+            hasUnknownScheduledSpend: false
         };
         findings.push(
             buildFinding(rateCard, options.monthlyVolume, {
@@ -1576,7 +1594,8 @@ function analyzeDataStream(content, relPath, options, rateCard) {
             per1kCredits: per1kRunCredits,
             monthlyCredits: options.monthlyVolume === null ? null : scheduledMonthlyCredits,
             scheduledMonthlyCredits,
-            manualUsageUnknown: false
+            manualUsageUnknown: false,
+            hasUnknownScheduledSpend: false
         };
 
         if (isAggressiveFreq && (isFullRefresh || runsPerMonth >= 1440)) {
@@ -1707,6 +1726,10 @@ function summarizeSingleAnalysis(
         unitUsdRate: unitRate,
         scheduledMonthlyCredits: baseEstimate ? baseEstimate.scheduledMonthlyCredits : monthlyCredits,
         manualUsageUnknown: Boolean(baseEstimate && baseEstimate.manualUsageUnknown),
+        hasUnknownScheduledSpend: Boolean(
+            (baseEstimate && baseEstimate.hasUnknownScheduledSpend) ||
+                (hasUnquantifiedFindings && !(baseEstimate && baseEstimate.manualUsageUnknown))
+        ),
         per1kInvocationsCredits: per1kCredits,
         per1kInvocationsConsumptionValueUsd: per1kConsumptionUsd,
         per1kInvocationsUsd: per1kUsd,
@@ -1878,6 +1901,13 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
         guardrailStatus: entry.changeType === 'DELETED' ? 'NOT_APPLICABLE' : afterAnalysis.guardrailStatus,
         guardrailProtected: entry.changeType === 'DELETED' ? false : afterAnalysis.guardrailProtected,
         hasUnquantifiedFindings,
+        manualUsageUnknown: Boolean(afterAnalysis.manualUsageUnknown),
+        hasUnknownScheduledSpend: Boolean(
+            afterAnalysis.hasUnknownScheduledSpend ||
+                (isTrueDiff && beforeAnalysis.hasUnknownScheduledSpend && entry.changeType !== 'DELETED')
+        ),
+        scheduledMonthlyCredits:
+            entry.changeType === 'DELETED' ? 0 : afterAnalysis.scheduledMonthlyCredits ?? afterCredits,
         beforeMonthlyCredits: beforeCredits,
         afterMonthlyCredits: afterCredits,
         netMonthlyDeltaCredits,
@@ -1909,6 +1939,8 @@ function evaluateDiffEntry(entry, isTrueDiff, options, rateCard) {
 function computeOverallVerdict(results, options, rateCard, diffMode) {
     const invalidQty = Boolean(rateCard.HAS_INVALID_QUANTITIES);
     const unquantifiedResultsCount = results.filter((r) => r.hasUnquantifiedFindings).length;
+    const manualOnDemandResultsCount = results.filter((r) => r.manualUsageUnknown).length;
+    const unknownScheduledResultsCount = results.filter((r) => r.hasUnknownScheduledSpend).length;
     const quantifiedResultsCount = results.filter(
         (r) =>
             !r.hasUnquantifiedFindings &&
@@ -1916,7 +1948,25 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
                 (r.findings || []).some((f) => typeof f.monthlyDeltaCredits === 'number'))
     ).length;
     const onlyUnquantified = unquantifiedResultsCount > 0 && quantifiedResultsCount === 0;
+    const totalsPartial = unquantifiedResultsCount > 0 && quantifiedResultsCount > 0;
     const unknownVol = options.monthlyVolume === null || invalidQty || onlyUnquantified;
+    const quantificationStatus = invalidQty
+        ? 'INVALID_RATE_CARD_QUANTITIES'
+        : options.monthlyVolume === null
+          ? 'UNKNOWN_VOLUME'
+          : onlyUnquantified && manualOnDemandResultsCount > 0 && unknownScheduledResultsCount === 0
+            ? 'SCHEDULED_ZERO_MANUAL_UNKNOWN'
+            : onlyUnquantified
+              ? 'UNQUANTIFIED'
+              : totalsPartial
+                ? 'PARTIAL_SUBTOTAL'
+                : 'QUANTIFIED';
+    const scheduledMonthlyCredits =
+        invalidQty || options.monthlyVolume === null || unknownScheduledResultsCount > 0
+            ? null
+            : onlyUnquantified && manualOnDemandResultsCount > 0
+              ? 0
+              : results.reduce((sum, r) => sum + (Number(r.scheduledMonthlyCredits) || 0), 0);
     const totalBeforeMonthlyCredits = unknownVol
         ? null
         : results.reduce((sum, r) => sum + (Number(r.beforeMonthlyCredits) || 0), 0);
@@ -2009,6 +2059,13 @@ function computeOverallVerdict(results, options, rateCard, diffMode) {
         filesScanned: results.length,
         hasUnquantifiedFindings: unquantifiedResultsCount > 0,
         unquantifiedResultsCount,
+        manualOnDemandResultsCount,
+        unknownScheduledResultsCount,
+        totalsPartial,
+        quantificationStatus,
+        scheduledMonthlyCredits,
+        quantifiedSubtotalMonthlyDeltaCredits: totalsPartial ? netMonthlyDeltaCredits : null,
+        quantifiedSubtotalMonthlyDeltaUsd: totalsPartial ? netMonthlyDeltaUsd : null,
         blockCount,
         warnCount,
         resolvedFindingsCount,

@@ -167,6 +167,26 @@ export default class CfoChargebackMatrix extends LightningElement {
         return `${cr} Flex Credits (${usd}) lacked Department Cost Center metadata and are aggregated under UNATTRIBUTED (never coerced to zero).`;
     }
 
+    get hasEstimatedFallbackSpend() {
+        const stats = this.actionCoverageStats;
+        return stats.hasEstimatedFallbackRows || Number(this.matrix?.estimatedFallbackCostUsd || 0) > 0;
+    }
+
+    get formattedEstimatedFallbackSummary() {
+        const stats = this.actionCoverageStats;
+        const estUsd =
+            stats.hasEstimatedFallbackRows
+                ? stats.estimatedFallbackCostUsd
+                : Number(this.matrix?.estimatedFallbackCostUsd || 0);
+        const attempts =
+            stats.estimatedAttemptCount > 0
+                ? stats.estimatedAttemptCount
+                : Number(this.matrix?.totalEstimatedAttempts || 0);
+        const attemptPhrase =
+            attempts > 0 ? ` across ${formatNumber(attempts, 0)} pre-execution guardrail decision attempt(s)` : '';
+        return `${formatUsd(estUsd)} estimated${attemptPhrase} without confirmed Data 360 DLO telemetry (origin: ESTIMATED_DECISION_ATTEMPT — NOT confirmed billed executions; measured unit cost excludes unconfirmed attempts).`;
+    }
+
     get actionCoverageStats() {
         const rows = this.normalizedRows;
         if (rows.length > 0) {
@@ -174,9 +194,24 @@ export default class CfoChargebackMatrix extends LightningElement {
             let measuredCostUsd = 0;
             let measuredRowCount = 0;
             let unmeasuredRowCount = 0;
+            let estimatedAttemptCount = 0;
+            let estimatedFallbackCostUsd = 0;
+            let hasEstimatedFallbackRows = false;
             let hasAnyNonNullActions = false;
             let hasIncompleteBreakdown = false;
             for (const row of rows) {
+                if (row.isEstimatedAttemptOnly) {
+                    hasEstimatedFallbackRows = true;
+                    estimatedFallbackCostUsd += row.costUsd;
+                    if (row.estimatedAttemptCount !== null && row.estimatedAttemptCount > 0) {
+                        estimatedAttemptCount += row.estimatedAttemptCount;
+                    }
+                    unmeasuredRowCount +=
+                        row.unmeasuredActionRows !== null && row.unmeasuredActionRows > 0
+                            ? row.unmeasuredActionRows
+                            : 1;
+                    continue;
+                }
                 if (row.actions !== null && Number.isFinite(row.actions)) {
                     hasAnyNonNullActions = true;
                     if (row.actions > 0) {
@@ -210,10 +245,15 @@ export default class CfoChargebackMatrix extends LightningElement {
                 hasAnyNonNullActions,
                 hasIncompleteBreakdown,
                 measuredActions,
-                measuredCostUsd
+                measuredCostUsd,
+                estimatedAttemptCount,
+                estimatedFallbackCostUsd,
+                hasEstimatedFallbackRows
             };
         }
-        const rawActions = this.matrix?.totalActions;
+        const isMatrixEstimatedOnly =
+            String(this.matrix?.allocationSource || '').toUpperCase() === 'ESTIMATED_DECISION_ATTEMPT';
+        const rawActions = isMatrixEstimatedOnly ? null : this.matrix?.totalActions;
         const hasAnyNonNullActions =
             rawActions !== null &&
             rawActions !== undefined &&
@@ -223,20 +263,26 @@ export default class CfoChargebackMatrix extends LightningElement {
         const hasDtoCounts =
             this.matrix?.measuredActionRowCount !== undefined ||
             this.matrix?.unmeasuredActionRowCount !== undefined;
-        const measuredRowCount = hasDtoCounts
-            ? Number(this.matrix?.measuredActionRowCount || 0)
-            : measuredActions > 0
-              ? 1
-              : 0;
+        const measuredRowCount = isMatrixEstimatedOnly
+            ? 0
+            : hasDtoCounts
+              ? Number(this.matrix?.measuredActionRowCount || 0)
+              : measuredActions > 0
+                ? 1
+                : 0;
         const unmeasuredRowCount = hasDtoCounts ? Number(this.matrix?.unmeasuredActionRowCount || 0) : 0;
         const hasExplicitMeasuredCost =
             this.matrix?.measuredActionsCostUsd !== null &&
             this.matrix?.measuredActionsCostUsd !== undefined &&
             Number.isFinite(Number(this.matrix.measuredActionsCostUsd));
         const hasIncompleteBreakdown = unmeasuredRowCount > 0 && measuredRowCount > 0 && !hasExplicitMeasuredCost;
-        const measuredCostUsd = hasExplicitMeasuredCost
-            ? Number(this.matrix.measuredActionsCostUsd)
-            : Number(this.matrix?.totalAllocatedCostUsd || 0);
+        const measuredCostUsd = isMatrixEstimatedOnly
+            ? 0
+            : hasExplicitMeasuredCost
+              ? Number(this.matrix.measuredActionsCostUsd)
+              : Number(this.matrix?.totalAllocatedCostUsd || 0);
+        const estimatedAttemptCount = Number(this.matrix?.totalEstimatedAttempts || 0);
+        const estimatedFallbackCostUsd = Number(this.matrix?.estimatedFallbackCostUsd || 0);
         return {
             totalRows: measuredRowCount + unmeasuredRowCount,
             measuredRowCount,
@@ -244,7 +290,10 @@ export default class CfoChargebackMatrix extends LightningElement {
             hasAnyNonNullActions,
             hasIncompleteBreakdown,
             measuredActions,
-            measuredCostUsd
+            measuredCostUsd,
+            estimatedAttemptCount,
+            estimatedFallbackCostUsd,
+            hasEstimatedFallbackRows: isMatrixEstimatedOnly || estimatedFallbackCostUsd > 0 || estimatedAttemptCount > 0
         };
     }
 
@@ -278,7 +327,12 @@ export default class CfoChargebackMatrix extends LightningElement {
 
     get formattedTotalActions() {
         const stats = this.actionCoverageStats;
-        if (!stats.hasAnyNonNullActions) return 'N/A';
+        if (!stats.hasAnyNonNullActions) {
+            if (stats.estimatedAttemptCount > 0) {
+                return `N/A (${formatNumber(stats.estimatedAttemptCount, 0)} est. attempts — unconfirmed)`;
+            }
+            return 'N/A';
+        }
         const base = formatNumber(stats.measuredActions, 0);
         if (stats.unmeasuredRowCount > 0 && stats.measuredRowCount > 0 && stats.totalRows > 0) {
             return `${base} (partial: ${stats.measuredRowCount}/${stats.totalRows} rows)`;
@@ -374,7 +428,16 @@ export default class CfoChargebackMatrix extends LightningElement {
                 row.departmentCostCenter || row.departmentName || row.costCenter || 'UNATTRIBUTED';
             const businessUnit = row.businessUnit || (department === 'UNATTRIBUTED' ? 'Unattributed (Pending Allocation)' : 'Enterprise Platform');
             const botApiName = row.botApiName || 'GENERAL_PLATFORM';
-            const rawActions = row.actionCount ?? row.totalActions;
+            const allocationSource = String(row.allocationSource || 'TELEMETRY_DLO').toUpperCase();
+            const isEstimatedAttemptOnly = allocationSource === 'ESTIMATED_DECISION_ATTEMPT';
+            const estimatedAttemptCount =
+                row.estimatedAttemptCount !== null &&
+                row.estimatedAttemptCount !== undefined &&
+                row.estimatedAttemptCount !== '' &&
+                Number.isFinite(Number(row.estimatedAttemptCount))
+                    ? Number(row.estimatedAttemptCount)
+                    : null;
+            const rawActions = isEstimatedAttemptOnly ? null : (row.actionCount ?? row.totalActions);
             const hasMeasuredActions = rawActions !== null && rawActions !== undefined && rawActions !== '';
             const actions = hasMeasuredActions ? Number(rawActions) : null;
             const hasMeasuredRowsField =
@@ -384,15 +447,20 @@ export default class CfoChargebackMatrix extends LightningElement {
                 row.unmeasuredActionRows !== undefined &&
                 row.unmeasuredActionRows !== '';
             const hasRowCoverageBreakdown = hasMeasuredRowsField || hasUnmeasuredRowsField;
-            const measuredActionRows = hasMeasuredRowsField ? Number(row.measuredActionRows) : null;
+            const measuredActionRows = isEstimatedAttemptOnly
+                ? 0
+                : hasMeasuredRowsField
+                  ? Number(row.measuredActionRows)
+                  : null;
             const unmeasuredActionRows = hasUnmeasuredRowsField ? Number(row.unmeasuredActionRows) : null;
-            const measuredActionsCostUsd =
-                row.measuredActionsCostUsd !== null &&
-                row.measuredActionsCostUsd !== undefined &&
-                row.measuredActionsCostUsd !== '' &&
-                Number.isFinite(Number(row.measuredActionsCostUsd))
-                    ? Number(row.measuredActionsCostUsd)
-                    : null;
+            const measuredActionsCostUsd = isEstimatedAttemptOnly
+                ? 0
+                : row.measuredActionsCostUsd !== null &&
+                    row.measuredActionsCostUsd !== undefined &&
+                    row.measuredActionsCostUsd !== '' &&
+                    Number.isFinite(Number(row.measuredActionsCostUsd))
+                  ? Number(row.measuredActionsCostUsd)
+                  : null;
             const credits = Number(row.totalFlexCredits ?? row.flexCredits ?? row.totalCredits ?? 0);
             const costUsd = Number(row.allocatedCostUsd ?? row.usdCost ?? 0);
             const budgetUsd = Number(row.budgetUsd ?? 0);
@@ -404,20 +472,27 @@ export default class CfoChargebackMatrix extends LightningElement {
                       ? (costUsd / totalCost) * 100
                       : 0;
             const totalUnderlyingRows = (measuredActionRows || 0) + (unmeasuredActionRows || 0);
-            const formattedActions =
-                actions === null
-                    ? 'N/A'
-                    : hasRowCoverageBreakdown &&
-                        (measuredActionRows || 0) > 0 &&
-                        (unmeasuredActionRows || 0) > 0 &&
-                        totalUnderlyingRows > 0
-                      ? `${formatNumber(actions, 0)} (partial: ${measuredActionRows}/${totalUnderlyingRows} rows)`
-                      : formatNumber(actions, 0);
+            const formattedActions = isEstimatedAttemptOnly
+                ? estimatedAttemptCount !== null && estimatedAttemptCount > 0
+                    ? `N/A (${formatNumber(estimatedAttemptCount, 0)} est. attempts)`
+                    : 'N/A (est. attempts only)'
+                : actions === null
+                  ? 'N/A'
+                  : hasRowCoverageBreakdown &&
+                      (measuredActionRows || 0) > 0 &&
+                      (unmeasuredActionRows || 0) > 0 &&
+                      totalUnderlyingRows > 0
+                    ? `${formatNumber(actions, 0)} (partial: ${measuredActionRows}/${totalUnderlyingRows} rows)`
+                    : formatNumber(actions, 0);
             return {
                 key: row.id || `${department}-${index}`,
                 department,
                 businessUnit,
                 botApiName,
+                allocationSource,
+                isEstimatedAttemptOnly,
+                sourceLabel: isEstimatedAttemptOnly ? 'Est. Decision Attempt (No DLO)' : 'Confirmed DLO Telemetry',
+                estimatedAttemptCount,
                 actions,
                 hasRowCoverageBreakdown,
                 measuredActionRows,

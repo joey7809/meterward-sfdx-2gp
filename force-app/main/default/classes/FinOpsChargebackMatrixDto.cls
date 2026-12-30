@@ -17,6 +17,12 @@ public with sharing class FinOpsChargebackMatrixDto {
     @AuraEnabled public Integer measuredActionRowCount { get; set; }
     /** @description Count of chargeback rows missing measured action counts or zero denominator (MW-18). */
     @AuraEnabled public Integer unmeasuredActionRowCount { get; set; }
+    /** @description Aggregate provenance source across rows: TELEMETRY_DLO, ESTIMATED_DECISION_ATTEMPT, MIXED_DLO_AND_ESTIMATED, or NONE (MW-18). */
+    @AuraEnabled public String allocationSource { get; set; }
+    /** @description Total pre-execution guardrail decision attempts from non-DLO fallback rows (never counted as measured actions). */
+    @AuraEnabled public Decimal totalEstimatedAttempts { get; set; }
+    /** @description Estimated USD spend originating strictly from non-DLO DECISION_ATTEMPT fallback rows (MW-18). */
+    @AuraEnabled public Decimal estimatedFallbackCostUsd { get; set; }
     /** @description Total Flex Credits across all chargeback rows. */
     @AuraEnabled public Decimal totalFlexCredits { get; set; }
     /** @description Total allocated USD spend across all chargeback rows. */

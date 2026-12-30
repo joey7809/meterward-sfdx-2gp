@@ -191,6 +191,10 @@ public with sharing class FinOpsCommandFinanceHelper {
         Decimal measuredCostUsd = 0;
         Integer measuredRowCount = 0;
         Integer unmeasuredRowCount = 0;
+        Decimal estimatedAttempts = 0;
+        Decimal estimatedFallbackUsd = 0;
+        Boolean hasDloRows = false;
+        Boolean hasEstimatedRows = false;
         Decimal credits = 0;
         Decimal usd = 0;
         Decimal budget = 0;
@@ -201,25 +205,38 @@ public with sharing class FinOpsCommandFinanceHelper {
         for (FinOps_Chargeback_Snapshot__c snap : cleanSnapshots) {
             FinOpsChargebackRowDto row = mapChargebackRow(snap);
             summary.rows.add(row);
-            if (row.totalActions != null) {
-                actions += row.totalActions;
-                hasAnyNonNullActions = true;
-            }
-            if (row.measuredActionRows != null || row.unmeasuredActionRows != null) {
-                Integer mRows = row.measuredActionRows == null ? 0 : row.measuredActionRows;
-                Integer uRows = row.unmeasuredActionRows == null ? 0 : row.unmeasuredActionRows;
-                measuredRowCount += mRows;
-                unmeasuredRowCount += uRows;
-                if (row.measuredActionsCostUsd != null) {
-                    measuredCostUsd += row.measuredActionsCostUsd;
-                } else if (mRows > 0 && uRows == 0) {
-                    measuredCostUsd += row.allocatedCostUsd;
+            Boolean isEstimatedOnly = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(row.allocationSource);
+            if (isEstimatedOnly) {
+                hasEstimatedRows = true;
+                estimatedFallbackUsd += row.allocatedCostUsd;
+                if (row.estimatedAttemptCount != null && row.estimatedAttemptCount > 0) {
+                    estimatedAttempts += row.estimatedAttemptCount;
                 }
-            } else if (row.totalActions != null && row.totalActions > 0) {
-                measuredCostUsd += row.allocatedCostUsd;
-                measuredRowCount += 1;
+                unmeasuredRowCount += (row.unmeasuredActionRows != null && row.unmeasuredActionRows > 0)
+                    ? row.unmeasuredActionRows
+                    : 1;
             } else {
-                unmeasuredRowCount += 1;
+                hasDloRows = true;
+                if (row.totalActions != null) {
+                    actions += row.totalActions;
+                    hasAnyNonNullActions = true;
+                }
+                if (row.measuredActionRows != null || row.unmeasuredActionRows != null) {
+                    Integer mRows = row.measuredActionRows == null ? 0 : row.measuredActionRows;
+                    Integer uRows = row.unmeasuredActionRows == null ? 0 : row.unmeasuredActionRows;
+                    measuredRowCount += mRows;
+                    unmeasuredRowCount += uRows;
+                    if (row.measuredActionsCostUsd != null) {
+                        measuredCostUsd += row.measuredActionsCostUsd;
+                    } else if (mRows > 0 && uRows == 0) {
+                        measuredCostUsd += row.allocatedCostUsd;
+                    }
+                } else if (row.totalActions != null && row.totalActions > 0) {
+                    measuredCostUsd += row.allocatedCostUsd;
+                    measuredRowCount += 1;
+                } else {
+                    unmeasuredRowCount += 1;
+                }
             }
             credits += row.totalFlexCredits;
             usd += row.allocatedCostUsd;
@@ -235,6 +252,9 @@ public with sharing class FinOpsCommandFinanceHelper {
         summary.measuredActionsCostUsd = measuredCostUsd.setScale(2);
         summary.measuredActionRowCount = measuredRowCount;
         summary.unmeasuredActionRowCount = unmeasuredRowCount;
+        summary.allocationSource = resolveAggregateAllocationSource(hasDloRows, hasEstimatedRows);
+        summary.totalEstimatedAttempts = estimatedAttempts > 0 ? estimatedAttempts.setScale(0) : null;
+        summary.estimatedFallbackCostUsd = estimatedFallbackUsd.setScale(2);
         summary.totalFlexCredits = credits;
         summary.totalAllocatedCostUsd = usd;
         summary.totalBudgetUsd = budget;
@@ -277,7 +297,8 @@ public with sharing class FinOpsCommandFinanceHelper {
         List<FinOps_Chargeback_Snapshot__c> raw = [
             SELECT Id, Snapshot_Period__c, Department_Cost_Center__c, Business_Unit__c,
                    Bot_Api_Name__c, Total_Actions__c, Measured_Actions_Cost_USD__c,
-                   Measured_Action_Rows__c, Unmeasured_Action_Rows__c, Total_Flex_Credits__c,
+                   Measured_Action_Rows__c, Unmeasured_Action_Rows__c, Allocation_Source__c,
+                   Estimated_Attempt_Count__c, Total_Flex_Credits__c,
                    Allocated_Cost_USD__c, Budget_USD__c, Variance_USD__c,
                    Flex_Model_Projected_Annual_USD__c, Profile_Pricing_Annual_USD__c,
                    AELA_Threshold_Annual_USD__c, Recommended_Contract_Model__c, Focus_Export_Key__c
@@ -303,12 +324,22 @@ public with sharing class FinOpsCommandFinanceHelper {
             : snap.Department_Cost_Center__c;
         row.businessUnit = snap.Business_Unit__c;
         row.botApiName = snap.Bot_Api_Name__c;
-        row.totalActions = snap.Total_Actions__c;
-        row.measuredActionsCostUsd = snap.Measured_Actions_Cost_USD__c;
-        row.measuredActionRows = snap.Measured_Action_Rows__c == null ? null : snap.Measured_Action_Rows__c.intValue();
+        row.totalActions = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(snap.Allocation_Source__c)
+            ? null
+            : snap.Total_Actions__c;
+        row.measuredActionsCostUsd = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(snap.Allocation_Source__c)
+            ? 0.00
+            : snap.Measured_Actions_Cost_USD__c;
+        row.measuredActionRows = CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT.equals(snap.Allocation_Source__c)
+            ? 0
+            : (snap.Measured_Action_Rows__c == null ? null : snap.Measured_Action_Rows__c.intValue());
         row.unmeasuredActionRows = snap.Unmeasured_Action_Rows__c == null
             ? null
             : snap.Unmeasured_Action_Rows__c.intValue();
+        row.allocationSource = String.isBlank(snap.Allocation_Source__c)
+            ? CfoChargebackRollupHelper.SOURCE_TELEMETRY_DLO
+            : snap.Allocation_Source__c;
+        row.estimatedAttemptCount = snap.Estimated_Attempt_Count__c;
         row.totalFlexCredits = zeroIfNull(snap.Total_Flex_Credits__c);
         row.allocatedCostUsd = zeroIfNull(snap.Allocated_Cost_USD__c);
         row.budgetUsd = zeroIfNull(snap.Budget_USD__c);
@@ -368,6 +399,19 @@ public with sharing class FinOpsCommandFinanceHelper {
     private static String normalizePeriod(String rawPeriod) {
         String parsed = parseOptionalPeriod(rawPeriod);
         return parsed == null ? Datetime.now().formatGmt('yyyy-MM') : parsed;
+    }
+
+    private static String resolveAggregateAllocationSource(Boolean hasDloRows, Boolean hasEstimatedRows) {
+        if (hasDloRows && hasEstimatedRows) {
+            return 'MIXED_DLO_AND_ESTIMATED';
+        }
+        if (hasEstimatedRows) {
+            return CfoChargebackRollupHelper.SOURCE_ESTIMATED_DECISION_ATTEMPT;
+        }
+        if (hasDloRows) {
+            return CfoChargebackRollupHelper.SOURCE_TELEMETRY_DLO;
+        }
+        return 'NONE';
     }
 
     private static Decimal zeroIfNull(Decimal value) {

@@ -615,5 +615,120 @@ describe('c-cfo-chargeback-matrix', () => {
         expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
             'Unit Cost: N/A'
         );
+
+        // 7. MW-18 REV-0014 non-DLO fallback: 10 GUARDRAIL_ALLOW decision attempts totaling USD 1.00 estimated
+        //    MUST preserve USD 1.00 with explicit ESTIMATED_DECISION_ATTEMPT origin, show Unit Cost: N/A (NEVER USD 100.00 / 1k),
+        //    and NEVER display 10 as measured actions!
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            allocationSource: 'ESTIMATED_DECISION_ATTEMPT',
+            totalActions: null,
+            measuredActionsCostUsd: 0,
+            measuredActionRowCount: 0,
+            unmeasuredActionRowCount: 10,
+            totalEstimatedAttempts: 10,
+            estimatedFallbackCostUsd: 1.0,
+            totalFlexCredits: 200,
+            totalAllocatedCostUsd: 1.0,
+            rows: [
+                {
+                    id: 'row-decision-attempt-only',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    allocationSource: 'ESTIMATED_DECISION_ATTEMPT',
+                    estimatedAttemptCount: 10,
+                    totalActions: null,
+                    measuredActionsCostUsd: 0,
+                    measuredActionRows: 0,
+                    unmeasuredActionRows: 10,
+                    totalFlexCredits: 200,
+                    allocatedCostUsd: 1.0,
+                    budgetUsd: 100,
+                    varianceUsd: -99
+                }
+            ]
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-allocated-usd"]').textContent).toContain('USD 1.00');
+        expect(element.shadowRoot.querySelector('[data-testid="estimated-source-banner"]').textContent).toContain(
+            'ESTIMATED_DECISION_ATTEMPT'
+        );
+        expect(element.shadowRoot.querySelector('[data-testid="estimated-source-banner"]').textContent).toContain(
+            '10 pre-execution guardrail decision attempt(s)'
+        );
+        const tileEstOnly = element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent;
+        expect(tileEstOnly).toContain('N/A (10 est. attempts — unconfirmed) actions');
+        expect(tileEstOnly).toContain('Unit Cost: N/A');
+        expect(tileEstOnly).not.toContain('USD 100.00 / 1k');
+        expect(tileEstOnly).not.toContain('(10 actions');
+        const estRowText = element.shadowRoot.querySelector('[data-testid="chargeback-row"]').textContent;
+        expect(estRowText).toContain('N/A (10 est. attempts)');
+        expect(element.shadowRoot.querySelector('[data-testid="row-source-label"]').textContent).toContain(
+            'Est. Decision Attempt (No DLO)'
+        );
+
+        // 8. MW-18 REV-0014 DTO-only (rows: []) fallback & mixed DLO + Estimated rows coverage
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            allocationSource: 'ESTIMATED_DECISION_ATTEMPT',
+            totalActions: 10,
+            totalEstimatedAttempts: 10,
+            estimatedFallbackCostUsd: 1.0,
+            totalAllocatedCostUsd: 1.0,
+            rows: []
+        });
+        await flushPromises();
+        expect(element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent).toContain(
+            'Unit Cost: N/A'
+        );
+
+        getChargebackMatrix.emit({
+            ...MOCK_MATRIX,
+            allocationSource: 'MIXED_DLO_AND_ESTIMATED',
+            totalActions: 10000,
+            measuredActionsCostUsd: 250,
+            measuredActionRowCount: 1,
+            unmeasuredActionRowCount: 1,
+            totalEstimatedAttempts: null,
+            estimatedFallbackCostUsd: 1.0,
+            totalAllocatedCostUsd: 251,
+            rows: [
+                {
+                    id: 'row-dlo-confirmed',
+                    departmentCostCenter: 'CC-2100-SERVICE',
+                    businessUnit: 'Customer Operations',
+                    botApiName: 'Agentforce_Service_Agent',
+                    allocationSource: 'TELEMETRY_DLO',
+                    totalActions: 10000,
+                    measuredActionsCostUsd: 250,
+                    measuredActionRows: 1,
+                    unmeasuredActionRows: 0,
+                    totalFlexCredits: 50000,
+                    allocatedCostUsd: 250,
+                    budgetUsd: 500,
+                    varianceUsd: -250
+                },
+                {
+                    id: 'row-est-no-count',
+                    departmentCostCenter: 'CC-1100-SALES',
+                    businessUnit: 'Revenue & Sales',
+                    botApiName: 'Agentforce_SDR_Outbound',
+                    allocationSource: 'ESTIMATED_DECISION_ATTEMPT',
+                    estimatedAttemptCount: null,
+                    totalActions: 99,
+                    totalFlexCredits: 200,
+                    allocatedCostUsd: 1.0,
+                    budgetUsd: 100,
+                    varianceUsd: -99
+                }
+            ]
+        });
+        await flushPromises();
+        const tileMixedEst = element.shadowRoot.querySelector('[data-testid="total-actions-unit-cost"]').textContent;
+        expect(tileMixedEst).toContain('10,000 (partial: 1/2 rows) actions');
+        expect(tileMixedEst).toContain('Unit Cost: USD 25.00 / 1k (partial: 1/2 rows measured)');
+        const mixedRows = element.shadowRoot.querySelectorAll('[data-testid="chargeback-row"]');
+        expect(mixedRows[1].textContent).toContain('N/A (est. attempts only)');
     });
 });

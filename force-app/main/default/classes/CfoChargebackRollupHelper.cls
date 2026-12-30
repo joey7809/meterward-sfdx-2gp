@@ -10,6 +10,8 @@ public with sharing class CfoChargebackRollupHelper {
 
     public static final String UNATTRIBUTED_COST_CENTER = 'UNATTRIBUTED';
     public static final String UNATTRIBUTED_BUSINESS_UNIT = 'Unattributed (Pending Allocation)';
+    public static final String SOURCE_TELEMETRY_DLO = 'TELEMETRY_DLO';
+    public static final String SOURCE_ESTIMATED_DECISION_ATTEMPT = 'ESTIMATED_DECISION_ATTEMPT';
 
     private static final Set<String> UNATTRIBUTED_LABELS = new Set<String>{
         'UNATTRIBUTED', 'UNASSIGNED', 'CC-0000-UNASSIGNED'
@@ -31,6 +33,8 @@ public with sharing class CfoChargebackRollupHelper {
         public String costCenter;
         public String businessUnit;
         public String botApiName;
+        public String allocationSource = SOURCE_TELEMETRY_DLO;
+        public Decimal estimatedAttemptCount = 0;
         public Decimal totalActions = 0;
         public Boolean hasMeasuredActions = false;
         public Decimal measuredActionsCostUsd = 0;
@@ -167,15 +171,13 @@ public with sharing class CfoChargebackRollupHelper {
         Decimal costUsd = ar.get('totalUsd') == null
             ? (credits * CfoChargebackQueueable.PAYGO_USD_PER_CREDIT)
             : (Decimal) ar.get('totalUsd');
-        Decimal auditActions = (pulses > 0 ? pulses : rowCnt);
-        agg.totalActions += auditActions;
-        agg.hasMeasuredActions = true;
-        if (auditActions > 0) {
-            agg.measuredActionsCostUsd += costUsd;
-            agg.measuredActionRows += (rowCnt > 0 ? rowCnt.intValue() : 1);
-        } else {
-            agg.unmeasuredActionRows += 1;
-        }
+        Decimal attemptCount = (pulses > 0 ? pulses : rowCnt);
+        // MW-18 REV-0014: Audit log pulses are pre-execution DECISION_ATTEMPT estimates, NEVER confirmed
+        // measured executions. Preserve estimated credits/USD and attempt count with explicit provenance,
+        // keeping hasMeasuredActions = false, measuredActionsCostUsd = 0, and measuredActionRows = 0.
+        agg.allocationSource = SOURCE_ESTIMATED_DECISION_ATTEMPT;
+        agg.estimatedAttemptCount += attemptCount;
+        agg.unmeasuredActionRows += (rowCnt > 0 ? rowCnt.intValue() : 1);
         agg.totalCredits += credits;
         agg.totalCostUsd += costUsd;
         if (agg.isUnattributed) {

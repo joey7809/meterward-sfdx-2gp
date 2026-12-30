@@ -1444,8 +1444,11 @@ function scanLocalProject(projectDir) {
       const modeClassification = classifyDataStreamRefreshMode(mode);
       const isAggressiveFreq = AGGRESSIVE_DATASTREAM_FREQUENCIES.has(normalizedSchedule);
       const isUnknownFreq = normalizedSchedule === 'UNKNOWN';
-      const aggressive = isAggressiveFreq || isUnknownFreq || modeClassification === 'FULL_REFRESH';
-      if (aggressive) {
+      const isUnknownMode = modeClassification === 'UNKNOWN';
+      const isManualNone = normalizedSchedule === 'NONE';
+      const needsFin004Inspection =
+        isAggressiveFreq || isUnknownFreq || isUnknownMode || isManualNone || modeClassification === 'FULL_REFRESH';
+      if (needsFin004Inspection) {
         inventory.aggressiveDataStreams.push({
           name: path.basename(file).replace(/\.[^.]+-meta\.xml$/i, ''),
           file: relPath,
@@ -1883,7 +1886,9 @@ function scanLiveOrg(targetOrg) {
       const modeClassification = classifyDataStreamRefreshMode(mode);
       const isAggressiveFreq = AGGRESSIVE_DATASTREAM_FREQUENCIES.has(normalizedSchedule);
       const isUnknownFreq = normalizedSchedule === 'UNKNOWN';
-      if (isAggressiveFreq || isUnknownFreq || modeClassification === 'FULL_REFRESH') {
+      const isUnknownMode = modeClassification === 'UNKNOWN';
+      const isManualNone = normalizedSchedule === 'NONE';
+      if (isAggressiveFreq || isUnknownFreq || isUnknownMode || isManualNone || modeClassification === 'FULL_REFRESH') {
         inventory.aggressiveDataStreams.push({
           name: r.Name || r.Id,
           file: `DataStream:${r.Id}`,
@@ -2482,34 +2487,43 @@ function analyzeInventory(inv, rateCard) {
   let d360Pts = 0;
   let unquantifiedDataStreamCount = 0;
   let manualOnDemandDataStreamCount = 0;
+  let hasUnknownScheduledDataStream = false;
   if (d360Count > 0) {
     d360Pts = Math.min(15, 6 + d360Count * 3);
     const classifiedStreams = inv.aggressiveDataStreams.map((d) => {
       const normalizedSchedule = d.normalizedSchedule || normalizeDataStreamFrequency(d.schedule);
       const modeClassification = d.modeClassification || classifyDataStreamRefreshMode(d.mode);
       const isManualNone = normalizedSchedule === 'NONE';
-      const isUnknown = modeClassification === 'UNKNOWN' || normalizedSchedule === 'UNKNOWN';
+      const isUnknownFreq = normalizedSchedule === 'UNKNOWN';
+      const isUnknownMode = modeClassification === 'UNKNOWN';
+      const isUnknown = isUnknownFreq || isUnknownMode;
       const runsPerMonth =
-        !isUnknown && Object.prototype.hasOwnProperty.call(DATASTREAM_RUNS_PER_MONTH, normalizedSchedule)
+        !isUnknownFreq && Object.prototype.hasOwnProperty.call(DATASTREAM_RUNS_PER_MONTH, normalizedSchedule)
           ? DATASTREAM_RUNS_PER_MONTH[normalizedSchedule]
           : null;
-      const creditsPerRun = isUnknown
+      const creditsPerRun = isUnknownMode
         ? null
         : modeClassification === 'FULL_REFRESH'
           ? dsFullRate
           : modeClassification === 'INCREMENTAL'
             ? dsIncRate
             : null;
-      const scheduledMonthlyCredits =
-        !isUnknown && runsPerMonth !== null && creditsPerRun !== null ? Math.round(runsPerMonth * creditsPerRun) : null;
+      // NONE has 0 scheduled runs/month regardless of refreshMode, whereas non-NONE streams with unknown mode have uncalculable (null) scheduled credits.
+      const scheduledMonthlyCredits = isManualNone
+        ? 0
+        : !isUnknown && runsPerMonth !== null && creditsPerRun !== null
+          ? Math.round(runsPerMonth * creditsPerRun)
+          : null;
       const per1kRunsReferenceCredits =
-        !isUnknown && creditsPerRun !== null ? Math.round(1_000 * creditsPerRun) : null;
+        !isUnknownMode && creditsPerRun !== null ? Math.round(1_000 * creditsPerRun) : null;
       return {
         ...d,
         normalizedSchedule,
         modeClassification,
         runsPerMonth,
         isManualNone,
+        isUnknownFreq,
+        isUnknownMode,
         isUnknown,
         isUnquantified: isUnknown || isManualNone,
         scheduledMonthlyCredits,
@@ -2522,11 +2536,13 @@ function analyzeInventory(inv, rateCard) {
     const scheduledIncStreams = classifiedStreams.filter(
       (d) => !d.isUnquantified && d.modeClassification === 'INCREMENTAL'
     );
-    const manualStreams = classifiedStreams.filter((d) => d.isManualNone && !d.isUnknown);
-    const unknownStreams = classifiedStreams.filter((d) => d.isUnknown);
+    const manualStreams = classifiedStreams.filter((d) => d.isManualNone);
+    const unknownNonManualStreams = classifiedStreams.filter((d) => d.isUnknown && !d.isManualNone);
+    const unknownModeOnManualStreams = classifiedStreams.filter((d) => d.isManualNone && d.isUnknownMode);
     const unquantifiedStreams = classifiedStreams.filter((d) => d.isUnquantified);
     unquantifiedDataStreamCount = unquantifiedStreams.length;
     manualOnDemandDataStreamCount = manualStreams.length;
+    hasUnknownScheduledDataStream = unknownNonManualStreams.length > 0;
 
     const quantifiedD360Units =
       scheduledFullStreams.length + scheduledIncStreams.length + inv.aggressiveCalculatedInsights.length;
@@ -2558,9 +2574,21 @@ function analyzeInventory(inv, rateCard) {
         ? per1kRunsReferenceConsumptionUsd * marginalFactor
         : null;
 
-    const scheduledMonthlyCreditsTotal = hasInvalidQuantities
+    // Distinguish scheduled-zero (0) from uncalculable scheduled spend (null when any non-NONE stream lacks valid schedule/mode)
+    const quantifiedSubtotalCredits = hasInvalidQuantities || quantifiedD360Units === 0
       ? null
       : scheduledStreamMonthlyCredits + cxiMonthlyCredits;
+    const quantifiedSubtotalConsumptionUsd =
+      quantifiedSubtotalCredits !== null ? quantifiedSubtotalCredits * d360UnitRate : null;
+    const quantifiedSubtotalMarginalCashUsd =
+      quantifiedSubtotalConsumptionUsd !== null && marginalFactor !== null
+        ? quantifiedSubtotalConsumptionUsd * marginalFactor
+        : null;
+
+    const scheduledMonthlyCreditsTotal =
+      hasInvalidQuantities || hasUnknownScheduledDataStream
+        ? null
+        : scheduledStreamMonthlyCredits + cxiMonthlyCredits;
     const scheduledMonthlyConsumptionUsd =
       scheduledMonthlyCreditsTotal !== null ? scheduledMonthlyCreditsTotal * d360UnitRate : null;
     const scheduledMonthlyMarginalCashUsd =
@@ -2568,22 +2596,32 @@ function analyzeInventory(inv, rateCard) {
         ? scheduledMonthlyConsumptionUsd * marginalFactor
         : null;
 
-    const isAllManualNone = manualStreams.length > 0 && unknownStreams.length === 0 && quantifiedD360Units === 0;
+    const isAllManualNone =
+      manualStreams.length > 0 && unknownNonManualStreams.length === 0 && quantifiedD360Units === 0;
     const isAllUnquantified = unquantifiedStreams.length > 0 && quantifiedD360Units === 0;
     const isPartialMode = unquantifiedStreams.length > 0 && quantifiedD360Units > 0;
-    const estMonthlyCredits = hasInvalidQuantities || isAllUnquantified ? null : scheduledMonthlyCreditsTotal;
+    const estMonthlyCredits = hasInvalidQuantities || isAllUnquantified ? null : quantifiedSubtotalCredits;
     const estConsumptionUsd = estMonthlyCredits !== null ? estMonthlyCredits * d360UnitRate : null;
     const estMarginalCashUsd =
       estConsumptionUsd !== null && marginalFactor !== null ? estConsumptionUsd * marginalFactor : null;
     const p95RunawayUsd = estMarginalCashUsd !== null ? estMarginalCashUsd * 3.5 : null;
     const dsFullLabel = dsFullRate === null ? 'N/A' : String(dsFullRate);
     const dsIncLabel = dsIncRate === null ? 'N/A' : String(dsIncRate);
-    const unquantifiedDetail = isAllManualNone
-      ? ` ${manualStreams.length} Data Stream(s) declare NONE/MANUAL (0 scheduled runs/month -> scheduled monthly credits = 0, scheduled USD = USD 0.00), while manual/on-demand trigger volume is UNKNOWN and therefore UNQUANTIFIED (separate per-1k-runs reference: ${per1kRunsReferenceCredits !== null ? per1kRunsReferenceCredits.toLocaleString('en-US') : 'N/A'} cr / USD ${per1kRunsReferenceUsd !== null ? per1kRunsReferenceUsd.toFixed(2) : 'N/A'} per 1,000 runs).`
+    const fin004QuantificationStatus = isAllManualNone
+      ? unknownModeOnManualStreams.length > 0
+        ? 'SCHEDULED_ZERO_MANUAL_AND_MODE_UNKNOWN'
+        : 'SCHEDULED_ZERO_MANUAL_VOLUME_UNKNOWN'
       : isAllUnquantified
-        ? ` ${unquantifiedStreams.length} Data Stream(s) have missing/unrecognized refreshFrequency or refreshMode (or manual NONE schedule with unknown trigger count) and are UNQUANTIFIED (NOT verified USD 0) until schedule and refreshMode are confirmed.`
+        ? 'UNQUANTIFIED_MODE_OR_SCHEDULE'
         : isPartialMode
-          ? ` Partial subtotal: ${unquantifiedStreams.length} additional Data Stream(s) with unquantified schedule/mode or manual NONE trigger volume were excluded from totals (NOT verified USD 0).`
+          ? 'PARTIAL_SUBTOTAL'
+          : 'QUANTIFIED';
+    const unquantifiedDetail = isAllManualNone
+      ? ` ${manualStreams.length} Data Stream(s) declare NONE/MANUAL (0 scheduled runs/month -> scheduled monthly credits = 0, scheduled USD = USD 0.00), while manual/on-demand trigger volume is UNKNOWN${unknownModeOnManualStreams.length > 0 ? ' (and refreshMode is missing/unrecognized)' : ''} and therefore UNQUANTIFIED (separate per-1k-runs reference: ${per1kRunsReferenceCredits !== null ? per1kRunsReferenceCredits.toLocaleString('en-US') : 'N/A'} cr / USD ${per1kRunsReferenceUsd !== null ? per1kRunsReferenceUsd.toFixed(2) : 'N/A'} per 1,000 runs).`
+      : isAllUnquantified
+        ? ` ${unquantifiedStreams.length} Data Stream(s) have missing/unrecognized refreshFrequency or refreshMode (or manual NONE schedule with unknown trigger count) and are UNQUANTIFIED (scheduled monthly credits = N/A, NOT verified USD 0) until schedule and refreshMode are confirmed.`
+        : isPartialMode
+          ? ` Partial subtotal (${quantifiedSubtotalCredits !== null ? quantifiedSubtotalCredits.toLocaleString('en-US') : 'N/A'} cr / USD ${quantifiedSubtotalMarginalCashUsd !== null ? quantifiedSubtotalMarginalCashUsd.toFixed(2) : 'N/A'}): ${unquantifiedStreams.length} additional Data Stream(s) with unquantified schedule/mode or manual NONE trigger volume were excluded from totals (NOT verified USD 0).`
           : '';
     findings.push({
       id: 'FIN-004',
@@ -2607,9 +2645,13 @@ function analyzeInventory(inv, rateCard) {
       pricingModel: 'TIERED_DATA360_CONSUMPTION',
       data360TierModel: rateCard.data360TierModel || 'UNSPECIFIED_ILLUSTRATIVE',
       scheduleBasis: 'EXPLICIT_SCHEDULE_CALENDAR_720_30_4_1_0',
+      quantificationStatus: fin004QuantificationStatus,
       scheduledMonthlyCredits: scheduledMonthlyCreditsTotal,
       scheduledMonthlyConsumptionValueUsd: scheduledMonthlyConsumptionUsd,
       scheduledMonthlyMarginalCashUsd,
+      quantifiedSubtotalMonthlyCredits: isPartialMode ? quantifiedSubtotalCredits : null,
+      quantifiedSubtotalMonthlyConsumptionValueUsd: isPartialMode ? quantifiedSubtotalConsumptionUsd : null,
+      quantifiedSubtotalMonthlyMarginalCashUsd: isPartialMode ? quantifiedSubtotalMarginalCashUsd : null,
       manualOnDemandStreamsCount: manualStreams.length,
       manualUsageStatus: manualStreams.length > 0 ? 'MANUAL_ON_DEMAND_VOLUME_UNKNOWN' : 'NONE',
       per1kRunsReferenceCredits,
@@ -2901,11 +2943,41 @@ function analyzeInventory(inv, rateCard) {
           : 'All quantified monthly vectors in this scan derive directly from appliedParameters and documented schedule frequencies.'
   };
 
+  const topQuantificationStatus = hasInvalidQuantities
+    ? 'INVALID_RATE_CARD_QUANTITIES'
+    : onlyUnquantifiedDetected && manualOnDemandDataStreamCount > 0 && !hasUnknownScheduledDataStream
+      ? 'SCHEDULED_ZERO_MANUAL_UNKNOWN'
+      : onlyUnquantifiedDetected
+        ? 'UNQUANTIFIED'
+        : totalsPartial
+          ? 'PARTIAL_SUBTOTAL'
+          : 'QUANTIFIED';
+  const topScheduledMonthlyCredits =
+    hasInvalidQuantities || hasUnknownScheduledDataStream
+      ? null
+      : onlyUnquantifiedDetected && manualOnDemandDataStreamCount > 0
+        ? 0
+        : totalMonthlyCredits;
+  const totalEstimateScope = totalsPartial
+    ? 'PARTIAL_QUANTIFIED_SUBTOTAL_ONLY'
+    : topQuantificationStatus === 'SCHEDULED_ZERO_MANUAL_UNKNOWN'
+      ? 'SCHEDULED_ZERO_MANUAL_VOLUME_UNKNOWN'
+      : topQuantificationStatus === 'UNQUANTIFIED'
+        ? 'UNQUANTIFIED'
+        : 'COMPLETE_MODELED_ESTIMATE';
+
   return {
     status: overallStatus,
     evidenceBasis,
     rateCardStatus: rateCard.rateCardStatus,
     rateCardUsage,
+    quantificationStatus: topQuantificationStatus,
+    totalEstimateScope,
+    scheduledMonthlyCredits: topScheduledMonthlyCredits,
+    quantifiedSubtotalMonthlyCredits: totalsPartial ? totalMonthlyCredits : null,
+    quantifiedSubtotalMonthlyConsumptionValueUsd: totalsPartial ? totalMonthlyConsumptionValueUsd : null,
+    quantifiedSubtotalMonthlyMarginalCashUsd: totalsPartial ? totalMonthlyMarginalCashUsd : null,
+    manualOnDemandDataStreamCount,
     unquantifiedDataStreamCount,
     totalsPartial,
     commitmentBasis: rateCard.commitmentBasis || 'UNSPECIFIED_ILLUSTRATIVE',
@@ -3159,18 +3231,22 @@ function generateHtmlReport(inventory, analysis, rateCard, meta) {
       : analysis.totalMonthlyUsd;
   const kpiMonthlyValue = isNoData
     ? 'N/A'
-    : analysis.totalMonthlyCredits === null
-      ? 'N/A (Unquantified)'
-      : monthlyMarginalCash === null
-        ? 'N/A (Uncertain)'
-        : formatUsd(monthlyMarginalCash);
+    : analysis.quantificationStatus === 'SCHEDULED_ZERO_MANUAL_UNKNOWN'
+      ? 'N/A (0 Scheduled / Manual Unknown)'
+      : analysis.totalMonthlyCredits === null
+        ? 'N/A (Unquantified)'
+        : monthlyMarginalCash === null
+          ? 'N/A (Uncertain)'
+          : formatUsd(monthlyMarginalCash);
   const kpiMonthlySub = isNoData
     ? 'No data — 0 parseable metadata files'
-    : analysis.totalMonthlyCredits === null
-      ? 'Unquantified (missing/unrecognized refreshMode or invalid rate quantities — NOT verified USD 0)'
-      : monthlyMarginalCash === null
-        ? `Marginal Cash requires contractual factor (${rateCard.commitmentBasis}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`
-        : `${analysis.totalsPartial ? 'Partial Subtotal (excludes unquantified stream(s)) | ' : ''}Marginal Cash (${rateCard.commitmentBasis || 'ILLUSTRATIVE'}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`;
+    : analysis.quantificationStatus === 'SCHEDULED_ZERO_MANUAL_UNKNOWN'
+      ? '0 scheduled runs/month (scheduled USD 0.00); manual/on-demand trigger volume is UNKNOWN (unquantified)'
+      : analysis.totalMonthlyCredits === null
+        ? 'Unquantified (missing/unrecognized refreshMode or invalid rate quantities — NOT verified USD 0)'
+        : monthlyMarginalCash === null
+          ? `Marginal Cash requires contractual factor (${rateCard.commitmentBasis}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`
+          : `${analysis.totalsPartial ? 'Partial Subtotal (excludes unquantified/manual stream(s)) | ' : ''}Marginal Cash (${rateCard.commitmentBasis || 'ILLUSTRATIVE'}) | Consumption Valuation: ${formatUsd(monthlyConsumptionVal)}/mo (${formatNumber(analysis.totalMonthlyCredits)} Flex Cr/mo)`;
   const kpiP95Value = isNoData || analysis.totalP95Usd === null ? 'N/A' : formatUsd(analysis.totalP95Usd);
   const kpiP95Sub = isNoData
     ? 'Not evaluated (insufficient evidence)'
@@ -3651,6 +3727,15 @@ async function main() {
             ? rateCard.marginalCashFactor
             : 1.0,
       riskScore: analysis.riskScore,
+      quantificationStatus: analysis.quantificationStatus ?? null,
+      totalEstimateScope: analysis.totalEstimateScope ?? null,
+      scheduledMonthlyCredits: analysis.scheduledMonthlyCredits ?? null,
+      quantifiedSubtotalMonthlyCredits: analysis.quantifiedSubtotalMonthlyCredits ?? null,
+      quantifiedSubtotalMonthlyConsumptionValueUsd: analysis.quantifiedSubtotalMonthlyConsumptionValueUsd ?? null,
+      quantifiedSubtotalMonthlyMarginalCashUsd: analysis.quantifiedSubtotalMonthlyMarginalCashUsd ?? null,
+      manualOnDemandDataStreamCount: analysis.manualOnDemandDataStreamCount ?? 0,
+      unquantifiedDataStreamCount: analysis.unquantifiedDataStreamCount ?? 0,
+      totalsPartial: Boolean(analysis.totalsPartial),
       estimatedMonthlyCredits: analysis.estimatedMonthlyCredits,
       estimatedMonthlyConsumptionValueUsd:
         analysis.estimatedMonthlyConsumptionValueUsd !== undefined

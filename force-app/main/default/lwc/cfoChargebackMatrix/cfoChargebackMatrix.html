@@ -88,6 +88,19 @@
                 </div>
             </template>
 
+            <!-- Pre-Execution Decision Attempt Origin Banner (MW-18 REV-0014) -->
+            <template lwc:if={hasEstimatedFallbackSpend}>
+                <div
+                    class="fgd-unattributed-banner slds-p-around_small slds-m-bottom_medium"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="estimated-source-banner"
+                >
+                    <strong>Pre-Execution Estimate Origin (No DLO Telemetry):</strong>
+                    <span class="slds-m-left_xx-small">{formattedEstimatedFallbackSummary}</span>
+                </div>
+            </template>
+
             <!-- Summary Totals -->
             <div class="slds-grid slds-wrap slds-gutters_small slds-m-bottom_medium">
                 <div class="slds-col slds-size_1-of-1 slds-medium-size_6-of-12 slds-large-size_3-of-12 slds-m-bottom_small">
@@ -219,6 +232,11 @@
                                     <tr key={row.key} data-testid="chargeback-row">
                                         <th scope="row">
                                             <div class="fgd-dept-name">{row.department}</div>
+                                            <template lwc:if={row.isEstimatedAttemptOnly}>
+                                                <div class="slds-text-body_small fgd-muted" data-testid="row-source-label">
+                                                    {row.sourceLabel}
+                                                </div>
+                                            </template>
                                         </th>
                                         <td>{row.formattedActions}</td>
                                         <td>{row.formattedCredits}</td>

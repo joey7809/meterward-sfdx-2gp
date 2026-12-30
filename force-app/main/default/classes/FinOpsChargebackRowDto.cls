@@ -21,6 +21,10 @@ public with sharing class FinOpsChargebackRowDto {
     @AuraEnabled public Integer measuredActionRows { get; set; }
     /** @description Underlying row count missing measured action counts or zero denominator (MW-18). */
     @AuraEnabled public Integer unmeasuredActionRows { get; set; }
+    /** @description Provenance tag separating TELEMETRY_DLO from pre-execution ESTIMATED_DECISION_ATTEMPT (MW-18). */
+    @AuraEnabled public String allocationSource { get; set; }
+    /** @description Pre-execution Layer 1 guardrail attempt count when using non-DLO audit fallback (MW-18). */
+    @AuraEnabled public Decimal estimatedAttemptCount { get; set; }
     /** @description Total Flex Credits allocated to this row. */
     @AuraEnabled public Decimal totalFlexCredits { get; set; }
     /** @description Allocated USD spend for the billing period. */

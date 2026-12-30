@@ -208,7 +208,9 @@ private class CfoChargebackAndAuditTest {
             Test.stopTest();
 
             List<FinOps_Chargeback_Snapshot__c> snaps = [
-                SELECT Department_Cost_Center__c, Allocated_Cost_USD__c
+                SELECT Department_Cost_Center__c, Allocated_Cost_USD__c, Total_Actions__c,
+                       Measured_Actions_Cost_USD__c, Measured_Action_Rows__c, Unmeasured_Action_Rows__c,
+                       Allocation_Source__c, Estimated_Attempt_Count__c
                 FROM FinOps_Chargeback_Snapshot__c
                 WHERE Snapshot_Period__c = '2026-04'
                 WITH USER_MODE
@@ -216,8 +218,71 @@ private class CfoChargebackAndAuditTest {
             ];
             Assert.areEqual(2, snaps.size(), 'Both attributed and UNATTRIBUTED snapshots must be persisted.');
             Assert.areEqual(200.00, snaps[0].Allocated_Cost_USD__c, 'Watchdog anomaly bypass credits must NEVER be double-counted.');
+            Assert.areEqual(null, snaps[0].Total_Actions__c, 'Non-DLO DECISION_ATTEMPT logs must NOT be stored as measured Total_Actions__c.');
+            Assert.areEqual(0.00, snaps[0].Measured_Actions_Cost_USD__c, 'Non-DLO DECISION_ATTEMPT logs must keep Measured_Actions_Cost_USD__c = 0.');
+            Assert.areEqual(0, snaps[0].Measured_Action_Rows__c, 'Non-DLO DECISION_ATTEMPT logs must keep Measured_Action_Rows__c = 0.');
+            Assert.areEqual('ESTIMATED_DECISION_ATTEMPT', snaps[0].Allocation_Source__c, 'Fallback snapshots must carry ESTIMATED_DECISION_ATTEMPT provenance.');
+            Assert.areEqual(1, snaps[0].Estimated_Attempt_Count__c, 'Pre-execution attempt count must be preserved separately.');
             Assert.areEqual('UNATTRIBUTED', snaps[1].Department_Cost_Center__c, 'Missing department must be aggregated under UNATTRIBUTED.');
             Assert.areEqual(50.00, snaps[1].Allocated_Cost_USD__c, 'UNATTRIBUTED spend must never be converted to zero.');
+            Assert.areEqual(null, snaps[1].Total_Actions__c, 'UNATTRIBUTED fallback row must not fabricate measured actions.');
+        }
+    }
+
+    @IsTest
+    static void testChargebackNonDloDecisionAttemptsSeparatedFromConfirmedTelemetry() {
+        User adminUser = FinOpsTestDataFactory.createUserWithPermissionSet('cfo18', 'FinOps_Guard_Admin');
+        FinOpsTestDataFactory.MockSqlQueryGateway emptySql = new FinOpsTestDataFactory.MockSqlQueryGateway();
+        emptySql.mockRows = new List<Map<String, Object>>();
+
+        System.runAs(adminUser) {
+            FinOpsGuardrailService.testPoliciesByBot = new Map<String, FinOps_Budget_Policy__mdt>();
+            // MW-18 REV-0014: 10 pre-execution GUARDRAIL_ALLOW decision attempts totaling USD 1.00 (200 cr)
+            // plus 1 Watchdog anomaly log (must remain excluded).
+            List<FinOps_Audit_Log__c> logs = new List<FinOps_Audit_Log__c>();
+            for (Integer i = 0; i < 10; i++) {
+                logs.add(new FinOps_Audit_Log__c(
+                    Bot_Api_Name__c = 'Agentforce_Service_Agent',
+                    Event_Type__c = 'GUARDRAIL_ALLOW',
+                    Severity__c = 'INFO',
+                    Action_Taken__c = '[DECISION_ATTEMPT] Pre-execution guardrail allow',
+                    Credits_Observed__c = 20,
+                    Estimated_Cost_USD__c = 0.10,
+                    Department_Cost_Center__c = 'CC-2100-SERVICE',
+                    Execution_Layer__c = 'LAYER_1_INLINE_CACHE',
+                    Pulse_Count__c = 1,
+                    Occurred_At__c = Datetime.newInstanceGmt(2026, 6, 10, 12, i, 0)
+                ));
+            }
+            logs.add(new FinOps_Audit_Log__c(
+                Bot_Api_Name__c = 'Agentforce_Service_Agent',
+                Event_Type__c = 'GUARDRAIL_ALLOWLIST_BYPASS',
+                Severity__c = 'CRITICAL',
+                Credits_Observed__c = 50000,
+                Estimated_Cost_USD__c = 250.00,
+                Department_Cost_Center__c = 'CC-2100-SERVICE',
+                Execution_Layer__c = 'WATCHDOG_15M',
+                Pulse_Count__c = 1,
+                Occurred_At__c = Datetime.newInstanceGmt(2026, 6, 10, 13, 0, 0)
+            ));
+            insert logs;
+
+            Test.startTest();
+            System.enqueueJob(new CfoChargebackQueueable('2026-06', 25, new DigitalWalletTelemetryService(emptySql)));
+            Test.stopTest();
+
+            FinOpsChargebackMatrixDto dto = FinOpsCommandFinanceHelper.buildChargebackMatrix('2026-06');
+            Assert.areEqual(1, dto.rows.size(), 'Single cost-center/bot fallback row must be produced.');
+            Assert.areEqual(1.00, dto.totalAllocatedCostUsd, 'Estimated USD 1.00 spend must be preserved (Watchdog USD 250 excluded).');
+            Assert.areEqual(1.00, dto.estimatedFallbackCostUsd, 'Estimated fallback spend must be tracked explicitly.');
+            Assert.areEqual('ESTIMATED_DECISION_ATTEMPT', dto.allocationSource, 'Matrix provenance must declare ESTIMATED_DECISION_ATTEMPT.');
+            Assert.areEqual(null, dto.totalActions, 'Pre-execution attempts must NEVER be reported as measured totalActions (must be null).');
+            Assert.areEqual(0.00, dto.measuredActionsCostUsd, 'Measured actions cost must remain USD 0.00 without confirmed DLO telemetry.');
+            Assert.areEqual(0, dto.measuredActionRowCount, 'Measured action row count must be 0 without confirmed DLO telemetry.');
+            Assert.areEqual(10, dto.totalEstimatedAttempts, 'All 10 pre-execution attempts must be preserved separately.');
+            Assert.areEqual('ESTIMATED_DECISION_ATTEMPT', dto.rows[0].allocationSource, 'Row provenance must declare ESTIMATED_DECISION_ATTEMPT.');
+            Assert.areEqual(null, dto.rows[0].totalActions, 'Row totalActions must remain null (never 10 measured actions).');
+            Assert.areEqual(10, dto.rows[0].estimatedAttemptCount, 'Row estimatedAttemptCount must retain 10.');
         }
     }
 
